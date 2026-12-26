@@ -88,7 +88,7 @@ public struct BridgeStatus: Codable, Equatable {
     public var waiting: Bool
     /// Round trip to the other computer, in milliseconds.
     public var rtt: Int?
-    /// The share of data lost on the way here lately, from 0 to 1.
+    /// The share of frames lost on the way here lately, from 0 to 1.
     public var loss: Double?
     /// Bytes per second at the moment.
     public var speed: Int?

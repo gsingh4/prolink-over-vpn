@@ -245,6 +245,9 @@ final class SessionTests: LoopbackTestCase {
         XCTAssertEqual(Set(status.devices.map(\.name)), ["CDJ-3000", "rekordbox"])
         XCTAssertEqual(status.peer, "127.0.0.1")
         XCTAssertNotNil(status.speed)
+        XCTAssertNil(status.loss) // Too early to tell.
+        for _ in 0 ..< LinkMeter.enough { atRekordbox.deliver(Sample.announcement(Sample.remote, "rekordbox")) }
+        waitUntil { decks.state.sync { decks.status().loss } == 0 }
     }
 
     /// A deck reads a track from rekordbox through both ends of the bridge.
