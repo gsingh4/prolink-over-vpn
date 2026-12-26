@@ -24,59 +24,125 @@ final class TrackStore {
         fileprivate init?(_ url: URL, size: Int) {
             descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
             var info = stat()
-            guard descriptor >= 0 else { return nil }
-            guard fstat(descriptor, &info) == 0, info.st_size == size else {
-                close(descriptor)
-                return nil
-            }
+            // After this, `deinit` runs even if it's nil, so that's what closes the file.
+            guard descriptor >= 0, fstat(descriptor, &info) == 0, info.st_size == size else { return nil }
         }
 
         deinit { if descriptor >= 0 { close(descriptor) } }
 
         /// Nil if the disk fails, or was unplugged.
-        func read(_ offset: Int, _ count: Int) -> Bytes? {
-            var data = Bytes(repeating: 0, count: count)
-            return pread(descriptor, &data, count, off_t(offset)) == count ? data : nil
-        }
+        func read(_ offset: Int, _ count: Int) -> Bytes? { TrackStore.read(descriptor, offset, count) }
     }
 
-    /// Writes a track from start to end. It only counts once it's finished.
-    final class Writer {
-        fileprivate let key: Key
-        private let url: URL, target: URL, descriptor: Int32
-        private(set) var written = 0
+    enum Failure: Error, Equatable {
+        case noRoom, diskError
+    }
 
-        fileprivate init?(_ key: Key, in folder: URL) {
+    /// Writes a track as its blocks arrive, in any order. It only counts once
+    /// it's finished, but what is there can be read before that.
+    final class Writer {
+        enum Step: Equatable {
+            /// Still going to the disk itself. Ask again later.
+            case saving
+            case done, failed
+        }
+
+        let key: Key
+        private let url: URL, target: URL, descriptor: Int32, queue: DispatchQueue?
+        private var here: [Bool]
+        private(set) var count = 0
+        private let lock = NSLock()
+        private var isSaving = false, saved: Bool? // Under `lock`.
+
+        fileprivate init(_ key: Key, in folder: URL, queue: DispatchQueue?) throws {
             self.key = key
-            url = folder.appendingPathComponent(key.name + ".part")
+            self.queue = queue
+            here = Array(repeating: false, count: (key.size + ReadAhead.blockSize - 1) / ReadAhead.blockSize)
+            url = folder.appendingPathComponent("\(key.name)-\(UInt32.random(in: 0 ... .max)).\(TrackStore.unfinished)")
             target = folder.appendingPathComponent(key.name + TrackStore.suffix)
-            unlink(url.path)
-            descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            if descriptor < 0 { return nil }
+            descriptor = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            if descriptor < 0 { throw TrackStore.failure() }
         }
 
         deinit {
-            if descriptor >= 0 { close(descriptor) }
+            guard descriptor >= 0 else { return }
+            close(descriptor)
             unlink(url.path) // Unless it's finished, when it has another name.
         }
 
-        func write(_ data: Bytes) -> Bool {
-            guard Darwin.write(descriptor, data, data.count) == data.count else { return false }
-            written += data.count
-            return true
+        func has(_ block: Int) -> Bool { here.indices.contains(block) && here[block] }
+
+        func write(_ data: Bytes, block: Int) throws {
+            guard here.indices.contains(block), !here[block] else { return }
+            var start = 0
+            while start < data.count {
+                let count = data[start...].withUnsafeBytes {
+                    pwrite(descriptor, $0.baseAddress, $0.count, off_t(block * ReadAhead.blockSize + start))
+                }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw TrackStore.failure() }
+                start += count
+            }
+            here[block] = true
+            count += 1
         }
 
-        func finish() -> Bool { written == key.size && rename(url.path, target.path) == 0 }
+        /// Nil if it isn't there, or the disk fails.
+        func read(_ block: Int) -> Bytes? {
+            guard has(block) else { return nil }
+            let start = block * ReadAhead.blockSize
+            return TrackStore.read(descriptor, start, min(ReadAhead.blockSize, key.size - start))
+        }
+
+        var isComplete: Bool { count == here.count }
+
+        /// False if saving failed, or the tracks were removed meanwhile.
+        var isUsable: Bool { lock.withLock { saved != false } && access(url.path, F_OK) == 0 }
+
+        /// Call until it's no longer saving. The data has to be on the disk
+        /// before the name, or a power cut could leave a track with gaps. That
+        /// can take a while, and decks are waiting, so it's done elsewhere.
+        func finish() -> Step {
+            let start = lock.withLock { () -> Bool in
+                defer { isSaving = true }
+                return !isSaving
+            }
+            if start {
+                let save = { [self] in
+                    let result = fsync(descriptor) == 0
+                    lock.withLock { saved = result }
+                }
+                if let queue { queue.async(execute: save) } else { save() }
+            }
+            guard let saved = lock.withLock({ saved }) else { return .saving }
+            return saved && rename(url.path, target.path) == 0 ? .done : .failed
+        }
+    }
+
+    private static func failure() -> Failure { [ENOSPC, EDQUOT].contains(errno) ? .noRoom : .diskError }
+
+    private static func read(_ descriptor: Int32, _ offset: Int, _ count: Int) -> Bytes? {
+        var data = Bytes(repeating: 0, count: count), start = 0
+        while start < count {
+            let got = data[start...].withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, $0.count, off_t(offset + start)) }
+            if got < 0 && errno == EINTR { continue }
+            guard got > 0 else { return nil }
+            start += got
+        }
+        return data
     }
 
     /// Only root can open this folder, so other apps can't swap a track.
     static let folder = URL(fileURLWithPath: "/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks")
-    fileprivate static let suffix = ".track"
+    private static let suffix = ".track", unfinished = "part"
 
-    private let folder: URL
+    let folder: URL
     var capacity = 20 << 30
     /// Disk space to leave for everything else.
     var reserve = 5 << 30
+    /// Where to wait for the disk. Nil to do it at once, for tests.
+    var queue: DispatchQueue? = DispatchQueue(label: "prolink-bridge.tracks")
+    private var hasCleanedUp = false
 
     init(folder: URL = TrackStore.folder) { self.folder = folder }
 
@@ -87,15 +153,16 @@ final class TrackStore {
         return track
     }
 
-    /// Nil if there's no room. Older tracks make way, but not those used since `start`.
-    func writer(_ key: Key, keeping start: Date) -> Writer? {
+    /// Older tracks make way, but not those used since `start`.
+    func writer(_ key: Key, keeping start: Date) throws -> Writer {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        guard makeRoom(for: key.size, keeping: start) else { return nil }
+        guard makeRoom(for: key.size, keeping: start) else { throw Failure.noRoom }
+        guard FileManager.default.fileExists(atPath: folder.path) else { throw Failure.diskError }
         let space = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         let free = max(Int(space?.volumeAvailableCapacityForImportantUsage ?? 0), space?.volumeAvailableCapacity ?? 0)
-        guard free >= key.size + reserve else { return nil }
-        return Writer(key, in: folder)
+        guard free >= key.size + reserve else { throw Failure.noRoom }
+        return try Writer(key, in: folder, queue: queue)
     }
 
     func removeAll() { try? FileManager.default.removeItem(at: folder) }
@@ -103,8 +170,10 @@ final class TrackStore {
     private func makeRoom(for size: Int, keeping start: Date) -> Bool {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
-        // Left over from a bridge that was cut off. Only one is written at a time.
-        for file in files where file.pathExtension == "part" { try? FileManager.default.removeItem(at: file) }
+        if !hasCleanedUp { // Left over from a bridge that was cut off.
+            for file in files where file.pathExtension == Self.unfinished { try? FileManager.default.removeItem(at: file) }
+            hasCleanedUp = true
+        }
         var tracks = files.compactMap { url -> (url: URL, size: Int, used: Date)? in
             guard url.lastPathComponent.hasSuffix(Self.suffix),
                   let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
@@ -112,8 +181,7 @@ final class TrackStore {
         }.sorted { $0.used > $1.used }
         var total = tracks.reduce(0) { $0 + $1.size }
         while total + size > capacity, let oldest = tracks.popLast(), oldest.used < start {
-            try? FileManager.default.removeItem(at: oldest.url)
-            total -= oldest.size
+            if (try? FileManager.default.removeItem(at: oldest.url)) != nil { total -= oldest.size }
         }
         return total + size <= capacity
     }
