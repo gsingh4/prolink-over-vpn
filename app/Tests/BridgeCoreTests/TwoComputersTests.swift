@@ -520,11 +520,36 @@ final class TwoComputersTests: LoopbackTestCase {
         XCTAssertEqual(one.track(on: 1)?.server, addresses[1])
     }
 
+    /// The first computer asks who has the second one's address, and says that it has this one.
+    private func arp(_ sender: IPv4) -> Bytes {
+        MAC.broadcast.bytes + macs[0].bytes + [8, 6, 0, 1, 8, 0, 6, 4, 0, 1] + macs[0].bytes + sender.bytes
+            + Bytes(repeating: 0, count: 6) + addresses[1].bytes
+    }
+
+    func testOneCannotTakeTheOthersAddress() {
+        join()
+        remotePorts[0].deliver(arp(addresses[1]))
+        remotePorts[0].deliver(arp(addresses[0]))
+        waitUntil { [remotePorts[1], self.atDecks!].allSatisfy { $0.written.contains(self.arp(self.addresses[0])) } }
+        for port in [remotePorts[1], atDecks!] { XCTAssertFalse(port.written.contains(arp(addresses[1]))) }
+        // Once the other has gone, the address is free.
+        remotes[1].stop()
+        waitUntil { self.decks.state.sync { !self.decks.links[1].isTalking } }
+        remotePorts[0].deliver(arp(addresses[1]))
+        waitUntil { self.atDecks.written.contains(self.arp(self.addresses[1])) }
+    }
+
+    /// Until rekordbox says where it is, it could be on either computer.
+    func testAnUnknownAddressIsOnlyReachableWhileBothAre() {
+        let unknown = IPv4("10.77.83.190")!
+        XCTAssertTrue(decks.state.sync { decks.isReachable(unknown) })
+        join()
+        remotes[0].stop()
+        waitUntil { self.decks.state.sync { !self.decks.links[0].isTalking } }
+        XCTAssertEqual(([unknown] + addresses).map { ip in decks.state.sync { decks.isReachable(ip) } }, [false, false, true])
+    }
+
     func testOneCannotTakeADecksAddressOnTheOther() {
-        func arp(_ sender: IPv4) -> Bytes {
-            MAC.broadcast.bytes + macs[0].bytes + [8, 6, 0, 1, 8, 0, 6, 4, 0, 1] + macs[0].bytes + sender.bytes
-                + Bytes(repeating: 0, count: 6) + addresses[1].bytes
-        }
         var filter = DeckFilter()
         _ = filter.fromWire(Sample.announcement(Sample.deck, ip: "\(Self.deckIP)"))
         XCTAssertTrue(filter.allowsBetweenRemotes(arp(addresses[0])))

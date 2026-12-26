@@ -576,6 +576,9 @@ public final class DecksSide: BridgeSide {
             }
             return
         }
+        // Neither can take over the address that the other's rekordbox is using.
+        if frame.etherType == EtherType.arp, let claimed = IPv4(frame.bytes(at: 28, count: 4)),
+           let user = servers[claimed], user !== link, user.isTalking { return }
         // Each rekordbox has to see the other, or both would take the same number.
         if links.count > 1, filter.allowsBetweenRemotes(frame) {
             let owner = frame.destination.flatMap { owners[$0]?.link }
@@ -630,7 +633,10 @@ public final class DecksSide: BridgeSide {
 
     override func extraReport() -> String? { readAhead?.report() }
 
-    override func isReachable(_ server: IPv4) -> Bool { servers[server]?.isTalking ?? super.isReachable(server) }
+    override func isReachable(_ server: IPv4) -> Bool {
+        // Until rekordbox says where it is, it could be on any of them.
+        servers[server]?.isTalking ?? (super.isReachable(server) && links.allSatisfy(\.isTalking))
+    }
 
     override func hasRekordbox(_ link: Link) -> Bool {
         let now = clock()

@@ -22,8 +22,9 @@ public final class StatusSocket {
 
     /// Has the helper start a bridge, which reports back over a connection made here.
     /// If this throws, that connection is closed, so a bridge that did start stops again.
-    /// Not for the main thread: it waits up to `patience` for the helper.
-    public init(helper: NSXPCConnection, arguments: [String], patience: TimeInterval = 5) throws {
+    /// Not for the main thread: it waits up to `patience` for the helper, or until `answered` is signalled.
+    public init(helper: NSXPCConnection, arguments: [String], patience: TimeInterval = 5,
+                answered: DispatchSemaphore = DispatchSemaphore(value: 0)) throws {
         (path, listener) = ("", -1)
         let request = try JSONEncoder().encode(arguments) + [0x0A]
         var ends: [Int32] = [-1, -1]
@@ -32,7 +33,7 @@ public final class StatusSocket {
         let theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
         Self.prepare(ends[0])
 
-        let answered = DispatchSemaphore(value: 0), answer = Answer()
+        let answer = Answer()
         helper.remoteObjectInterface = NSXPCInterface(with: HelperRequests.self)
         helper.resume()
         defer { helper.invalidate() }
