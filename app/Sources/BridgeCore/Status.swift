@@ -101,15 +101,18 @@ public struct BridgeStatus: Codable, Equatable {
         public let isDisconnected: Bool
         /// Whether it stopped because the disk is full.
         public let isFull: Bool
+        /// Whether it stopped because it can't write to the disk.
+        public let hasDiskError: Bool
 
         public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isDisconnected: Bool = false,
-                    isFull: Bool = false) {
+                    isFull: Bool = false, hasDiskError: Bool = false) {
             self.total = total
             self.ready = ready
             self.missing = missing
             self.isWaiting = isWaiting
             self.isDisconnected = isDisconnected
             self.isFull = isFull
+            self.hasDiskError = hasDiskError
         }
 
         public var isDone: Bool { ready + missing.count >= total }

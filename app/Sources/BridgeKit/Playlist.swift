@@ -31,25 +31,23 @@ public struct Playlist: Equatable {
     }
 
     static func tracks(in text: String) throws -> [Track] {
-        var tracks: [Track] = [], seen: Set<String> = [], title: String?, hasOthers = false
+        var tracks: [Track] = [], seen: Set<String> = [], title: String?
         for line in text.split(whereSeparator: \.isNewline) {
             let line = line.trimmingCharacters(in: .whitespaces.union(["\u{FEFF}"]))
             if line.hasPrefix("#EXTINF:") {
                 title = line.firstIndex(of: ",").map { String(line[line.index(after: $0)...]).trimmingCharacters(in: .whitespaces) }
             } else if !line.isEmpty, !line.hasPrefix("#") {
                 let path = line.hasPrefix("file://") ? URL(string: line)?.path ?? line : line
-                if !path.hasPrefix("/") {
-                    hasOthers = true
-                } else if seen.insert(path).inserted {
+                // Those from elsewhere stay in the list, so that they show up as not found.
+                if seen.insert(path).inserted {
                     let file = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
                     tracks.append(Track(path: path, name: title.flatMap { $0.isEmpty ? nil : $0 } ?? file))
                 }
                 title = nil
             }
         }
-        if tracks.isEmpty {
-            throw BridgeError(hasOthers ? "This playlist isn't from rekordbox on a Mac." : "There are no tracks in this playlist.")
-        }
+        if tracks.isEmpty { throw BridgeError("There are no tracks in this playlist.") }
+        guard tracks.contains(where: { $0.path.hasPrefix("/") }) else { throw BridgeError("This playlist isn't from rekordbox on a Mac.") }
         return tracks
     }
 }
@@ -77,6 +75,8 @@ public struct PreparationSummary: Equatable {
             detail = state.missing.isEmpty ? "They load from this Mac now." : "rekordbox couldn't open the rest."
         } else if state.isFull {
             (detail, progress) = ("There isn't room for more. Free up some space, then choose the playlist again.", nil)
+        } else if state.hasDiskError {
+            (detail, progress) = ("This Mac couldn't save the tracks. Choose the playlist again to retry.", nil)
         } else if !status.up || state.isDisconnected {
             (detail, progress) = ("Waiting for the other computer.", nil)
         } else if state.isWaiting {

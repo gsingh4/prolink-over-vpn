@@ -56,10 +56,12 @@ public final class Bridge: ObservableObject {
     public var onStatus: (BridgeStatus) -> Void = { _ in }
 
     /// Whether macOS asks for a password for this connection.
-    public private(set) var asksPassword = true
+    @Published public private(set) var asksPassword = true
     private let launch: Launcher
     private let helper: () -> NSXPCConnection?
-    private let timeout: TimeInterval
+    private let timeout: TimeInterval, helperTimeout: TimeInterval
+    /// Counts the times the user connected.
+    private var attempt = 0
     private var socket: StatusSocket?
     private var lastError: String?
     private var nextLine = 0
@@ -67,32 +69,47 @@ public final class Bridge: ObservableObject {
 
     /// `timeout` is how long the bridge has to report in once it has been launched.
     /// `helper` gives a connection to the helper if it's ready, which saves launching.
+    /// If that doesn't answer within `helperTimeout`, the bridge is launched after all.
     /// `phase` is only for showing sample states.
     public init(timeout: TimeInterval = 15, phase: Phase = .off, helper: @escaping () -> NSXPCConnection? = { nil },
-                launch: @escaping Launcher) {
+                helperTimeout: TimeInterval = 5, launch: @escaping Launcher) {
         self.phase = phase
         self.timeout = timeout
+        self.helperTimeout = helperTimeout
         self.launch = launch
         self.helper = helper
     }
 
     public func connect(_ settings: BridgeSettings) {
         guard !phase.isActive else { return }
-        let served = helper().flatMap { try? StatusSocket(helper: $0, arguments: settings.arguments()) }
-        let socket: StatusSocket
-        if let served {
-            socket = served
-        } else {
-            do { socket = try StatusSocket() } catch {
-                phase = .failed("Can't open a connection to the bridge: \(error.localizedDescription)")
-                return
-            }
-        }
-        asksPassword = served == nil
-        self.socket = socket
+        attempt += 1
         lastError = nil
         hasReported = false
+        let connection = helper(), attempt = attempt, helperTimeout = helperTimeout
+        asksPassword = connection == nil
         phase = .starting
+        guard let connection else { return start(settings) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in // The app has to keep working meanwhile.
+            let served = try? StatusSocket(helper: connection, arguments: settings.arguments(), patience: helperTimeout)
+            DispatchQueue.main.async {
+                guard let self, self.attempt == attempt, self.phase == .starting else {
+                    served?.close() // The user cancelled, so the bridge has to stop.
+                    return
+                }
+                self.asksPassword = served == nil
+                self.start(settings, served)
+            }
+        }
+    }
+
+    /// `served` leads to a bridge that the helper has started. Without it, this launches one.
+    private func start(_ settings: BridgeSettings, _ served: StatusSocket? = nil) {
+        let socket: StatusSocket
+        do { socket = try served ?? StatusSocket() } catch {
+            phase = .failed("Can't open a connection to the bridge: \(error.localizedDescription)")
+            return
+        }
+        self.socket = socket
         socket.start(onMessage: { [weak self, weak socket] message in
             guard let self, let socket, self.socket === socket else { return }
             self.receive(message)

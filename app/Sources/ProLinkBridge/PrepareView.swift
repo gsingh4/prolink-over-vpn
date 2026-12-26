@@ -42,6 +42,7 @@ struct PrepareView: View {
             if model.role != .rekordbox {
                 HStack {
                     Button("Remove Tracks…") { isRemoving = true }.disabled(model.status == nil || !model.preparesTracks)
+                        .help("Connect with Load tracks ahead on to remove them. Only the bridge can open them.")
                     Spacer()
                     if model.playlist != nil { Button("Close Playlist") { model.prepare(nil) } }
                     Button("Choose Playlist…", action: choose)

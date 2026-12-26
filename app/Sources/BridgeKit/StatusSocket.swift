@@ -22,6 +22,7 @@ public final class StatusSocket {
 
     /// Has the helper start a bridge, which reports back over a connection made here.
     /// If this throws, that connection is closed, so a bridge that did start stops again.
+    /// Not for the main thread: it waits up to `patience` for the helper.
     public init(helper: NSXPCConnection, arguments: [String], patience: TimeInterval = 5) throws {
         (path, listener) = ("", -1)
         let request = try JSONEncoder().encode(arguments) + [0x0A]
@@ -50,10 +51,12 @@ public final class StatusSocket {
         client = ends[0]
     }
 
+    deinit { if client >= 0 { Darwin.close(client) } } // If it never got to `start`.
+
     private final class Answer { var hasStarted = false }
 
     private static func prepare(_ connection: Int32) {
-        var on: Int32 = 1, patience = timeval(tv_sec: 2, tv_usec: 0)
+        var on: Int32 = 1, patience = timeval(tv_sec: 0, tv_usec: 100_000)
         setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
     }
@@ -67,17 +70,23 @@ public final class StatusSocket {
         }
     }
 
-    /// Asks the bridge for something, if it's there.
+    /// Asks the bridge for something, if it's there. Keeps at it while the
+    /// bridge is busy: half a command would spoil the next one, too.
     public func send(_ command: BridgeCommand) {
         commands.async { [self] in
             let line = [UInt8](command.line)
-            lock.lock()
-            defer { lock.unlock() }
             var start = 0
-            while client >= 0, start < line.count {
-                let count = line[start...].withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
-                if count < 0 && errno == EINTR { continue }
-                guard count > 0 else { return }
+            while start < line.count {
+                let (count, error) = lock.withLock { () -> (Int, Int32) in // Let go in between, so it can be closed.
+                    guard client >= 0, !closed else { return (-1, EPIPE) }
+                    let count = line[start...].withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+                    return (count, errno)
+                }
+                if count < 0, error == EINTR || error == EAGAIN {
+                    usleep(20000) // Or `close` would never get the lock.
+                    continue
+                }
+                guard count > 0 else { return } // The bridge has gone. The app sends it all again to the next one.
                 start += count
             }
         }

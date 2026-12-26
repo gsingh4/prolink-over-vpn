@@ -307,8 +307,8 @@ final class TwoComputersTests: LoopbackTestCase {
         static let attributes: Bytes = [1, 0x81A4, 1, 501, 20, 100, 4096, 0, 1, 2, 7, 0, 0, 1, 0, 0, 0].flatMap { Bytes(UInt32($0)) }
         let readAhead = ReadAhead()
         let addresses: [IPv4], files: [[String]]
-        /// Those with no connection, and those whose rekordbox is closed.
-        var gone: Set<Int> = [], closed: Set<Int> = []
+        /// Those with no connection, those whose rekordbox is closed, and those with only empty files.
+        var gone: Set<Int> = [], closed: Set<Int> = [], empty: Set<Int> = []
         private var sent: [Bytes] = [], time: TimeInterval = 0
 
         init(_ addresses: [IPv4], _ folder: URL, _ files: [[String]]) {
@@ -350,7 +350,9 @@ final class TwoComputersTests: LoopbackTestCase {
             case .lookup(_, let name, _):
                 let start = [call.transaction, 1, 0, 0, 0, 0].flatMap { Bytes($0) }
                 let handle = name == "Music" ? 1 : files[index].firstIndex(of: name).map { UInt8(10 + $0) }
-                reply = start + (handle.map { [0, 0, 0, 0] + NFSSample.handle($0) + Self.attributes } ?? [0, 0, 0, 2])
+                var attributes = Self.attributes
+                if empty.contains(index), name != "Music" { attributes.overwrite(at: 20, with: [0, 0, 0, 0]) }
+                reply = start + (handle.map { [0, 0, 0, 0] + NFSSample.handle($0) + attributes } ?? [0, 0, 0, 2])
             case .read:
                 reply = NFS.readReply(call.transaction, attributes: Self.attributes, Bytes(repeating: UInt8(index), count: 100))
             case .mount:
@@ -419,6 +421,38 @@ final class TwoComputersTests: LoopbackTestCase {
             both.run(60)
             XCTAssertEqual(both.readAhead.preparation, .init(total: 2, ready: 1, isDisconnected: true))
         }
+    }
+
+    func testAnEmptyFileMayBeWholeOnTheOther() {
+        for empty in 0 ..< 2 {
+            let both = libraries([["a"], ["a"]])
+            both.show(0)
+            both.show(1)
+            both.empty = [empty]
+            both.readAhead.prepare(["/Music/a"])
+            both.run(20)
+            XCTAssertEqual(both.readAhead.preparation, .init(total: 1, ready: 1))
+        }
+    }
+
+    /// It's all here, so only the disk has to finish.
+    func testKeepsATrackThatIsBeingSavedWhenItsComputerLeaves() {
+        let both = libraries([["a"], ["b"]]), queue = DispatchQueue(label: "disk")
+        both.readAhead.store?.queue = queue
+        queue.suspend()
+        both.show(0)
+        both.show(1)
+        both.readAhead.prepare(["/Music/a", "/Music/b"])
+        both.run(5)
+        XCTAssertEqual(both.readAhead.preparation, .init(total: 2, ready: 0))
+        both.gone = [0]
+        both.run(60)
+        queue.resume()
+        for _ in 0 ..< 10 {
+            queue.sync {}
+            both.run(1)
+        }
+        XCTAssertEqual(both.readAhead.preparation, .init(total: 2, ready: 2))
     }
 
     // MARK: - Requests with the same number
