@@ -46,7 +46,7 @@ final class AppModel: ObservableObject {
             self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
         }
         bridge.onStatus = { [weak self] in
-            self?.history.update($0.players)
+            self?.history.update($0, role: self?.usedSettings?.role)
             self?.sendPlaylist()
         }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }

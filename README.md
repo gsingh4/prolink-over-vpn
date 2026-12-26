@@ -124,8 +124,15 @@ Decks and rekordbox normally forget each other after a few quiet seconds, which
 stops the music. If the link goes quiet, each Mac now repeats the last regular
 messages from the other end, so the devices there still look connected. That lasts
 a minute, or 15 minutes on the decks side if part of a loaded track has been
-fetched ahead. Browsing and new tracks have to wait for the link. This has not been
-tried with real decks yet, and the Python bridge doesn't do it.
+fetched ahead. So after a minute, rekordbox may lose the decks even if they play on.
+
+- Music only keeps playing as far as it's already here. Without **Load tracks ahead**,
+  that's the little that the deck has read itself.
+- Browsing and new tracks have to wait for the link.
+- The Python bridge doesn't do this. If the other computer uses it, the decks still see
+  rekordbox, but rekordbox loses the decks after a few seconds.
+
+This has not been tried with real decks yet.
 
 ## Now playing and set history
 
@@ -159,13 +166,14 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
 them. Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7
 times faster. Tracks were also ready to play 1.5 to 1.8 seconds after rekordbox
 said where they are, instead of 3.5 to 5, because the bridge starts fetching a
-track while the deck is still asking for its artwork and waveform. The first load
-after connecting gets little of that head start. It has not been tried with real
-decks yet.
+track while the deck is still asking for its artwork and waveform. For the
+first load after connecting, the bridge can only start once the deck opens the first
+folder, so that one gains less. It has not been tried with real decks yet.
 
 Turn on **Load tracks ahead** in Settings on the Mac wired to the decks. The Set tab
-then shows how much of each loaded track has arrived. If tracks fail to load, turn
-it off and reconnect. In a terminal, use `--read-ahead`:
+then shows how much of each loaded track has arrived. If it stops showing that for a
+track, the deck gets the rest from rekordbox, as it does without this. If tracks fail
+to load, turn it off and reconnect. In a terminal, use `--read-ahead`:
 
 ```bash
 ./app/build.sh

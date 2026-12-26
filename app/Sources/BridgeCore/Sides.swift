@@ -64,6 +64,8 @@ public class BridgeSide {
     func fromTunnel(_ frame: Bytes) {} // On `state`.
     func handle(_ command: BridgeCommand) {} // On `state`, from the app.
     func preparation() -> BridgeStatus.Preparation? { nil } // On `state`.
+    /// Counts a message we repeated as heard, so the status shows what devices here see. On `state`.
+    func coveredWith(_ frame: Bytes) {}
     func connected() {} // On `state`, the first time the tunnel comes up.
     func whileUp(now: TimeInterval) {} // On `state`, at least twice a second while the tunnel is up.
     /// How long to cover for the other side when the link drops. On `state`.
@@ -181,7 +183,10 @@ public class BridgeSide {
     /// Covers for the other side while the link is down. On `state`.
     func bridgeGap() {
         guard !stopping, let tunnel else { return }
-        standIn.due(now: clock(), silence: tunnel.silence, limit: longestGap).forEach(writePort)
+        for frame in standIn.due(now: clock(), silence: tunnel.silence, limit: longestGap) {
+            writePort(frame)
+            coveredWith(frame)
+        }
         if standIn.isActive { loads.linkDropped() }
     }
 
@@ -303,10 +308,17 @@ public final class RekordboxSide: BridgeSide {
 
     override func fromTunnel(_ frame: Bytes) {
         standIn.heard(frame, now: clock())
-        announce(frame, .deck) { "Found \($0) at \($1)" }
+        announceDeck(frame)
         watchDeck(frame)
         writePort(frame)
     }
+
+    override func coveredWith(_ frame: Bytes) {
+        announceDeck(frame)
+        players.fromDeck(frame, now: clock())
+    }
+
+    private func announceDeck(_ frame: Bytes) { announce(frame, .deck) { "Found \($0) at \($1)" } }
 
     override func connected() {
         guard let adapter else { return }
@@ -482,15 +494,21 @@ public final class DecksSide: BridgeSide {
             return
         }
         standIn.heard(frame, now: clock())
-        announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
+        announceRekordbox(frame)
         watchRekordbox(frame)
         if let readAhead { readAhead.fromRekordbox(frame, now: clock()) } else { writePort(frame) }
+    }
+
+    override func coveredWith(_ frame: Bytes) { announceRekordbox(frame) }
+
+    private func announceRekordbox(_ frame: Bytes) {
+        announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
     }
 
     /// Not while the tunnel is down, when requests would run out of retries.
     override func whileUp(now: TimeInterval) {
         guard let readAhead, (tunnel?.silence ?? 0) < StandIn.patience else { return }
-        readAhead.keep(players.current(now: now).filter(\.isFromRekordbox).map(\.track), now: now)
+        readAhead.keep(players.current(now: now).filter(\.isFromRekordbox).map(\.track))
         readAhead.tick(now: now)
     }
 

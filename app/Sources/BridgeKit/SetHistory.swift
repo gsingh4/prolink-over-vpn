@@ -84,6 +84,12 @@ public final class SetHistory: ObservableObject {
     }
 
     /// Call with every status, which arrives once a second.
+    /// During a dropout, the rekordbox computer only knows what the decks did before it.
+    public func update(_ status: BridgeStatus, role: Role?, at now: Date = Date()) {
+        if status.isBridgingGap, role == .rekordbox { return }
+        update(status.players, at: now)
+    }
+
     public func update(_ players: [BridgeStatus.Player], at now: Date = Date()) {
         // Time that nobody was watching, such as a dropout, doesn't count.
         let passed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 2) } ?? 0
