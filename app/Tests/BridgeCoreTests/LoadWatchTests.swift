@@ -30,8 +30,17 @@ enum NFSSample {
 
     static func mount() -> Bytes { ask(words(9, 0, 2, 100_005, 1, 1, 0, 0, 0, 0), 40000) }
 
-    static func found(_ transaction: UInt32, handle number: UInt8, port: UInt16 = 40000) -> Bytes {
-        answer(words(transaction, 1, 0, 0, 0, 0, 0) + handle(number) + Bytes(repeating: 0, count: 68), port)
+    static func found(_ transaction: UInt32, handle number: UInt8, port: UInt16 = 40000, isFile: Bool = false) -> Bytes {
+        answer(words(transaction, 1, 0, 0, 0, 0, 0) + handle(number) + (isFile ? file : folder), port)
+    }
+
+    /// The details of a folder, and of a file of 100 bytes.
+    private static let folder = words(2) + Bytes(repeating: 0, count: 64)
+    private static let file = words(1, 0, 0, 0, 0, 100) + Bytes(repeating: 0, count: 44)
+
+    /// All of that file.
+    static func content(_ transaction: UInt32) -> Bytes {
+        answer(NFS.readReply(transaction, attributes: file, Bytes(repeating: 1, count: 100)), 40000)
     }
 
     static func failed(_ transaction: UInt32, _ status: UInt32, port: UInt16 = 40000) -> Bytes {
@@ -61,7 +70,8 @@ final class LoadWatchTests: XCTestCase {
             transaction += 1
             number += 1
             watch.fromDeck(NFSSample.lookup(transaction, in: parent, name, port: port), now: now)
-            watch.fromRekordbox(NFSSample.found(transaction, handle: number, port: port), now: now + 0.04)
+            let reply = NFSSample.found(transaction, handle: number, port: port, isFile: name.hasSuffix(".wav"))
+            watch.fromRekordbox(reply, now: now + 0.04)
             return NFSSample.handle(number)
         }
     }
@@ -117,18 +127,57 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertEqual(watch.failure(now: 4)?.name, "Gone.wav") // The latest.
         watch.fromDeck(NFSSample.read(201, walk("Users", "Other.wav", at: 5, port: 40001), port: 40001), now: 5)
         XCTAssertEqual(watch.failure(now: 6)?.name, "Music SSD")
-        let playing = walk("Users", "Song.wav", at: 7)
-        XCTAssertNotNil(watch.failure(now: 7)) // Found, but not loaded yet.
-        watch.fromDeck(NFSSample.read(202, playing), now: 7)
+        walk("Users", at: 7)
+        XCTAssertNotNil(watch.failure(now: 7)) // Only on its way to a track.
+        walk("Users", "Song.wav", at: 7)
         XCTAssertNil(watch.failure(now: 7))
     }
 
-    /// Read-ahead can fetch a track so early that the player's own requests never get this far.
-    func testReadAheadLoadingClearsIt() {
+    /// The other computer never sees the player read a track that read-ahead already has.
+    func testBothEndsClearItWithReadAhead() {
+        var atDecks = LoadWatch(), atRekordbox = LoadWatch(), readsAtRekordbox = 0
+        let readAhead = ReadAhead(), track = NFSSample.handle(2)
+        readAhead.toRekordbox = {
+            atRekordbox.fromDeck($0, now: 0)
+            if case .read? = NFS.Call(UDPPacket($0)!.payload)?.kind { readsAtRekordbox += 1 }
+        }
+        func ask(_ call: Bytes, _ reply: Bytes? = nil) {
+            atDecks.fromDeck(call, now: 0)
+            readAhead.fromDeck(call, now: 0)
+            guard let reply else { return }
+            atRekordbox.fromRekordbox(reply, now: 0)
+            atDecks.fromRekordbox(reply, now: 0)
+            readAhead.fromRekordbox(reply, now: 0)
+        }
+        for round in [UInt32(0), 10] {
+            ask(NFSSample.lookup(round + 1, in: NFSSample.root, "Volumes"), NFSSample.found(round + 1, handle: 1))
+            ask(NFSSample.lookup(round + 2, in: NFSSample.handle(1), "Music SSD"), NFSSample.failed(round + 2, 2))
+            XCTAssertNotNil(atDecks.failure(now: 0))
+            XCTAssertNotNil(atRekordbox.failure(now: 0))
+            ask(NFSSample.lookup(round + 3, in: NFSSample.root, "Song.wav"), NFSSample.found(round + 3, handle: 2, isFile: true))
+            ask(NFSSample.read(round + 4, track), round == 0 ? NFSSample.content(round + 4) : nil)
+            XCTAssertNil(atDecks.failure(now: 0))
+            XCTAssertNil(atRekordbox.failure(now: 0))
+        }
+        XCTAssertEqual(readAhead.answered, 1)
+        XCTAssertEqual(readsAtRekordbox, 1)
+    }
+
+    /// The bridge's own lookups don't say which player they're for.
+    func testTrackThatTheBridgeFindsClearsIt() {
         fail(walk("Volumes"), "Music SSD")
-        let own = ReadAhead.ownPort
-        watch.fromDeck(NFSSample.read(200, walk("Users", "New.wav", at: 1, port: own), port: own), now: 1)
+        walk("Users", "New.wav", at: 1, port: ReadAhead.ownPort)
         XCTAssertNil(watch.failure(now: 1))
+    }
+
+    /// The deck may have given up on a track that took too long to find.
+    func testTrackFoundTooLateHasNotLoaded() {
+        let folder = walk("Users")
+        watch.fromDeck(NFSSample.lookup(50, in: folder, "Song.wav"), now: 0)
+        watch.fromRekordbox(NFSSample.found(50, handle: 90, isFile: true), now: 5)
+        XCTAssertEqual(watch.failure(now: 6), .init(reason: .blocked, name: "Song.wav"))
+        watch.fromDeck(NFSSample.read(51, NFSSample.handle(90)), now: 6)
+        XCTAssertNil(watch.failure(now: 6))
     }
 
     func testDistanceIsNotRekordboxBeingSlow() {
@@ -170,8 +219,11 @@ final class LoadWatchTests: XCTestCase {
         walk("Users") // So that there are others to confuse it with.
         fail(changed(walk("Volumes")), "Music SSD")
         XCTAssertEqual(watch.failure(now: 1), .init(reason: .missingDrive, name: "Music SSD"))
-        watch.fromDeck(NFSSample.read(200, changed(walk("Users", "New.wav", at: 2))), now: 2)
-        XCTAssertNil(watch.failure(now: 2))
+        watch.fromDeck(NFSSample.lookup(200, in: changed(walk("Users", at: 100)), "New.wav"), now: 100)
+        watch.fromRekordbox(NFSSample.found(200, handle: 90, isFile: true), now: 105)
+        XCTAssertNotNil(watch.failure(now: 105))
+        watch.fromDeck(NFSSample.read(201, changed(NFSSample.handle(90))), now: 105)
+        XCTAssertNil(watch.failure(now: 105))
     }
 
     /// Not if the end is what tells them apart.

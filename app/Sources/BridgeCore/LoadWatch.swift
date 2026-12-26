@@ -95,8 +95,11 @@ struct LoadWatch {
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
             found[player, default: []].insert(reply.handle)
-            // The deck may have given up by now. If it hasn't, it carries on.
-            if isSlow(lookup, now) { last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle) }
+            if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
+                last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
+            } else if reply.isFile { // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
+                hasLoaded(player)
+            }
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
@@ -117,9 +120,9 @@ struct LoadWatch {
 
     private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool { now - lookup.since >= Self.patience + roundTrip }
 
-    /// The player reads something that it had just looked up. Reading an older
-    /// track says nothing. The bridge's own requests are for one of the deck's
-    /// players, but don't say which.
+    /// The player found its track, or reads one that it had just looked up.
+    /// Reading an older track says nothing. The bridge's own requests are for
+    /// one of the deck's players, but don't say which.
     private mutating func hasLoaded(_ player: Player) {
         let own = ReadAhead.ownPort
         last = last.filter {
