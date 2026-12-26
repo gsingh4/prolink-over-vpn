@@ -29,6 +29,8 @@ final class ReadAhead {
     var toDeck: (Bytes) -> Void = { _ in }
     var toRekordbox: (Bytes) -> Void = { _ in }
     var capacity = 512 << 20
+    /// Where prepared tracks go, if anywhere.
+    var store: TrackStore?
     private(set) var cachedBytes = 0
     /// Reads from decks, and how many of those were answered from here.
     private(set) var reads = 0, answered = 0
@@ -61,6 +63,8 @@ final class ReadAhead {
     private var searched: [String: TimeInterval] = [:]
     /// What our own lookups found.
     private var found: [Place: Found] = [:]
+    /// Tracks to have on disk before they're needed.
+    private var plan: Plan?
     private var transaction = UInt32.random(in: 0 ... .max)
     private var packetID = UInt16.random(in: 0 ... .max)
     /// How many requests to have under way. Grows until replies slow down.
@@ -82,10 +86,11 @@ final class ReadAhead {
             tracks = tracks.filter { $0.value.server != route.serverIP }
             searches = searches.filter { $0.value.route.serverIP != route.serverIP }
             found = found.filter { $0.key.server != route.serverIP }
+            plan?.startAgain()
             toRekordbox(frame)
         case .lookup(let parent, let name, let header):
             if roots[route.serverIP] == nil, let latest = latest[route.serverIP], latest.names.first == name {
-                roots[route.serverIP] = Root(handle: parent, header: header) // Only the first: names can repeat.
+                roots[route.serverIP] = Root(handle: parent, header: header, route: route) // Only the first: names can repeat.
                 find(latest, now: now)
             }
             if let known = found[Place(server: route.serverIP, parent: parent, name: name)], now - known.since < Self.freshness {
@@ -130,12 +135,17 @@ final class ReadAhead {
         }
         for (id, search) in searches where now >= search.deadline {
             searches[id] = nil
-            if search.attempt < 3 { look(search, again: id, now: now) } // Otherwise the deck has to find it.
+            if search.attempt < 3 {
+                look(search, again: id, now: now)
+            } else if search.isForPlan { // Otherwise the deck has to find it.
+                plan?.startAgain() // No answer says nothing about the file.
+            }
         }
         found = found.filter { now - $0.value.since < Self.freshness }
         searched = searched.filter { now - $0.value < Self.freshness }
         forwarded = forwarded.filter { now - $0.value.since < 30 }
         fragments.expire(now: now)
+        advancePlan(now: now)
         fetchMore(now: now)
     }
 
@@ -158,13 +168,14 @@ final class ReadAhead {
         // Decks ask for the path a few times for each load.
         guard let root = roots[server], searched[location.path] == nil else { return }
         searched[location.path] = now
-        look(Search(track: location.track, names: names[...], parent: root.handle, header: root.header,
+        look(Search(track: location.track, path: location.path, names: names[...], parent: root.handle, header: root.header,
                     route: location.route), now: now)
     }
 
     /// How much of a track is here, from 0 to 1, or nil if it isn't being fetched.
     func progress(of track: UInt32) -> Double? {
         guard let id = tracks[track], let file = files[id], !file.isBroken, let count = file.count, count > 0 else { return nil }
+        if file.stored != nil { return 1 }
         return Double(file.blocks.count) / Double(count)
     }
 
@@ -190,7 +201,10 @@ final class ReadAhead {
 
     private func carryOn(_ search: Search, _ payload: Bytes, now: TimeInterval) {
         // If it can't be found, the deck will hear that from rekordbox itself.
-        guard let name = search.names.first, let reply = NFS.LookupReply(payload) else { return }
+        guard let name = search.names.first, let reply = NFS.LookupReply(payload) else {
+            if search.isForPlan { plan?.finish(isMissing: true) }
+            return
+        }
         let server = search.route.serverIP
         found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
         var next = search
@@ -201,13 +215,96 @@ final class ReadAhead {
         if let known = files[id]?.identity, known != reply.identity { forget(id) }
         let file = files[id] ?? File()
         files[id] = file
-        tracks[search.track] = id
-        guard !file.isBroken, now - file.lastRead > 1 else { return } // Not if it's playing.
+        if let track = search.track { tracks[track] = id }
+        let key = TrackStore.Key(path: search.path, reply.identity)
+        if file.stored == nil, let stored = store?.track(key) {
+            (file.identity, file.attributes) = (reply.identity, reply.attributes)
+            use(stored, for: id, file)
+        }
+        if search.isForPlan { return prepare(id, file, key, search, reply, now: now) }
+        if file.stored != nil { headStarts += 1 }
+        guard file.stored == nil, !file.isBroken, now - file.lastRead > 1 else { return } // Not if it's playing.
         (file.identity, file.attributes, file.route) = (reply.identity, reply.attributes, search.route)
         (file.header, file.cursor, file.lastRead) = (NFS.readHeader(search.header), 0, now)
         file.first = File.opening(size: reply.identity.size)
         headStarts += 1
         fetchMore(now: now)
+    }
+
+    // MARK: - Preparing
+
+    /// Fetches these files to disk, one after another, whenever nothing more
+    /// urgent needs the link. Replaces an earlier list.
+    func prepare(_ paths: [String]) {
+        if let id = plan?.file, let file = files[id] { file.isForPlan = false }
+        searches = searches.filter { !$0.value.isForPlan }
+        plan = paths.isEmpty ? nil : Plan(paths)
+    }
+
+    var preparation: BridgeStatus.Preparation? {
+        plan.map { .init(total: $0.paths.count, ready: $0.ready, missing: $0.missing, isWaiting: roots.isEmpty, isFull: $0.isFull) }
+    }
+
+    /// Takes the next step, if the last one is done.
+    private func advancePlan(now: TimeInterval) {
+        guard let plan, !plan.isFull else { return }
+        guard plan.isBusy else {
+            // A deck has to load something first, to show us how to ask.
+            guard plan.next < plan.paths.count, let root = roots.values.first else { return }
+            let path = plan.paths[plan.next], names = path.split(separator: "/").map(String.init)
+            plan.isBusy = true
+            guard path.hasPrefix("/"), (1 ... 64).contains(names.count), names.allSatisfy({ $0.utf16.count <= 255 }) else {
+                return plan.finish(isMissing: true)
+            }
+            return look(Search(track: nil, path: path, names: names[...], parent: root.handle, header: root.header,
+                               route: root.route, isForPlan: true), now: now)
+        }
+        guard let id = plan.file, let key = plan.key else { return } // Still looking for it.
+        if files[id]?.isBroken == true { return plan.finish(isMissing: true) }
+        // Pushed out by a track that a deck needs, or changed since.
+        guard let file = files[id], file.isForPlan, let writer = plan.writer else { return plan.startAgain() }
+        // A bit at a time, because decks are waiting for answers too.
+        for _ in 0 ..< 256 {
+            guard writer.written < key.size, let data = file.blocks[writer.written / Self.blockSize] else { break }
+            guard writer.write(data) else { return stopForLackOfSpace(file) }
+        }
+        guard writer.written >= key.size else { return }
+        guard writer.finish(), let stored = store?.track(key) else { return stopForLackOfSpace(file) }
+        use(stored, for: id, file)
+        plan.finish(isMissing: false)
+    }
+
+    private func stopForLackOfSpace(_ file: File) {
+        file.isForPlan = false
+        plan?.startAgain()
+        plan?.isFull = true
+    }
+
+    private func prepare(_ id: FileID, _ file: File, _ key: TrackStore.Key, _ search: Search, _ reply: NFS.LookupReply,
+                         now: TimeInterval) {
+        if file.stored != nil { plan?.finish(isMissing: false); return }
+        guard !file.isBroken, reply.identity.size > 0 else { plan?.finish(isMissing: true); return }
+        guard let writer = store?.writer(key, keeping: plan?.started ?? Date()) else { return stopForLackOfSpace(file) }
+        if file.route == nil {
+            (file.identity, file.attributes, file.route) = (reply.identity, reply.attributes, search.route)
+            file.header = NFS.readHeader(search.header)
+        }
+        file.isForPlan = true
+        file.planned = now
+        plan?.writer = writer
+        plan?.file = id
+        plan?.key = key
+        fetchMore(now: now)
+    }
+
+    /// Reads a track from disk from now on.
+    private func use(_ stored: TrackStore.Track, for id: FileID, _ file: File) {
+        file.stored = stored
+        file.isForPlan = false
+        answerHeld()
+        let waiting = held.filter { $0.file == id }
+        drop(id)
+        waiting.forEach { toRekordbox($0.frame) }
     }
 
     // MARK: - Reads
@@ -250,11 +347,19 @@ final class ReadAhead {
         guard let file = files[read.file], let identity = file.identity, read.offset < identity.size else { return false }
         let end = min(read.offset + read.count, identity.size)
         var data: Bytes = []
-        data.reserveCapacity(end - read.offset)
-        for block in blocks(of: read, size: identity.size) {
-            guard let bytes = file.blocks[block] else { return false }
-            let start = block * Self.blockSize
-            data += bytes[max(read.offset - start, 0) ..< min(end - start, bytes.count)]
+        if let stored = file.stored {
+            guard let bytes = stored.read(read.offset, end - read.offset) else {
+                file.stored = nil // The disk failed, so fetch it after all.
+                return false
+            }
+            data = bytes
+        } else {
+            data.reserveCapacity(end - read.offset)
+            for block in blocks(of: read, size: identity.size) {
+                guard let bytes = file.blocks[block] else { return false }
+                let start = block * Self.blockSize
+                data += bytes[max(read.offset - start, 0) ..< min(end - start, bytes.count)]
+            }
         }
         packetID &+= 1
         let reply = NFS.readReply(read.caller.transaction, attributes: file.attributes, data)
@@ -274,9 +379,11 @@ final class ReadAhead {
     private func fetchMore(now: TimeInterval) {
         while Double(requests.count) < limit {
             let next = files.compactMap { id, file -> (id: FileID, block: Int, lead: Int)? in
-                guard now - file.lastRead < Self.interest, let block = file.nextMissing() else { return nil }
+                let isWanted = now - file.lastRead < Self.interest
+                guard isWanted || file.isForPlan, let block = file.nextMissing() else { return nil }
+                if !isWanted { return (id, block, .max) } // Only if nothing else needs the link.
                 // What a deck is waiting for is asked for elsewhere, so opening a track can go first.
-                return (id, block, !file.first.isEmpty ? 0 : block >= file.cursor ? block - file.cursor : .max)
+                return (id, block, !file.first.isEmpty ? 0 : block >= file.cursor ? block - file.cursor : .max - 1)
             }.min { $0.lead < $1.lead }
             guard let next else { return }
             ask(next.id, next.block, now: now)
@@ -360,7 +467,7 @@ final class ReadAhead {
     private func makeRoom(keeping current: FileID) {
         while cachedBytes > capacity {
             let others = files.filter { $0.key != current && !$0.value.blocks.isEmpty }
-            guard let oldest = others.min(by: { $0.value.lastRead < $1.value.lastRead }) else {
+            guard let oldest = others.min(by: { $0.value.lastUsed < $1.value.lastUsed }) else {
                 files[current]?.isBroken = true // Bigger than all our space, so leave it to rekordbox.
                 return drop(current)
             }
@@ -415,6 +522,12 @@ final class ReadAhead {
         var lastRead = -TimeInterval.infinity
         /// Whether to leave it to rekordbox.
         var isBroken = false
+        /// Whether to fetch it even if no deck has asked for it.
+        var isForPlan = false
+        var planned = -TimeInterval.infinity
+        var lastUsed: TimeInterval { max(lastRead, planned) }
+        /// The whole track, if it's on disk.
+        var stored: TrackStore.Track?
 
         /// How many blocks it has, once we know its size.
         var count: Int? { identity.map { ($0.size + ReadAhead.blockSize - 1) / ReadAhead.blockSize } }
@@ -428,7 +541,7 @@ final class ReadAhead {
 
         /// The first block to fetch after the cursor, or before it if the rest is here.
         func nextMissing() -> Int? {
-            guard let count, count > 0, !isBroken else { return nil }
+            guard let count, count > 0, !isBroken, stored == nil else { return nil }
             let start = min(cursor, count)
             guard blocks.count + requested.count < count else { return nil }
             func isMissing(_ block: Int) -> Bool { blocks[block] == nil && !requested.contains(block) }
@@ -440,6 +553,31 @@ final class ReadAhead {
 
     private struct Root {
         let handle: Bytes, header: Bytes
+        let route: Route
+    }
+
+    /// A list of tracks to prepare, and how far along it is.
+    private final class Plan {
+        let paths: [String]
+        let started = Date()
+        private(set) var next = 0, ready = 0
+        private(set) var missing: [String] = []
+        /// Whether the next one is under way.
+        var isBusy = false
+        var isFull = false
+        var file: FileID?, key: TrackStore.Key?, writer: TrackStore.Writer?
+
+        init(_ paths: [String]) { self.paths = paths }
+
+        func finish(isMissing: Bool) {
+            guard isBusy else { return }
+            if isMissing { missing.append(paths[next]) } else { ready += 1 }
+            next += 1
+            startAgain()
+        }
+
+        /// Forgets how far the current one got.
+        func startAgain() { (isBusy, file, key, writer) = (false, nil, nil, nil) }
     }
 
     /// Where a track's file is, as rekordbox tells the decks.
@@ -451,12 +589,15 @@ final class ReadAhead {
     }
 
     private struct Search {
-        let track: UInt32
+        /// Its number, if a deck is loading it.
+        let track: UInt32?
+        let path: String
         /// What is left to look up, one inside the other.
         var names: ArraySlice<String>
         var parent: Bytes
         let header: Bytes
         let route: Route
+        var isForPlan = false
         var attempt = 0
         var deadline: TimeInterval = 0
     }

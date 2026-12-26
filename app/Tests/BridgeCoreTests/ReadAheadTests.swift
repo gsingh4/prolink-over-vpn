@@ -404,6 +404,125 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertNil(readAhead.progress(of: 1))
     }
 
+    // MARK: - Preparing
+
+    private func newStore() -> TrackStore {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("prolink-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let store = TrackStore(folder: folder)
+        store.reserve = 0
+        return store
+    }
+
+    private func album(_ count: Int, size: Int, from first: Int = 1) -> [LinkSimulation.Track] {
+        (0 ..< count).map { index in track(UInt8(first + index), size: size, salt: index) }
+    }
+
+    /// Lets time pass with nothing on the decks.
+    private func idle(_ session: LinkSimulation, _ time: TimeInterval) {
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: time, name: "Music")], port: 50000)
+        session.run()
+    }
+
+    private func newConnection(_ readAhead: ReadAhead, _ session: LinkSimulation) {
+        let send = readAhead.toRekordbox
+        readAhead.toRekordbox = { _ in }
+        readAhead.fromDeck(mountCall(), now: session.now)
+        readAhead.toRekordbox = send
+    }
+
+    func testPreparesAPlaylistForALaterConnection() {
+        let songs = album(4, size: 700_003), store = newStore()
+        let readAhead = ReadAhead()
+        readAhead.store = store
+        readAhead.prepare(["/Music/Söng 1", "/Music/Gone", "C:/Music/Söng 1", "/Music/So\u{308}ng 2"])
+        XCTAssertEqual(readAhead.preparation, .init(total: 4, ready: 0, isWaiting: true))
+        let session = library(songs, readAhead)
+        session.folders[Self.folder]!["So\u{308}ng 2"] = songs[2].handle
+        idle(session, 20)
+        XCTAssertEqual(readAhead.preparation, .init(total: 4, ready: 2, missing: ["/Music/Gone", "C:/Music/Söng 1"]))
+        XCTAssertLessThanOrEqual(readAhead.cachedBytes, 700_003) // Only the first load is still in memory.
+
+        // rekordbox restarted, and numbers its files differently.
+        let renamed = album(4, size: 700_003, from: 11)
+        let later = ReadAhead()
+        later.store = store
+        let next = library(renamed, later)
+        idle(next, 5) // For the rest of the first track.
+        let reads = next.readsAtServer
+        for number in [1, 2] { load(renamed[number], number, next, port: UInt16(40001 + number)) }
+        XCTAssertEqual(next.readsAtServer, reads)
+        XCTAssertEqual(later.progress(of: 1), 1)
+        next.loss = 1
+        next.read(wholeTrack(renamed[2]), port: 40010)
+        next.run()
+        XCTAssertNotNil(next.finished[40010])
+    }
+
+    func testAChangedFileIsFetchedAgain() {
+        let store = newStore(), songs = [track(1, size: 100_000), track(2, size: 300_000, salt: 1)]
+        for modified in [UInt32(1), 2] {
+            let readAhead = ReadAhead()
+            readAhead.store = store
+            let song = track(2, size: 300_000, modified: modified, salt: Int(modified))
+            let session = library([songs[0], song], readAhead), reads = session.readsAtServer
+            readAhead.prepare(["/Music/Söng 1"])
+            idle(session, 10)
+            XCTAssertEqual(readAhead.preparation?.ready, 1)
+            XCTAssertGreaterThan(session.readsAtServer, reads)
+            load(song, 1, session, port: 40005) // Checks the content.
+        }
+    }
+
+    func testDecksGoFirstWhilePreparing() {
+        func time(preparing: Bool) -> TimeInterval {
+            let songs = [track(1, size: 100_000), track(2, size: 900_000, salt: 1), track(3, size: 5_000_000, salt: 2)]
+            let readAhead = ReadAhead(), session = library(songs, readAhead)
+            readAhead.store = newStore()
+            session.upload = 400_000
+            if preparing { readAhead.prepare(["/Music/Söng 2"]) }
+            idle(session, 2)
+            let start = session.now
+            session.read(wholeTrack(songs[1]), port: 40001)
+            session.run()
+            return session.finished[40001]! - start
+        }
+        XCTAssertLessThan(time(preparing: true), time(preparing: false) * 1.35)
+    }
+
+    func testPreparingSurvivesLossAndARestart() {
+        let songs = album(3, size: 500_000), readAhead = ReadAhead()
+        readAhead.store = newStore()
+        let session = library(songs, readAhead)
+        session.loss = 0.05
+        readAhead.prepare(["/Music/Söng 1", "/Music/Söng 2"])
+        idle(session, 0.4)
+        newConnection(readAhead, session)
+        load(songs[0], 0, session, port: 40001)
+        idle(session, 60)
+        XCTAssertEqual(readAhead.preparation, .init(total: 2, ready: 2))
+    }
+
+    func testStopsWhenTheDiskIsFull() {
+        let songs = album(4, size: 300_000), readAhead = ReadAhead(), store = newStore()
+        readAhead.store = store
+        store.capacity = 700_000
+        let session = library(songs, readAhead)
+        readAhead.prepare(["/Music/Söng 1", "/Music/Söng 2", "/Music/Söng 3"])
+        idle(session, 30)
+        XCTAssertEqual(readAhead.preparation, .init(total: 3, ready: 2, isFull: true))
+        Thread.sleep(forTimeInterval: 0.02) // The next list makes the older tracks give way.
+        readAhead.prepare(["/Music/Söng 3"])
+        idle(session, 30)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 1))
+        store.reserve = .max / 2
+        readAhead.prepare(["/Music/Söng 0"])
+        idle(session, 30)
+        XCTAssertEqual(readAhead.preparation?.isFull, true)
+        store.removeAll()
+        load(songs[3], 3, session, port: 40001) // It was open already.
+    }
+
     func testStopsFetchingATrackThatIsNoLongerLoaded() {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
         let readAhead = ReadAhead(), session = library(songs, readAhead)

@@ -97,6 +97,8 @@ public final class Bridge: ObservableObject {
         }
     }
 
+    public func send(_ command: BridgeCommand) { socket?.send(command) }
+
     public func disconnect() {
         guard phase.isActive else { return }
         end(.off)

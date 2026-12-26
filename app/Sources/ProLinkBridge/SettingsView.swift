@@ -141,6 +141,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         }
         add("General", "gearshape", GeneralSettings(model: model))
         add("Set", "music.note.list", SetView(model: model, history: model.history))
+        add("Prepare", "square.and.arrow.down", PrepareView(model: model))
         add("Activity", "list.bullet.rectangle", ActivityView(bridge: model.bridge))
         tabs.selectedTabViewItemIndex = tab
         let window = NSWindow(contentViewController: tabs)
