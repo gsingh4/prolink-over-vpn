@@ -252,6 +252,8 @@ doesn't, but the app at the other end of the link still does.
 
 ## Testing
 
+To try everything with real decks, follow [docs/test-checklist.md](docs/test-checklist.md).
+
 `swift test --package-path app` tests the app and the Swift bridge, including
 that it can talk to the Python one. `python3 -m unittest` tests the Python one.
 
