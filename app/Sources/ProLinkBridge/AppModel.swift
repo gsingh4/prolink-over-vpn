@@ -7,6 +7,7 @@ import ServiceManagement
 /// The user's choices, plus the bridge they apply to.
 final class AppModel: ObservableObject {
     let bridge: Bridge
+    let history: SetHistory
     private let defaults: UserDefaults
     private var bridgeChanges: AnyCancellable?
 
@@ -28,8 +29,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var usedSettings: BridgeSettings?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
-         route: Route? = nil) {
+         route: Route? = nil, history: SetHistory = SetHistory(file: nil)) {
         self.bridge = bridge
+        self.history = history
         self.defaults = defaults
         self.peers = peers
         self.ports = ports
@@ -40,6 +42,7 @@ final class AppModel: ObservableObject {
         if self.peers.isEmpty, let id = peerID, let ip = defaults.string(forKey: "peerIP") {
             self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
         }
+        bridge.onStatus = { [history] in history.update($0.players) }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
 
@@ -62,6 +65,12 @@ final class AppModel: ObservableObject {
 
     var devices: [BridgeStatus.Device] {
         if case .running(let status) = phase { return status.devices.sorted { $0.name < $1.name } }
+        return []
+    }
+
+    /// Players with a track loaded.
+    var players: [BridgeStatus.Player] {
+        if case .running(let status) = phase { return status.players }
         return []
     }
 
@@ -97,6 +106,7 @@ final class AppModel: ObservableObject {
 
     func disconnect() {
         bridge.disconnect()
+        history.save()
         routeTimer?.invalidate()
         usedSettings = nil
     }

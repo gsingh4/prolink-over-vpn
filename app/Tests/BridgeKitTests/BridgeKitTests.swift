@@ -54,6 +54,81 @@ final class SummaryTests: XCTestCase {
     }
 }
 
+final class SetHistoryTests: XCTestCase {
+    private var history = SetHistory(file: nil), now = Date(timeIntervalSince1970: 1_000_000)
+
+    private func player(_ number: Int, _ track: UInt32, playing: Bool = true, onAir: Bool = true, title: String? = "") -> BridgeStatus.Player {
+        .init(number: number, track: track, title: title.map { $0.isEmpty ? "Track \(track)" : $0 }, isPlaying: playing, isOnAir: onAir)
+    }
+
+    private func play(_ seconds: Int, _ players: BridgeStatus.Player...) {
+        for _ in 0 ..< seconds {
+            history.update(players, at: now)
+            now += 1
+        }
+    }
+
+    func testTracklistOfAMix() {
+        play(60, player(1, 1), player(2, 2, playing: false))
+        play(20, player(1, 1), player(2, 2, onAir: false)) // Cueing it up.
+        play(100, player(1, 1), player(2, 2))
+        play(3700, player(1, 3, playing: false), player(2, 2))
+        play(40, player(1, 3), player(2, 2, playing: false))
+        XCTAssertEqual(history.sets.map(\.tracklist), ["00:00 Track 1\n01:20 Track 2\n1:04:40 Track 3\n"])
+    }
+
+    func testShortPlaysDoNotCount() {
+        play(25, player(1, 1))
+        play(25, player(1, 2))
+        XCTAssertEqual(history.entries, [])
+        play(10, player(1, 2, playing: false)) // Paused, then carries on.
+        play(10, player(1, 2))
+        XCTAssertEqual(history.entries.map(\.name), ["Track 2"])
+    }
+
+    func testMixerThatDoesNotSayWhatIsOnAir() {
+        play(40, player(1, 1, onAir: false))
+        XCTAssertEqual(history.entries.count, 1)
+    }
+
+    func testTimeWithoutTheBridgeDoesNotCount() {
+        play(5, player(1, 1))
+        now += 600
+        play(5, player(1, 1))
+        XCTAssertEqual(history.entries, [])
+    }
+
+    func testNameThatArrivesLate() {
+        play(40, player(1, 1, title: nil))
+        XCTAssertEqual(history.entries.map(\.name), ["Unknown track"])
+        play(1, player(1, 1))
+        XCTAssertEqual(history.entries.map(\.name), ["Track 1"])
+    }
+
+    func testLongPauseStartsANewSet() {
+        play(40, player(1, 1))
+        now += SetHistory.pause + 60
+        play(40, player(1, 2))
+        XCTAssertEqual(history.sets.map { $0.entries.map(\.name) }, [["Track 2"], ["Track 1"]])
+        history.remove(history.sets[0])
+        play(40, player(1, 2)) // Still playing, but deleted.
+        XCTAssertEqual(history.entries.map(\.name), ["Track 1"])
+    }
+
+    func testSurvivesARestart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("app/history.json")
+        history = SetHistory(file: file)
+        play(40, player(1, 1))
+        history.save()
+        XCTAssertEqual(SetHistory(file: file).entries, history.entries)
+        try Data("nonsense".utf8).write(to: file)
+        XCTAssertEqual(SetHistory(file: file).entries, [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
+    }
+}
+
 final class BridgeTests: XCTestCase {
     private var observers: Set<AnyCancellable> = []
 

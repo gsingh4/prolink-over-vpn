@@ -23,6 +23,8 @@ public class BridgeSide {
     private(set) var devices: [MAC: SeenDevice] = [:]
     var loads = LoadWatch()
     private var reportedFailure: LoadWatch.Failure?
+    var players = PlayerWatch()
+    private var reportedTracks: [Int: String] = [:]
     /// What is holding up the start.
     private(set) var waiting: BridgeStatus.Problem?
     private var failure: Error?
@@ -127,7 +129,20 @@ public class BridgeSide {
         let up = tunnel?.isUp ?? false, link = up ? tunnel : nil, now = clock()
         return BridgeStatus(up: up, waiting: waiting != nil, rtt: link?.roundTrip, loss: link?.meter.loss(now: now),
                             speed: link?.meter.speed(now: now), peer: link?.peer.map { "\($0.ip)" }, devices: present(),
+                            players: up ? players.current(now: now) : [],
                             problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
+    }
+
+    /// Learns from what the decks tell rekordbox. On `state`.
+    func watchDeck(_ frame: Bytes) {
+        loads.fromDeck(frame, now: clock())
+        players.fromDeck(frame, now: clock())
+    }
+
+    /// Learns from what rekordbox tells the decks. On `state`.
+    func watchRekordbox(_ frame: Bytes) {
+        loads.fromRekordbox(frame, now: clock())
+        players.fromRekordbox(frame)
     }
 
     /// Why a track isn't loading. On `state`.
@@ -208,6 +223,10 @@ public class BridgeSide {
             let failure = loads.failure(now: now)
             if failure != reportedFailure, wasUp { loadProblems().forEach { Log.write("WARNING: \($0.text)") } }
             reportedFailure = failure
+            for player in players.current(now: now) where player.isPlaying && reportedTracks[player.number] != player.name {
+                reportedTracks[player.number] = player.name
+                Log.write("Player \(player.number) plays \(player.name)")
+            }
         }
         if now >= nextReport {
             nextReport = now + 30
@@ -245,13 +264,13 @@ public final class RekordboxSide: BridgeSide {
               destination == .broadcast || !destination.isMulticast else { return }
         let frame = ProLink.fillInMAC(frame)
         announce(frame, .rekordbox) { name, _ in "\(name) on this computer has joined the decks" }
-        loads.fromRekordbox(frame, now: clock())
+        watchRekordbox(frame)
         tunnel?.send(frame)
     }
 
     override func fromTunnel(_ frame: Bytes) {
         announce(frame, .deck) { "Found \($0) at \($1)" }
-        loads.fromDeck(frame, now: clock())
+        watchDeck(frame)
         writePort(frame)
     }
 
@@ -411,7 +430,7 @@ public final class DecksSide: BridgeSide {
         }
         guard let frame = filter.fromWire(frame) else { return }
         announce(frame, .deck) { "Found \($0) at \($1)" }
-        loads.fromDeck(frame, now: clock())
+        watchDeck(frame)
         if let readAhead { readAhead.fromDeck(frame, now: clock()) } else { tunnel?.send(frame) }
     }
 
@@ -423,7 +442,7 @@ public final class DecksSide: BridgeSide {
             return
         }
         announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
-        loads.fromRekordbox(frame, now: clock())
+        watchRekordbox(frame)
         if let readAhead { readAhead.fromRekordbox(frame, now: clock()) } else { writePort(frame) }
     }
 

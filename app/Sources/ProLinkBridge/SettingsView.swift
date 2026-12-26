@@ -117,7 +117,7 @@ struct ActivityView: View {
 final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let model: AppModel
 
-    init(model: AppModel) {
+    init(model: AppModel, tab: Int = 0) {
         self.model = model
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
@@ -131,7 +131,9 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             tabs.addTabViewItem(item)
         }
         add("General", "gearshape", GeneralSettings(model: model))
+        add("Set", "music.note.list", SetView(model: model, history: model.history))
         add("Activity", "list.bullet.rectangle", ActivityView(bridge: model.bridge))
+        tabs.selectedTabViewItemIndex = tab
         let window = NSWindow(contentViewController: tabs)
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.toolbarStyle = .preference
