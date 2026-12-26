@@ -181,8 +181,9 @@ needs the link either way.
 Tracks on the decks go first, so it's fine to play meanwhile. Prepared tracks are kept
 for next time, up to 20 GB, and the ones unused for longest go first. A track that has
 changed on the rekordbox computer is fetched again. They're in
-`/var/root/Library/Caches/com.gsingh4.prolink-bridge`, which only root can open;
-**Remove Tracks** deletes them. It only works with rekordbox on a Mac.
+`/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks`, which only root can open.
+**Remove Tracks** deletes them while you're connected with **Load tracks ahead** on. It
+only works with rekordbox on a Mac.
 
 ## What the remote computer can reach
 
