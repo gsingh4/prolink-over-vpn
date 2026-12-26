@@ -58,7 +58,7 @@ public final class Bridge: ObservableObject {
     /// Whether macOS asks for a password for this connection.
     public private(set) var asksPassword = true
     private let launch: Launcher
-    private let helper: () -> String?
+    private let helper: () -> NSXPCConnection?
     private let timeout: TimeInterval
     private var socket: StatusSocket?
     private var lastError: String?
@@ -66,9 +66,9 @@ public final class Bridge: ObservableObject {
     private var hasReported = false
 
     /// `timeout` is how long the bridge has to report in once it has been launched.
-    /// `helper` gives the helper's socket if it's ready, which saves launching.
+    /// `helper` gives a connection to the helper if it's ready, which saves launching.
     /// `phase` is only for showing sample states.
-    public init(timeout: TimeInterval = 15, phase: Phase = .off, helper: @escaping () -> String? = { nil },
+    public init(timeout: TimeInterval = 15, phase: Phase = .off, helper: @escaping () -> NSXPCConnection? = { nil },
                 launch: @escaping Launcher) {
         self.phase = phase
         self.timeout = timeout
@@ -115,6 +115,9 @@ public final class Bridge: ObservableObject {
         }
     }
 
+    /// Shows why it can't even try to connect.
+    public func fail(_ message: String) { if !phase.isActive { phase = .failed(message) } }
+
     public func send(_ command: BridgeCommand) { socket?.send(command) }
 
     public func disconnect() {
@@ -148,8 +151,13 @@ public final class Bridge: ObservableObject {
 /// Runs the bridge as root, after macOS asks for the user's password.
 public struct AdminLauncher {
     public let program: URL
+    /// How the helper recognizes this app, or why it can't.
+    private let identity: Result<(app: String, tool: String), Error>
 
-    public init(program: URL) { self.program = program }
+    public init(program: URL) {
+        self.program = program
+        identity = Result { try CodeIdentity.current(tool: program) }
+    }
 
     /// The bridge outlives this script, and reports back over its socket.
     static let bridge = source(suffix: "</dev/null >/dev/null 2>&1 &", prompt: "ProLink Bridge needs your password to set up the network link.")
@@ -169,15 +177,46 @@ public struct AdminLauncher {
     }
 
     public func callAsFunction(_ arguments: [String], done: @escaping (LaunchResult) -> Void) {
-        run(Self.bridge, arguments, done: done)
+        run(Self.bridge, program, arguments, done: done)
     }
 
-    /// Installs or removes the helper, and waits until that's done.
-    public func setHelper(installed: Bool, done: @escaping (LaunchResult) -> Void) {
-        run(Self.helper, installed ? ["install-helper", "--user", "\(getuid())"] : ["remove-helper"], done: done)
+    public var helperState: Helper.State { Helper().state(current: program, app: (try? identity.get().app) ?? "") }
+
+    /// Nil if the helper isn't ready.
+    public func connectToHelper() -> NSXPCConnection? {
+        helperState == .ready ? NSXPCConnection(machServiceName: Helper.label, options: .privileged) : nil
     }
 
-    private func run(_ source: String, _ arguments: [String], done: @escaping (LaunchResult) -> Void) {
+    /// Installs the helper so that it only listens to this app, and waits until that's done.
+    public func installHelper(done: @escaping (LaunchResult) -> Void) {
+        do {
+            let identity = try identity.get()
+            run(Self.helper, URL(fileURLWithPath: "/bin/sh"),
+                ["-c", Self.checked(in: "/private/var/root"), "sh", program.path, identity.tool,
+                 "install-helper", "--user", "\(getuid())", "--app", identity.app], done: done)
+        } catch { done(.failed(error.localizedDescription)) }
+    }
+
+    /// Has the helper remove itself, which works even if this app has changed.
+    public func removeHelper(done: @escaping (LaunchResult) -> Void) {
+        run(Self.helper, Helper().installed, ["remove-helper"], done: done)
+    }
+
+    /// Runs a program ($1) only if it meets a requirement ($2). Anything the user
+    /// runs could replace the app's files while the password is typed, so this
+    /// checks and runs a copy in a folder that only root can open.
+    static func checked(in folder: String) -> String { """
+    set -e
+    folder=$(/usr/bin/mktemp -d "\(folder)/prolink.XXXXXXXX")
+    trap '/bin/rm -rf "$folder"' EXIT
+    /bin/cp "$1" "$folder/prolink-bridge"
+    /usr/bin/codesign --verify --strict -R="$2" "$folder/prolink-bridge"
+    shift 2
+    "$folder/prolink-bridge" "$@"
+    """
+    }
+
+    private func run(_ source: String, _ program: URL, _ arguments: [String], done: @escaping (LaunchResult) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Self.run(source, program, arguments)
             DispatchQueue.main.async { done(result) }

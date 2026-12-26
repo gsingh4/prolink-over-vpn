@@ -20,19 +20,37 @@ public final class StatusSocket {
         }
     }
 
-    /// Has the helper start a bridge, which reports back over the same connection.
-    public init(helper: String, arguments: [String]) throws {
+    /// Has the helper start a bridge, which reports back over a connection made here.
+    /// If this throws, that connection is closed, so a bridge that did start stops again.
+    public init(helper: NSXPCConnection, arguments: [String], patience: TimeInterval = 5) throws {
         (path, listener) = ("", -1)
-        let connection = socket(AF_UNIX, SOCK_STREAM, 0)
-        Self.prepare(connection)
         let request = try JSONEncoder().encode(arguments) + [0x0A]
-        guard UnixSocket.withAddress(helper, { connect(connection, $0, $1) }) == 0,
-              request.withUnsafeBytes({ write(connection, $0.baseAddress, $0.count) }) == request.count else {
-            Darwin.close(connection)
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        var ends: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { throw POSIXError(.EMFILE) }
+        for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+        let theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+        Self.prepare(ends[0])
+
+        let answered = DispatchSemaphore(value: 0), answer = Answer()
+        helper.remoteObjectInterface = NSXPCInterface(with: HelperRequests.self)
+        helper.resume()
+        defer { helper.invalidate() }
+        let proxy = helper.remoteObjectProxyWithErrorHandler { _ in answered.signal() } as? HelperRequests
+        proxy?.start(theirs) {
+            answer.hasStarted = $0
+            answered.signal()
         }
-        client = connection
+        let isInTime = answered.wait(timeout: .now() + patience) == .success
+        try? theirs.close()
+        guard isInTime, answer.hasStarted,
+              request.withUnsafeBytes({ write(ends[0], $0.baseAddress, $0.count) }) == request.count else {
+            Darwin.close(ends[0])
+            throw POSIXError(.ECONNREFUSED)
+        }
+        client = ends[0]
     }
+
+    private final class Answer { var hasStarted = false }
 
     private static func prepare(_ connection: Int32) {
         var on: Int32 = 1, patience = timeval(tv_sec: 2, tv_usec: 0)

@@ -2,9 +2,11 @@ import Foundation
 
 /// Lets the app start the bridge without a password.
 ///
-/// The user's password installs a copy of this program that belongs to root.
-/// launchd runs it for each connection to a socket that only that user can
-/// open. The app then uses the connection as its status socket.
+/// The user's password installs a copy of this program that belongs to root,
+/// and launchd runs it when the app asks. It only listens to that user, and
+/// only to the app that installed it, which macOS checks for every message.
+/// It starts a bridge for each connection that the app hands over, which the
+/// app then uses as its status socket.
 public struct Helper {
     public enum State {
         case missing, outdated, ready
@@ -15,33 +17,48 @@ public struct Helper {
 
     var program = URL(fileURLWithPath: "/Library/PrivilegedHelperTools/\(label)")
     var job = URL(fileURLWithPath: "/Library/LaunchDaemons/\(label).plist")
-    public var socket = "/var/run/\(label).sock"
+    var owner: uid_t = 0
+    private static let oldSocket = "/var/run/\(label).sock" // Earlier versions listened here.
 
     public init() {}
 
-    /// Whether it's installed for `user`, and the same as `current`.
-    public func state(current: URL, user: uid_t = getuid()) -> State {
+    /// The program that belongs to root, which can also remove the helper.
+    public var installed: URL { program }
+
+    /// Whether it's installed for `user`, listens to `app`, and is the same as `current`.
+    /// If it's another user's, it's missing for this one, who then uses a password.
+    public func state(current: URL, app: String, user: uid_t = getuid()) -> State {
         let files = FileManager.default
-        guard files.fileExists(atPath: program.path), let installed = NSDictionary(contentsOf: job) else { return .missing }
-        let isCurrent = files.contentsEqual(atPath: program.path, andPath: current.path)
-        return isCurrent && installed.isEqual(to: settings(for: user)) ? .ready : .outdated
+        guard files.fileExists(atPath: program.path), let installed = NSDictionary(contentsOf: job),
+              let arguments = installed["ProgramArguments"] as? [String],
+              arguments.firstIndex(of: "--user").map({ arguments.dropFirst($0 + 1).first }) == "\(user)" else { return .missing }
+        let isCurrent = files.contentsEqual(atPath: program.path, andPath: current.path) && [program, job].allSatisfy(isSafe)
+        return isCurrent && installed.isEqual(to: settings(for: user, app: app)) ? .ready : .outdated
     }
 
-    func settings(for user: uid_t) -> [String: Any] {
+    /// Whether only root can change it.
+    private func isSafe(_ file: URL) -> Bool {
+        var details = stat()
+        return lstat(file.path, &details) == 0 && details.st_uid == owner && details.st_mode & 0o022 == 0
+            && details.st_mode & S_IFMT == S_IFREG
+    }
+
+    func settings(for user: uid_t, app: String) -> [String: Any] {
         [
             "Label": Self.label,
-            "ProgramArguments": [program.path, "serve", "--user", "\(user)"],
+            "ProgramArguments": [program.path, "serve", "--user", "\(user)", "--app", app],
             "ProcessType": "Interactive", // Audio traffic, so never slowed down.
-            "Sockets": ["Listener": ["SockPathName": socket, "SockPathOwner": Int(user), "SockPathMode": 0o600] as [String: Any]],
-            "inetdCompatibility": ["Wait": false],
+            "MachServices": [Self.label: true],
         ]
     }
 
     /// Needs root.
-    public func install(from source: URL, user: uid_t) throws {
+    public func install(from source: URL, user: uid_t, app: String) throws {
+        try CodeIdentity.check(app)
         stop()
+        unlink(Self.oldSocket)
         try place(Data(contentsOf: source), at: program, mode: 0o755)
-        try place(PropertyListSerialization.data(fromPropertyList: settings(for: user), format: .xml, options: 0), at: job, mode: 0o644)
+        try place(PropertyListSerialization.data(fromPropertyList: settings(for: user, app: app), format: .xml, options: 0), at: job, mode: 0o644)
         for attempt in 1 ... 10 { // The old one can take a moment to stop.
             do {
                 try Command.output("/bin/launchctl", ["bootstrap", "system", job.path])
@@ -59,7 +76,7 @@ public struct Helper {
         for file in [job, program] where FileManager.default.fileExists(atPath: file.path) {
             try FileManager.default.removeItem(at: file)
         }
-        unlink(socket)
+        unlink(Self.oldSocket)
     }
 
     private func stop() { _ = try? Command.output("/bin/launchctl", ["bootout", "system/\(Self.label)"]) }
@@ -79,16 +96,12 @@ public struct Helper {
 
     // MARK: - Serving
 
-    /// Takes over the connection that launchd passed as standard input.
-    /// Returns it with what the app asked for.
-    public static func accept(from user: uid_t) throws -> (connection: Int32, arguments: [String]) {
+    /// Reads what the app asked for, from the connection it handed over.
+    public static func accept() throws -> (connection: Int32, arguments: [String]) {
         let connection = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3)
         let null = open("/dev/null", O_RDWR) // Anything printed would end up in the connection.
         for standard in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] { dup2(null, standard) }
-        var peer = uid_t.max, group = gid_t.max
-        guard connection >= 0, getpeereid(connection, &peer, &group) == 0, peer == user else {
-            throw BridgeError("This isn't the user who set up the helper.")
-        }
+        guard connection >= 0 else { throw BridgeError("The helper has no connection to the app.") }
         return (connection, try request(from: connection))
     }
 
