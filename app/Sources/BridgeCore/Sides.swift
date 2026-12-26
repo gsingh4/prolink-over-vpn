@@ -21,6 +21,8 @@ public class BridgeSide {
     var port: FramePort?
     var tunnel: Tunnel?
     private(set) var devices: [MAC: SeenDevice] = [:]
+    var loads = LoadWatch()
+    private var reportedFailure: LoadWatch.Failure?
     /// What is holding up the start.
     private(set) var waiting: BridgeStatus.Problem?
     private var failure: Error?
@@ -124,7 +126,24 @@ public class BridgeSide {
     func status() -> BridgeStatus {
         let up = tunnel?.isUp ?? false
         return BridgeStatus(up: up, waiting: waiting != nil, rtt: up ? tunnel?.roundTrip : nil, devices: present(),
-                            problems: waiting.map { [$0] } ?? (up ? problems() : []))
+                            problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
+    }
+
+    /// Why a track isn't loading. On `state`.
+    func loadProblems() -> [BridgeStatus.Problem] {
+        guard let failure = loads.failure(now: clock()) else { return [] }
+        let name = failure.name
+        switch failure.reason {
+        case .missingDrive:
+            return [.init(.missingDrive, "a track didn't load: the drive \(name) isn't connected to the rekordbox computer",
+                          name: name)]
+        case .missingFile:
+            return [.init(.missingFile, "a track didn't load: rekordbox can't find \(name). It was moved or deleted",
+                          name: name)]
+        case .blocked:
+            return [.init(.blocked, "a track isn't loading: rekordbox can't open \(name). If its computer asks for "
+                + "permission, allow it", name: name)]
+        }
     }
 
     /// Tells the app, if there is one, how things stand. On `state`.
@@ -168,6 +187,9 @@ public class BridgeSide {
         if now >= nextStatus {
             nextStatus = now + 1
             report()
+            let failure = loads.failure(now: now)
+            if failure != reportedFailure, wasUp { loadProblems().forEach { Log.write("WARNING: \($0.text)") } }
+            reportedFailure = failure
         }
         if now >= nextReport {
             nextReport = now + 30
@@ -203,11 +225,13 @@ public final class RekordboxSide: BridgeSide {
               destination == .broadcast || !destination.isMulticast else { return }
         let frame = ProLink.fillInMAC(frame)
         announce(frame, .rekordbox) { name, _ in "\(name) on this computer has joined the decks" }
+        loads.fromRekordbox(frame, now: clock())
         tunnel?.send(frame)
     }
 
     override func fromTunnel(_ frame: Bytes) {
         announce(frame, .deck) { "Found \($0) at \($1)" }
+        loads.fromDeck(frame, now: clock())
         writePort(frame)
     }
 
@@ -367,6 +391,7 @@ public final class DecksSide: BridgeSide {
         }
         guard let frame = filter.fromWire(frame) else { return }
         announce(frame, .deck) { "Found \($0) at \($1)" }
+        loads.fromDeck(frame, now: clock())
         if let readAhead { readAhead.fromDeck(frame, now: clock()) } else { tunnel?.send(frame) }
     }
 
@@ -378,6 +403,7 @@ public final class DecksSide: BridgeSide {
             return
         }
         announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
+        loads.fromRekordbox(frame, now: clock())
         if let readAhead { readAhead.fromRekordbox(frame, now: clock()) } else { writePort(frame) }
     }
 
@@ -394,7 +420,7 @@ public final class DecksSide: BridgeSide {
         var found: [BridgeStatus.Problem] = decks.compactMap { deck in
             guard dhcp != nil, let ip = IPv4(deck.ip), !DHCPServer.network.contains(ip) else { return nil }
             return .init(.oldAddress, "\(deck.name) still has its old address (\(deck.ip)), so rekordbox can't see it. "
-                + "Leave this running and turn it off and on", device: deck.name)
+                + "Leave this running and turn it off and on", name: deck.name)
         }
         if decks.isEmpty { found.append(.init(.noDecks, "no decks found. Check the cable and that they're on")) }
         if found.isEmpty, present(.rekordbox).isEmpty {

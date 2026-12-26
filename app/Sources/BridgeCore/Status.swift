@@ -16,6 +16,9 @@ public enum ProblemCode: String, Codable, CaseIterable {
     case noRekordbox = "no_rekordbox"
     case noAddress = "no_address"
     case clash
+    case missingDrive = "missing_drive"
+    case missingFile = "missing_file"
+    case blocked
 }
 
 public struct BridgeStatus: Codable, Equatable {
@@ -36,12 +39,13 @@ public struct BridgeStatus: Codable, Equatable {
         public let code: ProblemCode
         /// Advice for someone using the terminal.
         public let text: String
-        public let device: String
+        /// The device, drive, file or folder that has it, if any.
+        public let name: String
 
-        public init(_ code: ProblemCode, _ text: String = "", device: String = "") {
+        public init(_ code: ProblemCode, _ text: String = "", name: String = "") {
             self.code = code
             self.text = text
-            self.device = device
+            self.name = name
         }
     }
 

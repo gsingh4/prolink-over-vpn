@@ -29,6 +29,9 @@ vision.
 Waiting is not a fault. Decks that are off are `working`; decks that need a
 restart are `attention`.
 
+A track that won't load is `attention` even though everything is linked. It
+clears when a track loads, or after a minute.
+
 ## Tokens
 
 Defined in [Design.swift](../app/Sources/ProLinkBridge/Design.swift). Views use

@@ -16,9 +16,12 @@ enum Gallery {
         .running(BridgeStatus(up: true, problems: [.init(.noDecks)])),
         .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.noRekordbox)])),
         .running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox])),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.oldAddress, device: "XDJ-XZ")])),
+        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.oldAddress, name: "XDJ-XZ")])),
         .running(BridgeStatus(up: true, problems: [.init(.version)])),
         .failed("The bridge didn't start. Try again."),
+        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.missingDrive, name: "Music SSD")])),
+        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.missingFile, name: "Night Drive.wav")])),
+        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.blocked, name: "Downloads")])),
     ]
 
     static func render(to folder: URL) throws {

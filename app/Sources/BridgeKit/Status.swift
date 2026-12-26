@@ -71,6 +71,7 @@ public struct Summary: Equatable {
     }
 
     private init(problem: BridgeStatus.Problem, role: Role, other: String) {
+        let library = role == .decks ? other : "this Mac" // The computer with the tracks.
         switch (problem.code, role) {
         case (.noCable, _):
             self.init(.working, "Plug in the decks", "Connect this Mac to the decks with an Ethernet cable.")
@@ -81,7 +82,7 @@ public struct Summary: Equatable {
         case (.version, _):
             self.init(.attention, "Update the other computer", "Install this version of ProLink Bridge on \(other), then reconnect.")
         case (.oldAddress, _):
-            self.init(.attention, "Restart \(problem.device)", "Turn it off and on while ProLink Bridge stays connected.")
+            self.init(.attention, "Restart \(problem.name)", "Turn it off and on while ProLink Bridge stays connected.")
         case (.noDecks, .decks):
             self.init(.working, "Turn on your decks", "If they're on, check the Ethernet cable.")
         case (.noDecks, .rekordbox):
@@ -94,6 +95,12 @@ public struct Summary: Equatable {
             self.init(.attention, "Networks overlap", "Unplug the router from the decks' switch, then reconnect on that Mac.")
         case (.noAddress, _):
             self.init(.attention, "Can't join the decks", "Disconnect and reconnect on the Mac by the decks.")
+        case (.missingDrive, _):
+            self.init(.attention, "Connect \(problem.name)", "This drive has the track. Connect it to \(library), then load the track again.")
+        case (.missingFile, _):
+            self.init(.attention, "Track not found", "“\(problem.name)” has been moved or deleted on \(library). Relocate it in rekordbox.")
+        case (.blocked, _):
+            self.init(.attention, "Can't open \(problem.name)", "If macOS asks for permission on \(library), click Allow. Then load the track again.")
         }
     }
 

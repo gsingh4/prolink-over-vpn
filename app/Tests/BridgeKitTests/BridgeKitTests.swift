@@ -19,9 +19,16 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(summary(status).title, "Plug in the decks")
     }
 
+    func testFailedLoadSaysWhereToFixIt() {
+        let status = BridgeStatus(up: true, problems: [.init(.missingDrive, name: "Music SSD")])
+        XCTAssertEqual(summary(status).title, "Connect Music SSD")
+        XCTAssertTrue(summary(status).detail.contains("studio-mac"))
+        XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
+    }
+
     func testMessagesSurviveTheTrip() {
         let status = BridgeStatus(up: true, rtt: 36, devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
-                                  problems: [.init(.oldAddress, "text", device: "XDJ-XZ")])
+                                  problems: [.init(.oldAddress, "text", name: "XDJ-XZ")])
         for message in [.status(status), .log(time: "1", text: "a\nb"), .error("No")] as [BridgeMessage] {
             XCTAssertEqual(message.line.filter { $0 == 0x0A }.count, 1)
             XCTAssertEqual(BridgeMessage(line: message.line.dropLast()), message)

@@ -38,7 +38,7 @@ final class ReadAhead {
     /// Reads from decks that wait for one of our requests.
     private var held: [Read] = []
     /// Reads and lookups from decks that rekordbox will answer.
-    private var forwarded: [Caller: Forwarded] = [:]
+    private var forwarded: [NFS.Caller: Forwarded] = [:]
     private var fragments = FragmentBuffer()
     private var transaction = UInt32.random(in: 0 ... .max)
     private var packetID = UInt16.random(in: 0 ... .max)
@@ -52,7 +52,7 @@ final class ReadAhead {
         guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload), let route = Route(frame, udp) else {
             return toRekordbox(frame)
         }
-        let caller = Caller(deck: route.deckIP, port: udp.sourcePort, transaction: call.transaction)
+        let caller = NFS.Caller(deck: route.deckIP, port: udp.sourcePort, transaction: call.transaction)
         switch call.kind {
         case .mount: // rekordbox may have restarted, and could reuse the same handles.
             for id in files.keys where id.server == route.serverIP { forget(id) }
@@ -211,7 +211,7 @@ final class ReadAhead {
     /// Learns from rekordbox's own replies to a deck.
     private func learn(from datagram: Datagram, now: TimeInterval) {
         guard let transaction = datagram.payload.uint32(at: 0),
-              let call = forwarded.removeValue(forKey: Caller(deck: datagram.destination, port: datagram.destinationPort,
+              let call = forwarded.removeValue(forKey: NFS.Caller(deck: datagram.destination, port: datagram.destinationPort,
                                                               transaction: transaction)) else { return }
         if let read = call.read {
             held.removeAll { $0.caller == read.caller }
@@ -314,13 +314,6 @@ final class ReadAhead {
         }
     }
 
-    /// A call from a deck.
-    private struct Caller: Hashable {
-        let deck: IPv4
-        let port: UInt16
-        let transaction: UInt32
-    }
-
     private struct Forwarded {
         /// Nil for a lookup.
         let read: Read?
@@ -328,7 +321,7 @@ final class ReadAhead {
     }
 
     private struct Read {
-        let caller: Caller
+        let caller: NFS.Caller
         let route: Route
         let file: FileID
         let offset: Int
@@ -358,6 +351,7 @@ final class ReadAhead {
 /// The parts of Sun RPC and NFS version 2 (RFC 1094) that decks use.
 enum NFS {
     static let port: UInt16 = 2049
+    static let notFound: UInt32 = 2
     private static let attributesSize = 68, handleSize = 32
 
     /// What tells one file from another that got the same handle.
@@ -373,10 +367,17 @@ enum NFS {
         }
     }
 
+    /// Tells a deck's calls apart.
+    struct Caller: Hashable {
+        let deck: IPv4
+        let port: UInt16
+        let transaction: UInt32
+    }
+
     struct Call {
         enum Kind {
             case mount
-            case lookup
+            case lookup(parent: Bytes, name: String)
             /// `header` is everything between the transaction and the handle.
             case read(handle: Bytes, offset: Int, count: Int, header: Bytes)
         }
@@ -393,14 +394,15 @@ enum NFS {
             case (100_005, _, 1):
                 kind = .mount
             case (100_003, 2, 4):
-                kind = .lookup
+                guard let start = Self.arguments(payload), let parent = payload.bytes(at: start, count: handleSize),
+                      let length = payload.uint32(at: start + handleSize), length <= 1024, // 255 characters, twice over.
+                      let name = payload.bytes(at: start + handleSize + 4, count: Int(length)) else { return nil }
+                // Not standard, but what decks and rekordbox use.
+                kind = .lookup(parent: parent, name: String(decoding: stride(from: 0, to: name.count - 1, by: 2).map {
+                    UInt16(name[$0]) | UInt16(name[$0 + 1]) << 8
+                }, as: UTF16.self))
             case (100_003, 2, 6):
-                var start = 24
-                for _ in 0 ..< 2 { // The credentials, then the verifier.
-                    guard let length = payload.uint32(at: start + 4), length <= 400 else { return nil }
-                    start += 8 + (Int(length) + 3) & ~3
-                }
-                guard let header = payload.bytes(at: 4, count: start - 4),
+                guard let start = Self.arguments(payload), let header = payload.bytes(at: 4, count: start - 4),
                       let handle = payload.bytes(at: start, count: handleSize),
                       let offset = payload.uint32(at: start + handleSize),
                       let count = payload.uint32(at: start + handleSize + 4), count <= ReadAhead.blockSize else { return nil }
@@ -408,6 +410,16 @@ enum NFS {
             default:
                 return nil
             }
+        }
+
+        /// Where the arguments start: after the credentials and the verifier.
+        private static func arguments(_ payload: Bytes) -> Int? {
+            var start = 24
+            for _ in 0 ..< 2 {
+                guard let length = payload.uint32(at: start + 4), length <= 400 else { return nil }
+                start += 8 + (Int(length) + 3) & ~3
+            }
+            return start
         }
     }
 
@@ -420,12 +432,19 @@ enum NFS {
         return (start + Bytes(UInt32(data.count)) + data).padded(to: start.count + 4 + (data.count + 3) & ~3)
     }
 
-    /// The results of a call that worked.
+    /// Zero if rekordbox did what a call asked, or what went wrong.
+    static func status(_ payload: Bytes) -> UInt32? { answer(payload).flatMap { payload.uint32(at: $0) } }
+
+    /// Where the results of a call that worked start.
     private static func results(_ payload: Bytes) -> Int? {
+        answer(payload).flatMap { payload.uint32(at: $0) == 0 ? $0 + 4 : nil }
+    }
+
+    private static func answer(_ payload: Bytes) -> Int? {
         guard payload.uint32(at: 4) == 1, payload.uint32(at: 8) == 0,
               let verifier = payload.uint32(at: 16), verifier <= 400 else { return nil }
         let start = 20 + (Int(verifier) + 3) & ~3
-        return payload.uint32(at: start) == 0 && payload.uint32(at: start + 4) == 0 ? start + 8 : nil
+        return payload.uint32(at: start) == 0 ? start + 4 : nil
     }
 
     struct ReadReply {

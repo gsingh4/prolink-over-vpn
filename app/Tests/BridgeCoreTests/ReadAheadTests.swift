@@ -368,7 +368,7 @@ final class ReadAheadTests: XCTestCase {
     }
 
     private func mountCall() -> Bytes { call(4, program: 100_005, procedure: 1, to: 1048) }
-    private func lookupCall(transaction: UInt32) -> Bytes { call(transaction, program: 100_003, procedure: 4, to: NFS.port) }
+    private func lookupCall(transaction: UInt32) -> Bytes { NFSSample.lookup(transaction, in: NFSSample.root, "Song.wav") }
 
     private func lookupReply(_ track: LinkSimulation.Track, transaction: UInt32) -> Bytes {
         let payload = [transaction, 1, 0, 0, 0, 0, 0].flatMap { Bytes($0) } + track.handle + track.attributes
@@ -379,18 +379,9 @@ final class ReadAheadTests: XCTestCase {
 
 /// Replays what an XDJ-XZ really read. Recordings hold music, so they aren't in
 /// the repository: set PROLINK_RECORDING, or leave deck-traffic.pcap at the top
-/// of it. Set PROLINK_FULL_REPLAY to compare whole loads at several upload speeds,
-/// which is slow without `-c release -Xswiftc -enable-testing`.
-final class RecordedLoadTests: XCTestCase {
-    private struct Exchange {
-        let handle: Bytes, offset: Int, count: Int, port: UInt16
-        let asked: TimeInterval
-        var answered: TimeInterval = 0
-        var reply: Bytes = []
-        var frames: [Bytes] = []
-    }
-
-    private func recording() throws -> [(TimeInterval, Bytes)] {
+/// of it.
+enum Recording {
+    static func frames() throws -> [(TimeInterval, Bytes)] {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let path = ProcessInfo.processInfo.environment["PROLINK_RECORDING"] ?? top.path + "/deck-traffic.pcap"
@@ -406,10 +397,22 @@ final class RecordedLoadTests: XCTestCase {
             return found
         }
     }
+}
+
+/// Set PROLINK_FULL_REPLAY to compare whole loads at several upload speeds,
+/// which is slow without `-c release -Xswiftc -enable-testing`.
+final class RecordedLoadTests: XCTestCase {
+    private struct Exchange {
+        let handle: Bytes, offset: Int, count: Int, port: UInt16
+        let asked: TimeInterval
+        var answered: TimeInterval = 0
+        var reply: Bytes = []
+        var frames: [Bytes] = []
+    }
 
     func testRecordedLoads() throws {
         var exchanges: [Exchange] = [], open: [[UInt32]: Int] = [:], buffer = FragmentBuffer(), frames: [Bytes: [Bytes]] = [:]
-        for (time, frame) in try recording() {
+        for (time, frame) in try Recording.frames() {
             if let udp = UDPPacket(frame), udp.destinationPort == NFS.port, let call = NFS.Call(udp.payload),
                case .read(let handle, let offset, let count, let header) = call.kind {
                 XCTAssertEqual(NFS.readCall(call.transaction, header: header, handle, offset: offset, count: count),
