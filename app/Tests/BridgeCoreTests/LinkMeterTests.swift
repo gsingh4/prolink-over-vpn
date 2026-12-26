@@ -92,6 +92,38 @@ final class LinkMeterTests: XCTestCase {
         receive(1 ... 2000)
         receive(150 ... 550, from: 201) { $0 % 5 == 0 } // Its first frames got lost.
         XCTAssertEqual(try XCTUnwrap(meter.loss(now: 242)), 0.2, accuracy: 0.02)
+        for highest in [250, 500, 999] as [UInt32] {
+            meter = LinkMeter()
+            receive(1 ... highest)
+            let start = Double(highest) / 10 + 1
+            receive(100 ... 500, from: start) { $0 % 5 == 0 }
+            XCTAssertEqual(try XCTUnwrap(meter.loss(now: start + 41)), 0.2, accuracy: 0.02, "after \(highest)")
+        }
+    }
+
+    /// One that is very late doesn't mean that the other side started again, and the next isn't a gap.
+    func testOneOldFrameChangesNothing() {
+        for old in [5, 900, 2500] as [UInt32] { // Repeats, and numbers that are no longer remembered.
+            meter = LinkMeter()
+            receive(1 ... 3000)
+            meter.received(old, bytes: 1, now: 300)
+            receive(3001 ... 3300, from: 300)
+            XCTAssertEqual(meter.loss(now: 330), 0, "after \(old)")
+        }
+        meter = LinkMeter()
+        receive(1 ... 250) { $0 == 99 }
+        meter.received(99, bytes: 1, now: 25)
+        receive(251 ... 400, from: 25)
+        XCTAssertEqual(meter.loss(now: 40), 0)
+    }
+
+    /// Even if it's so late that its number is no longer remembered.
+    func testVeryLateRepeatsDoNotHideLoss() throws {
+        for number in 1 ... 6000 where number % 10 != 0 {
+            meter.received(UInt32(number), bytes: 1, now: Double(number) / 200)
+            if number > 1500 { meter.received(UInt32(number - 1500), bytes: 1, now: Double(number) / 200) }
+        }
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 31)), 0.1, accuracy: 0.006)
     }
 
     func testFramesFromBeforeTheFirstDoNotHideLoss() throws {
@@ -116,6 +148,14 @@ final class LinkMeterTests: XCTestCase {
         XCTAssertEqual(meter.topSpeed(now: 5), 500_000)
         XCTAssertEqual(meter.speed(now: 20), 0)
         XCTAssertEqual(meter.topSpeed(now: 60), 0)
+    }
+
+    func testSpeedCountsRepeatsOnce() {
+        for number in 0 ..< 500 {
+            for _ in 0 ..< 2 { meter.received(UInt32(number), bytes: 1000, now: Double(number) / 100) }
+        }
+        XCTAssertEqual(meter.speed(now: 5), 100_000)
+        XCTAssertEqual(meter.topSpeed(now: 5), 100_000)
     }
 
     /// The other side can start again while this one is still waiting.
