@@ -27,8 +27,8 @@ struct PlayerRow: View {
             .foregroundStyle(.secondary).monospacedDigit().fixedSize()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Player \(player.number), \(player.isPlaying ? "playing" : "paused"), \(player.name), \(player.tempo)"
-            + (player.fetchedText.map { ", \($0)" } ?? ""))
+        .accessibilityLabel("Player \(player.number), \(player.isPlaying ? "playing" : "paused"), \(player.name), "
+            + (player.fetchedText.map { "\($0), " } ?? "") + player.tempo)
     }
 }
 
@@ -84,6 +84,10 @@ struct SetView: View {
                 Text("Tracks appear here once they've played for half a minute.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let problem = history.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Space.large)

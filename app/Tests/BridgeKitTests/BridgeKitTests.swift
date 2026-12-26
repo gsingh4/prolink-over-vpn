@@ -24,6 +24,12 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(summary(status).title, "Connect Music SSD")
         XCTAssertTrue(summary(status).detail.contains("studio-mac"))
         XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
+        let missing = summary(BridgeStatus(up: true, problems: [.init(.missingFile, name: "Song.wav")]))
+        XCTAssertEqual(missing.title, "Track not found")
+        XCTAssertTrue(missing.detail.contains("Song.wav"))
+        let blocked = summary(BridgeStatus(up: true, problems: [.init(.blocked, name: "Downloads")]))
+        XCTAssertEqual(blocked.title, "Can't open Downloads")
+        XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
     func testTwoComputersInWords() {
@@ -94,8 +100,8 @@ final class SummaryTests: XCTestCase {
     }
 
     func testHowMuchIsHereInWords() {
-        let words = [nil, 0, 0.629, 0.9999, 1].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
-        XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded"])
+        let words = [nil, 0, 0.629, 0.9999, 1, 2, -1, .nan].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
+        XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded", "Fully loaded", "0% here", "0% here"])
     }
 
     func testLinkQualityInWords() {
@@ -110,6 +116,8 @@ final class SummaryTests: XCTestCase {
 
     func testMessagesSurviveTheTrip() {
         let status = BridgeStatus(up: true, rtt: 36, loss: 0.01, speed: 5, peer: "100.64.0.1", devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
+                                  players: [.init(number: 1, track: 5, title: "夜", artist: "A", bpm: 130.25, isPlaying: true, isOnAir: true),
+                                            .init(number: 2, track: 6, isFromRekordbox: false, title: nil)],
                                   problems: [.init(.oldAddress, "text", name: "XDJ-XZ")])
         for message in [.status(status), .log(time: "1", text: "a\nb"), .error("No")] as [BridgeMessage] {
             XCTAssertEqual(message.line.filter { $0 == 0x0A }.count, 1)
@@ -138,10 +146,30 @@ final class SetHistoryTests: XCTestCase {
         .init(number: number, track: track, title: title.map { $0.isEmpty ? "Track \(track)" : $0 }, isPlaying: playing, isOnAir: onAir)
     }
 
+    private func dropOut(_ seconds: Int) {
+        for _ in 0 ..< seconds {
+            history.update(BridgeStatus(up: false), role: .decks, at: now)
+            now += 1
+        }
+    }
+
     private func play(_ seconds: Int, _ players: BridgeStatus.Player...) {
         for _ in 0 ..< seconds {
-            history.update(players, at: now)
+            history.update(BridgeStatus(up: true, players: players), role: .decks, at: now)
             now += 1
+        }
+    }
+
+    /// The rekordbox computer keeps showing the decks as they were, which isn't playing time.
+    func testDropoutDoesNotCountOnTheRekordboxSide() {
+        for (role, count) in [(Role.rekordbox, 0), (.decks, 1)] {
+            history = SetHistory(file: nil)
+            let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
+            for second in 0 ..< 60 {
+                now += 1
+                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, players: [player]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, count)
         }
     }
 
@@ -165,6 +193,52 @@ final class SetHistoryTests: XCTestCase {
 
     func testMixerThatDoesNotSayWhatIsOnAir() {
         play(40, player(1, 1, onAir: false))
+        XCTAssertEqual(history.entries.count, 1)
+        play(1, player(1, 1)) // This one does say.
+        play(40, player(1, 2, onAir: false))
+        XCTAssertEqual(history.entries.count, 1)
+        history.start() // Connected again, maybe to other decks.
+        play(40, player(1, 2, onAir: false))
+        XCTAssertEqual(history.entries.count, 2)
+        play(1, player(1, 2))
+        play(Int(SetHistory.pause), player(1, 3, onAir: false))
+        XCTAssertEqual(history.entries.count, 2)
+        play(40, player(1, 3, onAir: false)) // It has said nothing for an hour.
+        XCTAssertEqual(history.entries.count, 3)
+    }
+
+    func testTrackThatPlaysThroughADropoutIsOneEntry() {
+        play(40, player(1, 1))
+        dropOut(300)
+        play(3) // Connected, but the player hasn't been heard yet.
+        play(40, player(1, 1))
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries[0].ended.timeIntervalSince(history.entries[0].started), 382)
+        dropOut(20)
+        play(40, player(1, 2)) // Another one was loaded meanwhile.
+        XCTAssertEqual(history.entries.map(\.name), ["Track 1", "Track 2"])
+        play(15) // Taken out.
+        play(40, player(1, 2))
+        XCTAssertEqual(history.entries.count, 3)
+        dropOut(Int(SetHistory.pause) + 60)
+        play(40, player(1, 2)) // The next day, say.
+        XCTAssertEqual(history.sets.map(\.entries.count), [1, 3])
+    }
+
+    /// Each rekordbox counts its own tracks.
+    func testTracksWithTheSameNumberFromTwoComputers() {
+        for source in [17, 18] {
+            play(40, .init(number: 1, track: 1, title: "From \(source)", isPlaying: true, isOnAir: true, source: source))
+        }
+        XCTAssertEqual(history.entries.map(\.name), ["From 17", "From 18"])
+    }
+
+    func testDropoutDoesNotCountAsPlaying() {
+        play(20, player(1, 1))
+        dropOut(60)
+        play(5, player(1, 1))
+        XCTAssertEqual(history.entries, [])
+        play(10, player(1, 1))
         XCTAssertEqual(history.entries.count, 1)
     }
 
@@ -203,6 +277,61 @@ final class SetHistoryTests: XCTestCase {
         try Data("nonsense".utf8).write(to: file)
         XCTAssertEqual(SetHistory(file: file).entries, [])
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
+        for (number, text) in [(2, "more nonsense"), (3, "even more")] { // None of them replaces another.
+            try Data(text.utf8).write(to: file)
+            history = SetHistory(file: file)
+            history.save()
+            XCTAssertTrue(try XCTUnwrap(history.problem).contains("\(file.lastPathComponent).unreadable.\(number)")) // Even once it can be saved.
+            XCTAssertNil(SetHistory(file: file).problem)
+            XCTAssertEqual(try String(contentsOfFile: file.path + ".unreadable.\(number)", encoding: .utf8), text)
+        }
+        XCTAssertEqual(try String(contentsOfFile: file.path + ".unreadable", encoding: .utf8), "nonsense")
+    }
+
+    func testSaysWhenItCannotSaveAndTriesAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            chmod(folder.path, 0o700)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("history.json")
+        history = SetHistory(file: file)
+        chmod(folder.path, 0o500)
+        play(40, player(1, 1))
+        XCTAssertNotNil(history.problem)
+        chmod(folder.path, 0o700)
+        play(31, player(1, 1, playing: false))
+        XCTAssertNil(history.problem)
+        XCTAssertEqual(SetHistory(file: file).entries, history.entries)
+        chmod(folder.path, 0o500)
+        history.remove(history.sets[0])
+        XCTAssertNotNil(history.problem)
+        chmod(folder.path, 0o700)
+        XCTAssertEqual(SetHistory(file: file).entries.count, 1)
+        now = Date() // Deleting goes by the real time.
+        play(31, player(1, 1, playing: false)) // Nothing new to save, but the last time failed.
+        XCTAssertNil(history.problem)
+        XCTAssertEqual(SetHistory(file: file).entries, [])
+
+        // One that can be neither read nor moved stays as it is.
+        try Data("nonsense".utf8).write(to: file)
+        chmod(folder.path, 0o500)
+        history = SetHistory(file: file)
+        XCTAssertNotNil(history.problem)
+        chmod(folder.path, 0o700)
+        play(40, player(1, 1))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "nonsense")
+    }
+
+    func testKeepsTheLatest() {
+        let old = (0 ..< SetHistory.mostEntries).map {
+            SetHistory.Entry(started: Date(timeIntervalSince1970: Double($0)), ended: Date(timeIntervalSince1970: Double($0)), name: "\($0)")
+        }
+        history = SetHistory(file: nil, entries: old)
+        play(40, player(1, 1))
+        XCTAssertEqual(history.entries.count, SetHistory.mostEntries)
+        XCTAssertEqual([history.entries.first?.name, history.entries.last?.name], ["1", "Track 1"])
     }
 }
 
@@ -498,6 +627,26 @@ final class BridgeTests: XCTestCase {
         bridge.disconnect()
         wait(for: [closed], timeout: 5)
         XCTAssertEqual(received, Data()) // The end, with no request before it.
+        XCTAssertEqual(bridge.phase, .off)
+    }
+
+    /// The request is on its way by then, so the bridge starts, but it's told to stop.
+    func testCancellingJustAfterTheHelperAnswered() {
+        let slow = SlowHelper(delay: 0), requested = DispatchSemaphore(value: 0), stopped = expectation(description: "bridge told to stop")
+        var request = Data()
+        slow.onStart = { connection in
+            request = connection.availableData
+            requested.signal()
+            while !connection.availableData.isEmpty {}
+            stopped.fulfill()
+        }
+        let bridge = Bridge(helper: slow.connect) { _, _ in XCTFail("asked for a password") }
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        XCTAssertEqual(requested.wait(timeout: .now() + 5), .success) // The app can't notice, as this holds up the main thread.
+        XCTAssertEqual(request, Data("[\"rekordbox\"]\n".utf8))
+        XCTAssertEqual(bridge.phase, .starting)
+        bridge.disconnect()
+        wait(for: [stopped], timeout: 5)
         XCTAssertEqual(bridge.phase, .off)
     }
 

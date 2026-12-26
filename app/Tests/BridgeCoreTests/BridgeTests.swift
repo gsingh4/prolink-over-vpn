@@ -72,6 +72,33 @@ final class TunnelTests: LoopbackTestCase {
         XCTAssertEqual(remote.peer, decks.socket.local)
     }
 
+    /// What the app reads, all the way from the deck's request.
+    func testStatusIncludesFailedLoads() throws {
+        let start = ProcessInfo.processInfo.systemUptime
+        for readAhead in [false, true] {
+            let side = DecksSide(to: "", readAhead: readAhead)
+            var now: TimeInterval = 100, isConnected = true
+            decks.clock = { start + (isConnected ? 0 : Tunnel.timeout + 1) }
+            (side.tunnel, side.clock) = (decks, { now })
+            side.fromPort(Sample.announcement(Sample.deck))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
+            side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
+            side.fromTunnel(NFSSample.found(1, handle: 1))
+            side.fromPort(NFSSample.lookup(2, in: NFSSample.handle(1), "Music SSD"))
+            side.fromTunnel(NFSSample.failed(2, 2))
+            isConnected = false
+            XCTAssertEqual(side.status().problems, []) // Not connected, which matters more.
+            isConnected = true
+            let line = BridgeMessage.status(side.status()).line
+            XCTAssertTrue(String(decoding: line, as: UTF8.self).contains(#""name":"Music SSD""#))
+            guard case .status(let status)? = BridgeMessage(line: line.dropLast()) else { return XCTFail("no status") }
+            XCTAssertEqual(status.problems.map(\.code), [.missingDrive])
+            now += BridgeSide.deviceTimeout + 1
+            side.fromPort(Sample.announcement(Sample.deck))
+            XCTAssertEqual(side.status().problems.map(\.code), [.noRekordbox, .missingDrive]) // The app shows the first.
+        }
+    }
+
     func testOldCopyOnTheOtherComputerIsReported() {
         let side = DecksSide(to: "")
         side.tunnel = decks
@@ -80,6 +107,65 @@ final class TunnelTests: LoopbackTestCase {
         decks.poll()
         XCTAssertEqual(side.problems().first?.code, .version)
         XCTAssertTrue(side.problems()[0].text.contains("version 1 or 2"))
+    }
+
+    /// The answer got lost with the link, so it isn't rekordbox's fault.
+    func testADropoutIsNotShownAsAFailedLoad() {
+        for hasDropped in [false, true] {
+            let side = DecksSide(to: ""), start = ProcessInfo.processInfo.systemUptime
+            var now = start
+            (side.tunnel, side.clock) = (decks, { now })
+            decks.clock = { hasDropped ? now : start }
+            side.fromPort(Sample.announcement(Sample.deck))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
+            side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Users"))
+            now += 2
+            side.bridgeGap()
+            now += 1
+            XCTAssertEqual(side.loadProblems().map(\.code), hasDropped ? [] : [.blocked])
+        }
+    }
+
+    /// Twice as long as the deck's silence would allow, because the track is loaded.
+    func testStatusTellsHowMuchOfALoadedTrackIsHere() throws {
+        let side = DecksSide(to: "", readAhead: true), readAhead = try XCTUnwrap(side.readAhead), size = 2_000_000
+        var now: TimeInterval = 100, sent: [UDPPacket] = []
+        side.tunnel = decks
+        side.clock = { now }
+        readAhead.toRekordbox = { frame in
+            if let udp = UDPPacket(frame), udp.sourcePort == ReadAhead.ownPort { sent.append(udp) }
+        }
+        func answer(_ payload: Bytes) {
+            UDPPacket.fragments(from: Sample.remote, NFSSample.serverIP, NFS.port, to: Sample.deck, NFSSample.deckIP,
+                                ReadAhead.ownPort, payload, id: UInt16(truncatingIfNeeded: sent.count)).forEach(side.fromTunnel)
+        }
+        func fetched() -> [Double?] {
+            side.fromPort(DatabaseSample.status(1, track: 5))
+            side.fromPort(DatabaseSample.status(2, track: 5, slot: 3)) // The same number, but on a USB stick.
+            return side.status().players.map(\.fetched)
+        }
+        side.fromPort(Sample.announcement(Sample.deck))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
+        side.fromTunnel(DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Song.wav"), at: 0))
+        XCTAssertEqual(fetched(), [nil, nil])
+        side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Song.wav"))
+        let attributes = Bytes(repeating: 0, count: 20) + Bytes(UInt32(size)) + Bytes(repeating: 0, count: 44)
+        let transaction = try XCTUnwrap(sent.first?.payload.uint32(at: 0))
+        answer([transaction, 1, 0, 0, 0, 0, 0].flatMap { Bytes($0) } + NFSSample.handle(1) + attributes)
+        XCTAssertEqual(fetched(), [0, nil])
+        sent.removeFirst()
+        for _ in 0 ..< 40 {
+            now += 1
+            let asked = sent
+            sent = []
+            for request in asked {
+                guard let call = NFS.Call(request.payload), case .read(_, let offset, let count, _) = call.kind else { continue }
+                answer(NFS.readReply(call.transaction, attributes: attributes, Bytes(repeating: 1, count: min(count, size - offset))))
+            }
+            _ = fetched()
+            side.whileUp(now: now)
+        }
+        XCTAssertEqual(fetched(), [1, nil])
     }
 }
 
@@ -160,28 +246,6 @@ final class SideTests: XCTestCase {
         XCTAssertEqual(sent, [])
         now += LoadWatch.patience + 1
         XCTAssertEqual(side.loadProblems(), [])
-    }
-
-    func testDecksSideTellsHowMuchOfATrackIsHere() throws {
-        let side = DecksSide(to: "", readAhead: true), readAhead = try XCTUnwrap(side.readAhead)
-        side.tunnel = try Tunnel(bind: loopback)
-        side.clock = { self.now }
-        var sent: [Bytes] = []
-        readAhead.toRekordbox = { sent.append($0) }
-        side.fromPort(Sample.announcement(Sample.deck))
-        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
-        side.fromTunnel(DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Song.wav"), at: 0))
-        side.fromPort(DatabaseSample.status(1, track: 5))
-        side.fromPort(DatabaseSample.status(2, track: 5, slot: 3)) // The same number, but on a USB stick.
-        XCTAssertEqual(side.loadedPlayers().map(\.fetched), [nil, nil])
-        side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Song.wav"))
-        let transaction = try XCTUnwrap(sent.lazy.compactMap(UDPPacket.init).first { $0.sourcePort == ReadAhead.ownPort }?
-            .payload.uint32(at: 0))
-        let attributes = Bytes(repeating: 0, count: 20) + Bytes(UInt32(20000)) + Bytes(repeating: 0, count: 44)
-        let reply = [transaction, 1, 0, 0, 0, 0, 0].flatMap { Bytes($0) } + NFSSample.handle(1) + attributes
-        side.fromTunnel(UDPPacket.build(from: Sample.remote, NFSSample.serverIP, NFS.port, to: Sample.deck, NFSSample.deckIP,
-                                        ReadAhead.ownPort, reply))
-        XCTAssertEqual(side.loadedPlayers().map(\.fetched), [0, nil])
     }
 
     func testRekordboxSideExplainsEachStage() {
@@ -271,6 +335,9 @@ final class SessionTests: LoopbackTestCase {
         XCTAssertEqual(Set(status.devices.map(\.name)), ["CDJ-3000", "rekordbox"])
         XCTAssertEqual(status.peer, "127.0.0.1")
         XCTAssertNotNil(status.speed)
+        XCTAssertNil(status.loss) // Too early to tell.
+        for _ in 0 ..< LinkMeter.enough { atRekordbox.deliver(Sample.announcement(Sample.remote, "rekordbox")) }
+        waitUntil { decks.state.sync { decks.status().loss } == 0 }
     }
 
     /// A deck reads a track from rekordbox through both ends of the bridge.
@@ -332,7 +399,7 @@ final class SessionTests: LoopbackTestCase {
         XCTAssertEqual(ahead.readsAtRekordbox, 1) // Then the bridge asks instead.
     }
 
-    /// The deck goes on seeing rekordbox, and playing what is here.
+    /// The deck goes on seeing rekordbox. `DropoutTests` has the details.
     func testRidesOutADropout() throws {
         let remote = RekordboxSide(), decks = DecksSide(to: "")
         let atRekordbox = FakePort(), atDecks = FakePort(), tunnel = try Tunnel(bind: loopback)
@@ -352,7 +419,7 @@ final class SessionTests: LoopbackTestCase {
 
         remote.stop() // Its bridge goes quiet.
         let before = atDecks.written.filter { $0 == rekordbox }.count
-        waitUntil { atDecks.written.filter { $0 == rekordbox }.count > before }
+        waitUntil(10) { atDecks.written.filter { $0 == rekordbox }.count > before }
         XCTAssertTrue(decks.state.sync { decks.links[0].standIn.isActive })
         atDecks.deliver(StandInTests.whoHas("10.77.83.183"))
         waitUntil { atDecks.written.contains { $0.etherType == EtherType.arp } }
@@ -422,8 +489,8 @@ final class PythonTests: LoopbackTestCase {
 
 // MARK: - Helpers
 
-func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
-    let deadline = Date().addingTimeInterval(3)
+func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+    let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         guard Date() < deadline else { return XCTFail("timed out", file: file, line: line) }
         usleep(5000)

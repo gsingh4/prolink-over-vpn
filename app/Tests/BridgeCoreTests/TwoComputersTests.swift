@@ -309,7 +309,9 @@ final class TwoComputersTests: LoopbackTestCase {
         let addresses: [IPv4], files: [[String]]
         /// Those with no connection, those whose rekordbox is closed, and those with only empty files.
         var gone: Set<Int> = [], closed: Set<Int> = [], empty: Set<Int> = []
-        private var sent: [Bytes] = [], time: TimeInterval = 0
+        /// Those that find files, but can't read them.
+        var unreadable: Set<Int> = []
+        private var sent: [Bytes] = [], time: TimeInterval = 0, sequence: [Int: UInt32] = [:]
 
         init(_ addresses: [IPv4], _ folder: URL, _ files: [[String]]) {
             (self.addresses, self.files) = (addresses, files)
@@ -320,9 +322,21 @@ final class TwoComputersTests: LoopbackTestCase {
             readAhead.toRekordbox = { [unowned self] in sent.append($0) }
         }
 
+        func progress(_ index: Int) -> Double? { readAhead.progress(of: .init(server: addresses[index], number: 5)) }
+
+        /// rekordbox on this computer restarted.
+        func restart(_ index: Int) {
+            var mount = ReadAheadTests().mountCall()
+            mount.overwrite(at: 30, with: addresses[index].bytes)
+            readAhead.fromDeck(mount, now: time)
+            sent = []
+        }
+
         /// A deck loads something from this computer.
-        func show(_ index: Int) {
-            for (offset, frame) in [DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Music/x"), at: 0),
+        func show(_ index: Int, _ path: String = "/Music/x") {
+            let item = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, path)
+            defer { sequence[index, default: 0] += UInt32(item.count) }
+            for (offset, frame) in [DatabaseSample.segment(item, at: sequence[index, default: 0]),
                                     NFSSample.lookup(1, in: NFSSample.root, "Music")].enumerated() {
                 var frame = frame
                 frame.overwrite(at: offset == 0 ? 26 : 30, with: addresses[index].bytes)
@@ -354,7 +368,8 @@ final class TwoComputersTests: LoopbackTestCase {
                 if empty.contains(index), name != "Music" { attributes.overwrite(at: 20, with: [0, 0, 0, 0]) }
                 reply = start + (handle.map { [0, 0, 0, 0] + NFSSample.handle($0) + attributes } ?? [0, 0, 0, 2])
             case .read:
-                reply = NFS.readReply(call.transaction, attributes: Self.attributes, Bytes(repeating: UInt8(index), count: 100))
+                reply = unreadable.contains(index) ? [call.transaction, 1, 0, 0, 0, 0, 13].flatMap { Bytes($0) }
+                    : NFS.readReply(call.transaction, attributes: Self.attributes, Bytes(repeating: UInt8(index), count: 100))
             case .mount:
                 return
             }
@@ -435,6 +450,35 @@ final class TwoComputersTests: LoopbackTestCase {
         }
     }
 
+    func testAFileThatCannotBeReadMayBeFineOnTheOther() {
+        for unreadable in [[0], [1], [0, 1]] as [Set<Int>] {
+            let both = libraries([["a"], ["a"]])
+            both.show(0)
+            both.show(1)
+            both.unreadable = unreadable
+            both.readAhead.prepare(["/Music/a"])
+            both.run(20)
+            XCTAssertEqual(both.readAhead.preparation, unreadable.count == 2 ? .init(total: 1, ready: 0, missing: ["/Music/a"])
+                : .init(total: 1, ready: 1))
+        }
+    }
+
+    /// The same path and number on both, at the same time.
+    func testRestartingOneLeavesTheOthersTracks() {
+        let both = libraries([["a"], ["a"]])
+        both.show(0, "/Music/a")
+        both.show(1, "/Music/a")
+        both.run(2)
+        XCTAssertEqual([0, 1].map(both.progress), [1, 1])
+        both.readAhead.keep([.init(server: addresses[1], number: 5)])
+        both.restart(0)
+        both.run(2)
+        XCTAssertEqual([0, 1].map(both.progress), [nil, 1])
+        both.show(0, "/Music/a")
+        both.run(2)
+        XCTAssertEqual([0, 1].map(both.progress), [1, 1])
+    }
+
     /// It's all here, so only the disk has to finish.
     func testKeepsATrackThatIsBeingSavedWhenItsComputerLeaves() {
         let both = libraries([["a"], ["b"]]), queue = DispatchQueue(label: "disk")
@@ -478,6 +522,57 @@ final class TwoComputersTests: LoopbackTestCase {
         }
         watch.linkDropped { $0 == self.addresses[0] }
         XCTAssertEqual(watch.failure(now: 10), .init(reason: .blocked, name: "Users"))
+        watch.fromRekordbox(from(1, NFSSample.failed(1, 2)), now: 10)
+        watch.fromRekordbox(from(0, NFSSample.found(0, handle: 1)), now: 11) // Late, because of the drop.
+        XCTAssertEqual(watch.failure(now: 11), .init(reason: .missingFile, name: "Users"))
+    }
+
+    /// Some players are said to change the end of a handle.
+    func testChangedHandlesAreOnlyComparedOnTheirOwnComputer() {
+        var watch = LoadWatch()
+        for (index, name) in ["Volumes", "Users"].enumerated() {
+            watch.fromDeck(to(index, NFSSample.lookup(1, in: NFSSample.root, name)), now: 0)
+            watch.fromRekordbox(from(index, NFSSample.found(1, handle: 1)), now: 0)
+        }
+        watch.fromDeck(to(0, NFSSample.lookup(2, in: NFSSample.handle(1).dropLast() + [9], "SSD")), now: 1)
+        watch.fromRekordbox(from(0, NFSSample.failed(2, 2)), now: 1)
+        XCTAssertEqual(watch.failure(now: 1), .init(reason: .missingDrive, name: "SSD"))
+    }
+
+    func testConnectingToOneAgainKeepsTheOthersMessage() {
+        var watch = LoadWatch()
+        for (index, name) in ["Old", "Gone"].enumerated() {
+            let port = UInt16(40000 + index)
+            watch.fromDeck(to(index, NFSSample.lookup(1, in: NFSSample.root, name, port: port)), now: 0)
+            watch.fromRekordbox(from(index, NFSSample.failed(1, 2, port: port)), now: Double(index))
+        }
+        watch.fromDeck(to(0, NFSSample.mount()), now: 2)
+        XCTAssertEqual(watch.failure(now: 2), .init(reason: .missingFile, name: "Gone"))
+        watch.fromDeck(to(1, NFSSample.mount()), now: 2)
+        XCTAssertNil(watch.failure(now: 2))
+    }
+
+    /// Whichever computer is asked, being far away isn't rekordbox's fault.
+    func testTheSlowestConnectionSetsThePatience() throws {
+        let side = DecksSide(to: "")
+        var now: TimeInterval = 100
+        side.clock = { now }
+        for delay in [0, 1.5] {
+            let remote = try Tunnel(bind: loopback), tunnel = try Tunnel(bind: loopback, peer: remote.socket.local)
+            var time: TimeInterval = 100
+            tunnel.clock = { time }
+            tunnel.hello()
+            remote.poll()
+            time += delay
+            tunnel.poll()
+            XCTAssertEqual(tunnel.roundTrip, Int(delay * 1000))
+            side.links.append(.init(tunnel))
+        }
+        side.watchDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
+        now += 3
+        XCTAssertEqual(side.loadProblems(), [])
+        now += 1.5
+        XCTAssertEqual(side.loadProblems().map(\.code), [.blocked])
     }
 
     func testReadsWithTheSameNumberAtOnce() throws {

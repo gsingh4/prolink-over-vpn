@@ -114,7 +114,7 @@ public struct Summary: Equatable {
         case (.missingFile, _):
             self.init(.attention, "Track not found", "“\(problem.name)” has been moved or deleted on \(library). Relocate it in rekordbox.")
         case (.blocked, _):
-            self.init(.attention, "Can't open \(problem.name)", "If macOS asks for permission on \(library), click Allow. Then load the track again.")
+            self.init(.attention, "Can't open \(problem.name)", "If \(library) asks for permission, allow it. Then load the track again.")
         }
     }
 
@@ -131,6 +131,6 @@ public struct Summary: Equatable {
 extension BridgeStatus.Player {
     /// How much of the track has been fetched, or nil if it isn't fetched ahead.
     public var fetchedText: String? {
-        fetched.map { $0 >= 1 ? "Fully loaded" : "\(Int($0 * 100))% here" }
+        fetched.map { $0 >= 1 ? "Fully loaded" : $0 > 0 ? "\(Int($0 * 100))% here" : "0% here" }
     }
 }

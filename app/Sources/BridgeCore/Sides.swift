@@ -84,6 +84,8 @@ public class BridgeSide {
     func hasRekordbox(_ link: Link) -> Bool { true }
     func handle(_ command: BridgeCommand) {} // On `state`, from the app.
     func preparation() -> BridgeStatus.Preparation? { nil } // On `state`.
+    /// Counts a message we repeated as heard, so the status shows what devices here see. On `state`.
+    func coveredWith(_ frame: Bytes) {}
     func connected() {} // On `state`, the first time the tunnel comes up.
     func whileUp(now: TimeInterval) {} // On `state`, at least twice a second while the tunnel is up.
     /// How long to cover for the other side when the link drops. On `state`.
@@ -184,9 +186,15 @@ public class BridgeSide {
         players.fromRekordbox(frame)
     }
 
+    private func loadFailure() -> LoadWatch.Failure? {
+        let trips = links.filter(\.tunnel.isUp).compactMap(\.tunnel.roundTrip)
+        loads.roundTrip = Double(trips.max() ?? 0) / 1000 // The slowest, so that distance never counts as a problem.
+        return loads.failure(now: clock())
+    }
+
     /// Why a track isn't loading. On `state`.
     func loadProblems() -> [BridgeStatus.Problem] {
-        guard let failure = loads.failure(now: clock()) else { return [] }
+        guard let failure = loadFailure() else { return [] }
         let name = failure.name
         switch failure.reason {
         case .missingDrive:
@@ -208,7 +216,10 @@ public class BridgeSide {
     func bridgeGap() {
         guard !stopping else { return }
         for link in links {
-            link.standIn.due(now: clock(), silence: link.tunnel.silence, limit: longestGap).forEach(writePort)
+            for frame in link.standIn.due(now: clock(), silence: link.tunnel.silence, limit: longestGap) {
+                writePort(frame)
+                coveredWith(frame)
+            }
         }
         if links.contains(where: \.standIn.isActive) { loads.linkDropped { [self] in !isReachable($0) } }
     }
@@ -254,19 +265,18 @@ public class BridgeSide {
     private func watchRoute() {
         Thread.detachNewThread { [weak self] in
             var known: [IPv4: Route] = [:]
-            while true {
-                Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
-                guard let self, !self.isStopping else { return }
+            while let self, !self.isStopping {
                 let (count, peers) = self.state.sync {
                     (self.links.count, self.links.map(\.tunnel).filter(\.isUp).compactMap { $0.peer?.ip })
                 }
-                guard !peers.isEmpty, let tailscale = Tailscale.current() else { continue }
+                let tailscale = peers.isEmpty ? nil : Tailscale.current()
                 for ip in peers {
-                    guard let route = tailscale.route(to: "\(ip)"), route != known[ip] else { continue }
+                    guard let route = tailscale?.route(to: "\(ip)"), route != known[ip] else { continue }
                     known[ip] = route
                     Log.write((count > 1 ? "\(ip): " : "") + (route == .direct ? "Tailscale connects the two computers directly"
                         : "Tailscale relays the traffic, so tracks may load more slowly"))
                 }
+                Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
             }
         }
     }
@@ -283,7 +293,7 @@ public class BridgeSide {
         if now >= nextStatus {
             nextStatus = now + 1
             report()
-            let failure = loads.failure(now: now)
+            let failure = loadFailure()
             if failure != reportedFailure, isUp { loadProblems().forEach { Log.write("WARNING: \($0.text)") } }
             reportedFailure = failure
             for player in players.current(now: now) where player.isPlaying && reportedTracks[player.number] != player.name {
@@ -298,8 +308,8 @@ public class BridgeSide {
                 let tunnel = link.tunnel, peer = links.count > 1 ? tunnel.peer.map { "\($0.ip): " } ?? "" : ""
                 Log.write(peer + (tunnel.roundTrip.map { "Round trip \($0) ms, " } ?? "")
                     + (tunnel.meter.loss(now: now).map { String(format: "lost %.1f%%, ", $0 * 100) } ?? "")
-                    + "up to \(tunnel.meter.topSpeed(now: now) / 1024) KB/s, "
-                    + "sent \(tunnel.sent / 1024) KB, received \(tunnel.received / 1024) KB")
+                    + "up to \(tunnel.meter.topSpeed(now: now) / 1000) KB/s, "
+                    + "sent \(tunnel.sent / 1000) KB, received \(tunnel.received / 1000) KB")
             }
             if let extra = extraReport() { Log.write(extra) }
             for problem in problems() { Log.write("WARNING: \(problem.text)") }
@@ -360,10 +370,18 @@ public final class RekordboxSide: BridgeSide {
     override func fromTunnel(_ frame: Bytes, _ link: Link) {
         link.standIn.heard(frame, now: clock())
         if ProLink.isRekordbox(frame) { return writePort(frame) } // On another computer, for the same decks.
-        announce(frame, .deck) { "Found \($0) at \($1)" }
+        announceDeck(frame)
         watchDeck(frame)
         writePort(frame)
     }
+
+    override func coveredWith(_ frame: Bytes) {
+        if ProLink.isRekordbox(frame) { return }
+        announceDeck(frame)
+        players.fromDeck(frame, now: clock())
+    }
+
+    private func announceDeck(_ frame: Bytes) { announce(frame, .deck) { "Found \($0) at \($1)" } }
 
     override func connected() {
         guard let adapter else { return }
@@ -593,15 +611,21 @@ public final class DecksSide: BridgeSide {
         }
         link.standIn.heard(frame, now: clock())
         if ProLink.name(frame) != nil, let udp = UDPPacket(frame) { servers[udp.source] = link }
-        announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
+        announceRekordbox(frame)
         watchRekordbox(frame)
         if let readAhead { readAhead.fromRekordbox(frame, now: clock()) } else { writePort(frame) }
+    }
+
+    override func coveredWith(_ frame: Bytes) { announceRekordbox(frame) }
+
+    private func announceRekordbox(_ frame: Bytes) {
+        announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
     }
 
     /// Not while the tunnel is down, when requests would run out of retries.
     override func whileUp(now: TimeInterval) {
         guard let readAhead, links.contains(where: \.isTalking) else { return }
-        readAhead.keep(players.current(now: now).compactMap { players.track(on: $0.number) }, now: now)
+        readAhead.keep(players.current(now: now).compactMap { players.track(on: $0.number) })
         readAhead.tick(now: now)
     }
 

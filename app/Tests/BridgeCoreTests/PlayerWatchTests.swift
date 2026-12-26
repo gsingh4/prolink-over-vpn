@@ -3,11 +3,12 @@ import XCTest
 
 /// What players and rekordbox's database say.
 enum DatabaseSample {
-    static func status(_ number: UInt8, track: UInt32, slot: UInt8 = 4, flags: UInt8 = 0x40, bpm: UInt16 = 12500,
-                       pitch: UInt32 = 0x100000) -> Bytes {
-        var data = (ProLink.magic + [0x0A] as Bytes).padded(to: 0x11C)
+    static func status(_ number: UInt8, track: UInt32, slot: UInt8 = 4, flags: UInt8 = 0x40, state: UInt8 = 0, bpm: UInt16 = 12500,
+                       pitch: UInt32 = 0x100000, size: Int = 0x11C) -> Bytes {
+        var data = (ProLink.magic + [0x0A] as Bytes).padded(to: size)
         data[0x21] = number
         data[0x29] = slot
+        data[0x7B] = state
         data[0x89] = flags
         data.overwrite(at: 0x2C, with: Bytes(track))
         data.overwrite(at: 0x8C, with: Bytes(pitch))
@@ -60,6 +61,23 @@ final class PlayerWatchTests: XCTestCase {
         XCTAssertNil(players[0].bpm)
         XCTAssertEqual(try XCTUnwrap(players[1].bpm), 130.3, accuracy: 0.05)
         XCTAssertEqual(watch.current(now: 11), []) // Switched off.
+    }
+
+    /// They have no flags, and only say what they're doing.
+    func testPlayersFromBeforeNexus() {
+        func isPlaying(_ state: UInt8, flags: UInt8 = 0, size: Int = 0xD0) -> Bool? {
+            watch.fromDeck(DatabaseSample.status(1, track: 5, flags: flags, state: state, size: size), now: 0)
+            return watch.current(now: 0).first?.isPlaying
+        }
+        XCTAssertEqual([3, 4, 5, 6, 9, 0x11].map { isPlaying($0) }, [true, true, false, false, false, false])
+        XCTAssertEqual(isPlaying(3, size: 0x11C), true)
+        XCTAssertEqual(isPlaying(3, flags: 0x84, size: 0x11C), false) // Newer ones know better.
+    }
+
+    func testCDJ3000sGetMoreInTheItemType() {
+        answer(DatabaseSample.item(1, 0x0100_0004, 5, "Title") + DatabaseSample.item(1, 0x0100_0007, 6, "Artist"))
+        answer(DatabaseSample.item(2, 0x0100_0704, 7, "Three", "Other"))
+        XCTAssertEqual([5, 7].map(name), ["Artist – Title", "Other – Three"])
     }
 
     func testListsNameTracksToo() {
@@ -116,9 +134,11 @@ final class PlayerWatchTests: XCTestCase {
     func testNamesEveryTrackInTheRecording() throws {
         var played: Set<String> = []
         for (time, frame) in try Recording.frames() {
+            guard frame.source.map({ $0.bytes[0] != 2 }) ?? false else { // It came from rekordbox.
+                watch.fromRekordbox(frame)
+                continue
+            }
             watch.fromDeck(frame, now: time)
-            watch.fromRekordbox(frame)
-            guard frame.source.map({ $0.bytes[0] != 2 }) ?? false else { continue } // Only when a deck has spoken.
             for player in watch.current(now: time) where player.isPlaying && player.isFromRekordbox {
                 played.insert(player.name)
             }

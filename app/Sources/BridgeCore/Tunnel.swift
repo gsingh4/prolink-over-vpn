@@ -103,7 +103,8 @@ final class Tunnel {
     private(set) var received = 0
     private(set) var meter = LinkMeter()
     private var lastHeard: TimeInterval?
-    private var sequence: UInt32 = 0
+    /// Starts anywhere, so that the other side notices when this one starts again.
+    private var sequence = UInt32.random(in: 0 ... .max)
     private var partial: [UInt32: [UInt8: Bytes]] = [:]
     private var partialOrder: [UInt32] = []
 
@@ -143,6 +144,7 @@ final class Tunnel {
     func handle(_ data: Bytes, from sender: Endpoint) -> Bytes? {
         guard data.starts(with: Self.magic), let number = data.uint32(at: 4),
               accepts(sender, isHello: data[2] == Kind.hello.rawValue) else { return nil }
+        if !isUp { meter.forgetNumbers() }
         lastHeard = clock()
         let body = Bytes(data.dropFirst(Self.headerSize))
         switch Kind(rawValue: data[2]) {

@@ -143,18 +143,29 @@ Decks and rekordbox normally forget each other after a few quiet seconds, which
 stops the music. If the link goes quiet, each Mac now repeats the last regular
 messages from the other end, so the devices there still look connected. That lasts
 a minute, or 15 minutes on the decks side if part of a loaded track has been
-fetched ahead. Browsing and new tracks have to wait for the link. This has not been
-tried with real decks yet, and the Python bridge doesn't do it.
+fetched ahead. So after a minute, rekordbox may lose the decks even if they play on.
+
+- Music only keeps playing as far as it's already here. Without **Load tracks ahead**,
+  that's the little that the deck has read itself.
+- Browsing and new tracks have to wait for the link.
+- The Python bridge doesn't do this. If the other computer uses it, the decks still see
+  rekordbox, but rekordbox loses the decks after a few seconds.
+
+This has not been tried with real decks yet.
 
 ## Now playing and set history
 
 The app's menu shows the track on each deck, and the Set tab in Settings adds the
 tempo and a tracklist that you can copy or export. A track is added once the
 crowd has heard it for 30 seconds, going by the mixer's faders. With a mixer
-that doesn't report those, playing is enough. An hour's pause starts a new set.
+that hasn't reported those for an hour, playing is enough. An hour's pause starts a
+new set.
 
-- The bridge only knows the names of tracks from rekordbox, not from a USB stick.
-- It only sees what happens while it's connected.
+- The bridge only knows the names of tracks from rekordbox, not from a USB stick or a
+  streaming service.
+- It only sees what happens while it's connected. A track that plays on through a
+  dropout stays one entry.
+- It keeps the last 5000 tracks.
 - The history stays on this Mac, in
   `~/Library/Application Support/com.gsingh4.prolink-bridge/history.json`.
 
@@ -167,8 +178,10 @@ MP3/AAC to WAV/AIFF, load early, and keep a USB stick ready for a real gig.
 The app's Settings, and the log every 30 seconds, show how the link is doing:
 
 - **Delay:** the round trip to the other computer.
-- **Loss:** the share of data that got lost on the way to this Mac in the last
-  half minute. The other computer measures its own direction.
+- **Loss:** the share of network frames that got lost on the way to this Mac in the
+  last half minute, or up to two minutes when little is being sent. A large frame
+  travels in parts, and counts as lost if any of them is missing. The other computer
+  measures its own direction.
 - **Speed:** what is being sent or received now. In the log, the fastest second.
 - **Route:** direct, or relayed by Tailscale, which may be slower. It often
   starts relayed and becomes direct after a few seconds. Activity in the app
@@ -176,15 +189,16 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
 
 **Experimental:** the bridge can load tracks ahead, before the decks ask for
 them. Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7
-times faster. Tracks were also ready to play 1.5 to 1.8 seconds after rekordbox
+times faster. Tracks were also ready to play 1.6 to 1.9 seconds after rekordbox
 said where they are, instead of 3.5 to 5, because the bridge starts fetching a
-track while the deck is still asking for its artwork and waveform. The first load
-after connecting gets little of that head start. It has not been tried with real
-decks yet.
+track while the deck is still asking for its artwork and waveform. For the
+first load after connecting, the bridge can only start once the deck opens the first
+folder, so that one gains less. It has not been tried with real decks yet.
 
 Turn on **Load tracks ahead** in Settings on the Mac wired to the decks. The Set tab
-then shows how much of each loaded track has arrived. If tracks fail to load, turn
-it off and reconnect. In a terminal, use `--read-ahead`:
+then shows how much of each loaded track has arrived. If it stops showing that for a
+track, the deck gets the rest from rekordbox, as it does without this. If tracks fail
+to load, turn it off and reconnect. In a terminal, use `--read-ahead`:
 
 ```bash
 ./app/build.sh
@@ -229,9 +243,12 @@ rules allow to reach UDP port 47800 could connect in place of the decks side.
 | `the other computer runs version …` | Copy `prolink_bridge.py` from this Mac to the other computer and restart it there. |
 | `rekordbox hasn't joined` | Restart rekordbox. On Windows, check its firewall permission. |
 | `the drive … isn't connected` | Connect it to the rekordbox computer, then load the track again. |
-| `rekordbox can't find …` | The file was moved or deleted. Relocate it in rekordbox. |
-| `rekordbox can't open …` | On the rekordbox computer, allow access if macOS asks, or turn on Full Disk Access for rekordbox in System Settings > Privacy & Security. |
+| `rekordbox can't find …` | The file was moved or deleted. Relocate it in rekordbox. On Windows, its drive may be disconnected instead. |
+| `rekordbox can't open …` | Allow access if the rekordbox computer asks. On a Mac, you can also turn on Full Disk Access for rekordbox in System Settings > Privacy & Security. |
 | Decks are never found | Check the cable, and turn the decks off and on. |
+
+Only the Mac app and its command explain why a track didn't load. The Python bridge
+doesn't, but the app at the other end of the link still does.
 
 ## Testing
 

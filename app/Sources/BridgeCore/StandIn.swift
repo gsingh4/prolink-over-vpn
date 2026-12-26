@@ -12,7 +12,8 @@ struct StandIn {
     static let patience: TimeInterval = 1.5
 
     /// Messages that devices repeat all the time, by port and type: that
-    /// they're there, rekordbox's status, and a player's status.
+    /// they're there, rekordbox's status, and a player's status. Beats, on
+    /// port 50001, aren't repeated: each one says that a beat is right now.
     private static let regular: Set<[UInt8]> = [[0, 0x06], [2, 0x29], [2, 0x0A]]
 
     private struct Key: Hashable {
@@ -25,12 +26,16 @@ struct StandIn {
 
     private struct Message {
         var frame: Bytes
+        let address: IPv4
         var heard: TimeInterval
         var interval: TimeInterval
         var sent: TimeInterval
     }
 
+    private static let mostMessages = 100
+
     private var messages: [Key: Message] = [:]
+    /// Whom we're covering for.
     private var addresses: [IPv4: MAC] = [:]
     private(set) var isActive = false
 
@@ -39,25 +44,28 @@ struct StandIn {
         guard let udp = UDPPacket(frame), let source = frame.source, let destination = frame.destination,
               udp.payload.starts(with: ProLink.magic), udp.payload.count > 0x24, ProLink.ports.contains(udp.destinationPort),
               Self.regular.contains([UInt8(udp.destinationPort - 50000), udp.payload[10]]) else { return }
-        if messages.count > 100 { messages = [:] }
         let key = Key(source: source, destination: destination, port: udp.destinationPort, kind: udp.payload[10],
                       device: udp.payload[udp.destinationPort == 50000 ? 0x24 : 0x21])
+        if messages[key] == nil, messages.count >= Self.mostMessages {
+            messages = messages.filter { now - $0.value.heard < BridgeSide.deviceTimeout }
+            guard messages.count < Self.mostMessages else { return }
+        }
         // A burst after a dropout says nothing about how often it's sent.
         let gap = messages[key].map { now - $0.heard }.flatMap { 0.05 ... 3 ~= $0 ? $0 : nil }
         let normal: TimeInterval = udp.destinationPort == 50000 ? 2 : 0.2
-        messages[key] = Message(frame: frame, heard: now, interval: min(gap ?? normal, normal), sent: now)
-        addresses[udp.source] = source
+        messages[key] = Message(frame: frame, address: udp.source, heard: now, interval: min(gap ?? normal, normal), sent: now)
     }
 
     /// The messages to repeat now. Call it often.
     mutating func due(now: TimeInterval, silence: TimeInterval, limit: TimeInterval) -> [Bytes] {
-        isActive = false
+        (isActive, addresses) = (false, [:])
         guard Self.patience ... limit ~= silence else { return [] }
         var due: [Bytes] = []
         for (key, message) in messages {
             // Whoever had already left before the dropout stays gone.
             guard now - message.heard < silence + max(3 * message.interval, 1) else { continue }
             isActive = true
+            addresses[message.address] = key.source
             guard now - message.sent >= message.interval - 0.01 else { continue }
             messages[key]?.sent = now
             due.append(message.frame)

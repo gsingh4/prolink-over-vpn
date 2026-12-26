@@ -27,8 +27,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
     @Published private(set) var loginItemError: String?
+    /// The computers at the other end while their links are up, and how Tailscale reaches them.
+    private var linkedIPs: [String] = []
     private var routes: [String: Route] = [:]
     private var routeTimer: Timer?
+    private var linkChanges: AnyCancellable?
     /// What the running bridge was started with.
     @Published private(set) var usedSettings: BridgeSettings?
 
@@ -53,10 +56,23 @@ final class AppModel: ObservableObject {
             self.peers.append(Peer(id: id, name: defaults.string(forKey: "otherPeerName") ?? id, ip: ip, online: false))
         }
         bridge.onStatus = { [weak self] in
-            self?.history.update($0.players)
+            self?.history.update($0, role: self?.usedSettings?.role)
             self?.sendPlaylist()
         }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        linkChanges = bridge.$phase.dropFirst().map { phase -> [String] in
+            guard case .running(let status) = phase, status.up else { return [] }
+            return status.links.isEmpty ? [status.peer].compactMap { $0 } : status.links.filter(\.up).map(\.ip)
+        }.removeDuplicates().sink { [weak self] in self?.follow($0) }
+    }
+
+    private func follow(_ ips: [String]) {
+        linkedIPs = ips
+        routes = routes.filter { ips.contains($0.key) }
+        routeTimer?.invalidate()
+        guard !ips.isEmpty else { return }
+        findRoute()
+        routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.findRoute() }
     }
 
     var peer: Peer? { peers.first { $0.id == peerID } }
@@ -185,20 +201,18 @@ final class AppModel: ObservableObject {
         guard let settings else { return }
         usedSettings = settings
         hasSentPlaylist = false
+        history.start()
         bridge.connect(settings)
-        routes = [:]
-        routeTimer?.invalidate()
-        routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.findRoute() }
     }
 
     /// Asks Tailscale here, because it may not answer the bridge, which runs as root.
     private func findRoute() {
-        guard case .running(let status) = phase, status.up else { return }
-        let ips = status.links.isEmpty ? [status.peer].compactMap { $0 } : status.links.filter(\.up).map(\.ip)
+        let ips = linkedIPs
+        guard !ips.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async {
             let tailscale = Tailscale.current(), routes = Dictionary(ips.map { ($0, tailscale?.route(to: $0)) }) { $1 }.compactMapValues { $0 }
             DispatchQueue.main.async {
-                guard routes != self.routes else { return }
+                guard ips == self.linkedIPs, routes != self.routes else { return } // They may have changed meanwhile.
                 self.objectWillChange.send()
                 self.routes = routes
             }
@@ -208,7 +222,6 @@ final class AppModel: ObservableObject {
     func disconnect() {
         bridge.disconnect()
         history.save()
-        routeTimer?.invalidate()
         usedSettings = nil
     }
 
