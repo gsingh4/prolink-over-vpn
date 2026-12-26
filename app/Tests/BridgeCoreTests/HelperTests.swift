@@ -86,4 +86,17 @@ final class HelperTests: XCTestCase {
             XCTAssertThrowsError(try request(Data(bad.utf8)))
         }
     }
+
+    /// As app/build.sh signs the app, and as other programs may be signed.
+    func testTellsWhetherAProgramHasTheHardenedRuntime() throws {
+        let program = FileManager.default.temporaryDirectory.appendingPathComponent("prolink-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: program) }
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: program)
+        for options in [["--options", "runtime"], []] {
+            try Command.output("/usr/bin/codesign", ["--force", "--sign", "-"] + options + [program.path])
+            var code: SecStaticCode?
+            XCTAssertEqual(SecStaticCodeCreateWithPath(program as CFURL, [], &code), errSecSuccess)
+            XCTAssertEqual(try CodeIdentity.hasHardenedRuntime(XCTUnwrap(code)), !options.isEmpty)
+        }
+    }
 }
