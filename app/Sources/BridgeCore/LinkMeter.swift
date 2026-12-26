@@ -9,8 +9,11 @@ struct LinkMeter {
     static let window = 30, longest = 120
     /// With fewer frames, one lost frame would look like a bad link.
     static let enough = 100
-    /// How many numbers a frame can be late.
+    /// How many numbers a frame can be late, and still count.
     private static let latest = 1000
+    /// The other side counts from 1 each time it starts. So this many old
+    /// numbers, with nothing new in between, mean that it did.
+    private static let restart = 30
 
     private struct Second {
         let time: Int
@@ -23,36 +26,32 @@ struct LinkMeter {
     private var numbers: (first: UInt32, highest: UInt32)?
     /// The latest numbers that arrived, to notice what comes twice.
     private var seen: Set<UInt32> = []
+    /// How many old numbers came since the last new one.
+    private var old = 0
 
     mutating func received(_ number: UInt32, bytes: Int, now: TimeInterval) {
         let index = second(at: now)
-        seconds[index].receivedBytes += bytes
-        if let highest = numbers?.highest, Self.isRestart(number, after: highest) { forgetNumbers() }
-        guard let known = numbers else {
+        if let known = numbers {
+            let step = Self.steps(from: known.highest, to: number)
+            if step > 0 { // However many are missing in between, they got lost.
+                seconds[index].expected += step
+                numbers!.highest = number
+                old = 0
+            } else if step <= -Self.latest || Self.steps(from: known.first, to: number) < 0 || seen.contains(number) {
+                // It came twice, or too late, or was never expected.
+                old += 1
+                guard old >= Self.restart else { return }
+                forgetNumbers()
+            }
+        }
+        if numbers == nil {
             numbers = (number, number)
-            seen = [number]
             seconds[index].expected += 1
-            seconds[index].arrived += 1
-            return
         }
-        let step = Self.steps(from: known.highest, to: number)
-        if step > 0 { // However many are missing in between, they got lost.
-            seconds[index].expected += step
-            numbers!.highest = number
-        } else if Self.steps(from: known.first, to: number) < 0 { // Late, and never expected.
-            return
-        }
-        guard seen.insert(number).inserted else { return } // It came twice.
+        seen.insert(number)
         seconds[index].arrived += 1
+        seconds[index].receivedBytes += bytes
         if seen.count > 2 * Self.latest { seen = seen.filter { Self.steps(from: $0, to: numbers!.highest) < Self.latest } }
-    }
-
-    /// The other side counts from 1 each time it starts. Frames can also be
-    /// late, but not by that much. If it had only just started before, the
-    /// numbers look like repeats until they catch up.
-    private static func isRestart(_ number: UInt32, after highest: UInt32) -> Bool {
-        let step = steps(from: highest, to: number)
-        return step <= -latest || step <= -100 && number < 100
     }
 
     private static func steps(from: UInt32, to: UInt32) -> Int { Int(Int32(bitPattern: to &- from)) }
@@ -60,7 +59,7 @@ struct LinkMeter {
     /// Call when the link comes up, as the other side may have started again.
     mutating func forgetNumbers() {
         for index in seconds.indices { (seconds[index].expected, seconds[index].arrived) = (0, 0) }
-        (numbers, seen) = (nil, [])
+        (numbers, seen, old) = (nil, [], 0)
     }
 
     mutating func sent(bytes: Int, now: TimeInterval) { seconds[second(at: now)].sentBytes += bytes }
