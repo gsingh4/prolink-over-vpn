@@ -1,0 +1,121 @@
+import AppKit
+import BridgeKit
+import Combine
+import ServiceManagement
+
+/// The user's choices, plus the bridge they apply to.
+final class AppModel: ObservableObject {
+    let bridge: Bridge
+    private let defaults: UserDefaults
+    private var bridgeChanges: AnyCancellable?
+
+    @Published var role: Role? { didSet { defaults.set(role?.rawValue, forKey: "role") } }
+    @Published var peerID: String? {
+        didSet {
+            defaults.set(peerID, forKey: "peerID")
+            if let peer = peers.first(where: { $0.id == peerID }) { remember(peer) }
+        }
+    }
+    @Published var port: String? { didSet { defaults.set(port, forKey: "port") } }
+    @Published private(set) var peers: [Peer] = []
+    @Published private(set) var ports: [EthernetPort] = []
+    @Published private(set) var tailscaleIsOff = false
+    @Published private(set) var loginItemError: String?
+    /// What the running bridge was started with.
+    @Published private(set) var usedSettings: BridgeSettings?
+
+    init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = []) {
+        self.bridge = bridge
+        self.defaults = defaults
+        self.peers = peers
+        self.ports = ports
+        role = defaults.string(forKey: "role").flatMap(Role.init)
+        peerID = defaults.string(forKey: "peerID")
+        port = defaults.string(forKey: "port")
+        if self.peers.isEmpty, let id = peerID, let ip = defaults.string(forKey: "peerIP") {
+            self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
+        }
+        bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+    }
+
+    var peer: Peer? { peers.first { $0.id == peerID } }
+
+    /// The settings to connect with, or nil until the user has made their choices.
+    var settings: BridgeSettings? {
+        switch role {
+        case .none: return nil
+        case .rekordbox: return BridgeSettings(role: .rekordbox)
+        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, port: port) }
+        }
+    }
+
+    var phase: Phase {
+        bridge.phase == .off && settings == nil ? .needsSetup : bridge.phase
+    }
+
+    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name) }
+
+    var devices: [BridgeStatus.Device] {
+        if case .running(let status) = phase { return status.devices.sorted { $0.name < $1.name } }
+        return []
+    }
+
+    var delay: Int? {
+        if case .running(let status) = phase { return status.rtt }
+        return nil
+    }
+
+    var needsReconnect: Bool { phase.isActive && usedSettings != nil && settings != usedSettings }
+
+    func connect() {
+        guard let settings else { return }
+        usedSettings = settings
+        bridge.connect(settings)
+    }
+
+    func disconnect() {
+        bridge.disconnect()
+        usedSettings = nil
+    }
+
+    /// Looks up computers and ports, trying again for a while if Tailscale is
+    /// still starting.
+    func refresh(retries: Int = 5) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let tailscale = Tailscale.current(), ports = EthernetPort.all()
+            DispatchQueue.main.async {
+                self.update(tailscale, ports: ports)
+                guard self.tailscaleIsOff, retries > 0 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.refresh(retries: retries - 1) }
+            }
+        }
+    }
+
+    private func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
+        tailscaleIsOff = tailscale?.isRunning != true
+        self.ports = ports
+        guard var found = tailscale?.peers, !found.isEmpty else { return }
+        // Keep the chosen computer in the list even if Tailscale stops listing it.
+        if let peer, !found.contains(where: { $0.id == peer.id }) { found.append(peer) }
+        peers = found
+        if let peer { remember(peer) }
+    }
+
+    private func remember(_ peer: Peer) {
+        defaults.set(peer.name, forKey: "peerName")
+        defaults.set(peer.ip, forKey: "peerIP")
+    }
+
+    var opensAtLogin: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            objectWillChange.send()
+            do {
+                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                loginItemError = nil
+            } catch {
+                loginItemError = "macOS didn't allow this: \(error.localizedDescription)"
+            }
+        }
+    }
+}

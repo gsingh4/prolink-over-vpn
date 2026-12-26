@@ -1,0 +1,114 @@
+import AppKit
+import BridgeKit
+import SwiftUI
+
+/// Renders the design system and app icon to image files, from the same views
+/// the app uses. Run by build.sh and for docs/design-system.md.
+enum Gallery {
+    static let deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "10.77.83.129", kind: .deck)
+    static let rekordbox = BridgeStatus.Device(name: "rekordbox", ip: "10.77.83.183", kind: .rekordbox)
+
+    static let phases: [Phase] = [
+        .needsSetup, .off, .starting,
+        .running(BridgeStatus(up: false, waiting: true, problems: [.init(code: "no_cable")])),
+        .running(BridgeStatus(up: false)),
+        .running(BridgeStatus(up: true, problems: [.init(code: "no_decks")])),
+        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(code: "no_rekordbox")])),
+        .running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox])),
+        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(code: "old_address", device: "XDJ-XZ")])),
+        .running(BridgeStatus(up: true, problems: [.init(code: "version")])),
+        .failed("The bridge didn't start. Try again."),
+    ]
+
+    static func render(to folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            try save(StatusGallery(), appearance, folder.appendingPathComponent("status-\(name).png"))
+            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox]))
+            let settings = SettingsWindow(model: sampleModel(linked)).window!
+            try save(settings, appearance, folder.appendingPathComponent("settings-\(name).png"))
+        }
+    }
+
+    private static func sampleModel(_ phase: Phase) -> AppModel {
+        let defaults = UserDefaults(suiteName: "prolink-gallery")!
+        defaults.removePersistentDomain(forName: "prolink-gallery")
+        let model = AppModel(bridge: Bridge(phase: phase) { _, _ in }, defaults: defaults,
+                             peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
+                             ports: [EthernetPort(id: "en7", name: "USB LAN")])
+        model.role = .decks
+        model.peerID = "studio"
+        return model
+    }
+
+    private static func save<Content: View>(_ content: Content, _ appearance: NSAppearance.Name, _ url: URL) throws {
+        let view = NSHostingView(rootView: content.background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        window.setContentSize(view.fittingSize)
+        try save(window, appearance, url)
+    }
+
+    private static func save(_ window: NSWindow, _ appearance: NSAppearance.Name, _ url: URL) throws {
+        window.appearance = NSAppearance(named: appearance)
+        guard let content = window.contentView else { return }
+        let view = content.superview ?? content // With the title bar, if there is one.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    static func renderIcon(to iconset: URL) throws {
+        try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+        for points in [16, 32, 128, 256, 512] {
+            for scale in [1, 2] {
+                let pixels = points * scale
+                let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                drawIcon(size: CGFloat(pixels))
+                NSGraphicsContext.restoreGraphicsState()
+                let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
+                try bitmap.representation(using: .png, properties: [:])?.write(to: iconset.appendingPathComponent(name))
+            }
+        }
+    }
+
+    /// The linked glyph on a dark tile, inside the standard macOS icon margins.
+    private static func drawIcon(size: CGFloat) {
+        let tile = NSRect(x: 0, y: 0, width: size, height: size).insetBy(dx: size * 0.1, dy: size * 0.1)
+        NSColor(white: 0.13, alpha: 1).set()
+        NSBezierPath(roundedRect: tile, xRadius: tile.width * 0.225, yRadius: tile.width * 0.225).fill()
+        let context = NSGraphicsContext.current!.cgContext
+        let glyph = tile.width * 0.8
+        context.translateBy(x: (size - glyph) / 2, y: (size - glyph) / 2)
+        context.scaleBy(x: glyph / 18, y: glyph / 18)
+        NSColor.white.set()
+        LinkGlyph.draw(.ready)
+    }
+}
+
+private struct StatusGallery: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.large) {
+            HStack(spacing: Space.large) {
+                ForEach(Tone.allCases, id: \.self) { tone in
+                    HStack(spacing: Space.small) {
+                        StatusGlyph(tone: tone, size: Size.menuGlyph)
+                        Text(tone.accessibilityName).font(.statusDetail)
+                    }
+                }
+            }
+            LazyVGrid(columns: [GridItem(.fixed(Size.menuWidth)), GridItem(.fixed(Size.menuWidth))],
+                      alignment: .leading, spacing: Space.medium) {
+                ForEach(Array(Gallery.phases.enumerated()), id: \.offset) { _, phase in
+                    MenuHeader(summary: Summary(phase: phase, role: .decks, peer: "studio-mac"))
+                }
+            }
+        }
+        .padding(Space.large)
+    }
+}

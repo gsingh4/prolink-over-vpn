@@ -1,0 +1,109 @@
+import AppKit
+import BridgeKit
+import SwiftUI
+
+/// Design tokens. Views use these instead of literal values; see
+/// docs/design-system.md for how to choose between them.
+enum Space {
+    static let tight: CGFloat = 2
+    static let small: CGFloat = 6
+    static let medium: CGFloat = 12
+    static let large: CGFloat = 20
+}
+
+enum Size {
+    static let menuGlyph: CGFloat = 18
+    static let statusGlyph: CGFloat = 36
+    static let deviceIcon: CGFloat = 20
+    static let menuWidth: CGFloat = 290
+    /// Lines up with the text of standard menu items.
+    static let menuInset: CGFloat = 14
+    static let settingsWidth: CGFloat = 480
+    static let activityHeight: CGFloat = 320
+}
+
+extension Font {
+    static let statusTitle = Font.headline
+    static let statusDetail = Font.callout
+    static let log = Font.system(.caption, design: .monospaced)
+}
+
+extension Tone {
+    /// System colours, so they adapt to dark mode and increased contrast.
+    var color: Color {
+        switch self {
+        case .idle: return .secondary
+        case .working: return .accentColor
+        case .ready: return .green
+        case .attention: return .orange
+        }
+    }
+
+    /// Colour never carries the meaning alone; this is what VoiceOver says.
+    var accessibilityName: String {
+        switch self {
+        case .idle: return "Off"
+        case .working: return "In progress"
+        case .ready: return "Linked"
+        case .attention: return "Needs attention"
+        }
+    }
+}
+
+/// Two decks and the link between them, drawn in one colour for the menu bar.
+/// Each tone has its own shape, so it reads without colour:
+/// neither joined, one joined, both linked, or interrupted.
+enum LinkGlyph {
+    static func image(_ tone: Tone, size: CGFloat = Size.menuGlyph) -> NSImage {
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+            NSGraphicsContext.current?.cgContext.scaleBy(x: size / 18, y: size / 18)
+            NSColor.black.set()
+            draw(tone)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "ProLink Bridge: \(tone.accessibilityName)"
+        return image
+    }
+
+    /// Drawn on an 18-point grid.
+    static func draw(_ tone: Tone) {
+        let left = NSPoint(x: 4, y: 9), right = NSPoint(x: 14, y: 9)
+        switch tone {
+        case .idle:
+            ring(left, 3.1)
+            ring(right, 3.1)
+        case .working:
+            disc(left)
+            ring(right, 3.1)
+        case .ready:
+            disc(left)
+            disc(right)
+            NSBezierPath(rect: NSRect(x: 7, y: 8.2, width: 4, height: 1.6)).fill()
+        case .attention:
+            ring(NSPoint(x: 3.4, y: 9), 2.6)
+            ring(NSPoint(x: 14.6, y: 9), 2.6)
+            NSBezierPath(roundedRect: NSRect(x: 8.1, y: 7.4, width: 1.8, height: 7), xRadius: 0.9, yRadius: 0.9).fill()
+            circle(NSPoint(x: 9, y: 4.7), 1.1).fill()
+        }
+    }
+
+    /// A deck that has joined: a record with its centre hole.
+    private static func disc(_ center: NSPoint) {
+        let path = circle(center, 3.8)
+        path.append(circle(center, 1.1))
+        path.windingRule = .evenOdd
+        path.fill()
+    }
+
+    /// A deck that hasn't.
+    private static func ring(_ center: NSPoint, _ radius: CGFloat) {
+        let path = circle(center, radius)
+        path.lineWidth = 1.4
+        path.stroke()
+    }
+
+    private static func circle(_ center: NSPoint, _ radius: CGFloat) -> NSBezierPath {
+        NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    }
+}

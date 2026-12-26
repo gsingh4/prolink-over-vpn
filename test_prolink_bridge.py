@@ -1,5 +1,6 @@
 """Run with: python3 -m unittest"""
 
+import json
 import socket
 import struct
 import tempfile
@@ -174,21 +175,116 @@ class ProblemTests(unittest.TestCase):
     def setUp(self):
         self.side = pb.DecksSide("unused")
         self.side.dhcp = pb.DhcpServer()
-        self.side.filter = pb.DeckFilter()
 
-    def see(self, mac, ip, deck=True):
-        if deck:
-            self.side.filter.decks.add(mac)
-        self.side.announce(announcement(mac, ip=ip), "")
+    def see(self, mac, ip, kind="deck"):
+        self.side.announce(announcement(mac, ip=ip), kind, "")
+
+    def first(self):
+        return self.side.problems()[0].text
 
     def test_each_stage_is_explained(self):
-        self.assertIn("no decks", self.side.problems()[0])
+        self.assertIn("no decks", self.first())
         self.see(DECK, "169.254.223.189")
-        self.assertIn("old address (169.254.223.189)", self.side.problems()[0])
+        self.assertIn("old address (169.254.223.189)", self.first())
+        self.assertEqual(self.side.problems()[0].device, "CDJ-3000")
         self.see(DECK, "10.77.83.50")
-        self.assertIn("rekordbox hasn't joined", self.side.problems()[0])
-        self.see(REMOTE, "10.77.83.60", deck=False)
+        self.assertIn("rekordbox hasn't joined", self.first())
+        self.see(REMOTE, "10.77.83.60", "rekordbox")
         self.assertEqual(self.side.problems(), [])
+
+    def test_device_that_goes_quiet_is_dropped(self):
+        self.see(DECK, "10.77.83.50")
+        device = self.side.devices[DECK]
+        self.side.devices[DECK] = device._replace(
+            seen=device.seen - pb.DEVICE_TIMEOUT - 1)
+        self.assertEqual(self.side.present(), [])
+        self.assertIn("no decks", self.first())
+
+    def test_rekordbox_side_explains_each_stage(self):
+        self.side = pb.RekordboxSide()
+        self.assertEqual(self.side.problems()[0].code, "no_decks")
+        self.see(DECK, "10.77.83.50")
+        self.assertEqual(self.side.problems()[0].code, "no_rekordbox")
+        self.see(REMOTE, "10.77.83.60", "rekordbox")
+        self.assertEqual(self.side.problems(), [])
+        self.side.address_problem = pb.Problem("clash", "")
+        self.assertEqual(self.side.problems()[0].code, "clash")
+
+
+class DhcpModeTests(unittest.TestCase):
+    """Whether the bridge hands out addresses, with and without a router."""
+
+    def start(self, mode, router):
+        side = pb.DecksSide("unused", dhcp=mode)
+        side.router_answers = lambda: router
+        side.make_way_for_router = lambda: None
+        side.check_dhcp()
+        return bool(side.dhcp)
+
+    def test_modes(self):
+        self.assertTrue(self.start("auto", router=False))
+        self.assertFalse(self.start("auto", router=True))
+        self.assertTrue(self.start("on", router=False))
+        self.assertFalse(self.start(None, router=False))
+        with self.assertRaises(pb.BridgeError):
+            self.start("on", router=True)
+
+    def test_stops_when_router_is_plugged_in_later(self):
+        side = pb.DecksSide("unused", dhcp="auto")
+        side.dhcp, side.router_answers = pb.DhcpServer(), lambda: True
+        side.make_way_for_router()
+        self.assertIsNone(side.dhcp)
+
+
+class StatusFeedTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(dir="/tmp")
+        path = self.folder.name + "/s"
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(path)
+        self.server.listen(1)
+        self.stopped = threading.Event()
+        self.kill, pb.os.kill = pb.os.kill, lambda *_: self.stopped.set()
+        pb.FEED = pb.StatusFeed(path)
+        self.app = self.server.accept()[0]
+        self.lines = self.app.makefile("r")
+
+    def tearDown(self):
+        self.lines.close()
+        self.app.close()
+        self.assertTrue(self.stopped.wait(3), "didn't stop with the app")
+        pb.FEED.sock.close()
+        pb.FEED, pb.os.kill = None, self.kill
+        self.server.close()
+        self.folder.cleanup()
+
+    def test_status_while_waiting_for_cable(self):
+        side, tries = pb.DecksSide("unused"), []
+
+        def step():
+            tries.append(1)
+            if len(tries) == 1:
+                raise pb.NotReady("no_cable", "Plug it in")
+            return "en7"
+
+        sleep, pb.time.sleep = pb.time.sleep, lambda _: None
+        try:
+            self.assertEqual(side.when_ready(step), "en7")
+        finally:
+            pb.time.sleep = sleep
+        status = json.loads(self.lines.readline())
+        self.assertTrue(status["waiting"])
+        self.assertEqual(status["problems"][0]["code"], "no_cable")
+        self.assertIsNone(side.waiting)
+
+    def test_status_lists_devices(self):
+        side = pb.RekordboxSide()
+        side.announce(announcement(DECK), "deck", "")
+        side.report()
+        status = json.loads(self.lines.readline())
+        self.assertEqual((status["role"], status["up"]), ("rekordbox", False))
+        self.assertEqual(status["devices"], [
+            {"name": "CDJ-3000", "ip": "10.77.83.50", "kind": "deck"}])
 
 
 class DhcpServerTests(unittest.TestCase):
@@ -280,10 +376,10 @@ class TunnelTests(unittest.TestCase):
     def test_old_copy_on_the_other_computer_is_reported(self):
         side = pb.DecksSide("unused")
         side.tunnel, side.filter = self.decks, pb.DeckFilter()
-        self.assertNotIn("version", side.problems()[0])
+        self.assertNotEqual(side.problems()[0].code, "version")
         self.remote._send(pb.Tunnel.HELLO_REPLY, 0, 0, b"")  # As version 2 did.
         self.decks.poll()
-        self.assertIn("version 1 or 2", side.problems()[0])
+        self.assertIn("version 1 or 2", side.problems()[0].text)
 
     def test_large_frame_survives_fragmentation_both_ways(self):
         frame = unicast(DECK, REMOTE, 1472)

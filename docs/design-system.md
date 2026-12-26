@@ -1,0 +1,84 @@
+# ProLink Bridge design system
+
+A small set of rules for the menu bar app. It uses standard macOS controls,
+fonts and colours wherever one exists, and adds only what macOS doesn't have: a
+way to show the state of the link.
+
+The images are drawn by the app's own views. After changing one, refresh them:
+
+```bash
+swift run --package-path app ProLinkBridge --render-gallery docs
+```
+
+## Status
+
+![Every status, light](status-light.png)
+![Every status, dark](status-dark.png)
+
+Every situation has one of four tones. The glyph shows two decks, and its shape
+changes with the tone, so it works in the one-colour menu bar and without colour
+vision.
+
+| Tone | Glyph | Colour | Use when |
+| --- | --- | --- | --- |
+| `idle` | Two rings | Secondary | Nothing is running. |
+| `working` | One record, one ring | Accent | It's under way, or waiting for an ordinary next step such as opening rekordbox. |
+| `ready` | Two records, joined | Green | Everything is linked. |
+| `attention` | Rings split by an exclamation mark | Orange | It won't work until the user fixes something. |
+
+Waiting is not a fault. Decks that are off are `working`; decks that need a
+restart are `attention`.
+
+## Tokens
+
+Defined in [Design.swift](../app/Sources/ProLinkBridge/Design.swift). Views use
+these, not literal values.
+
+| Token | Value | Use for |
+| --- | --- | --- |
+| `Space.tight` | 2 | A title and its detail |
+| `Space.small` | 6 | Inside a component |
+| `Space.medium` | 12 | Between parts of a component |
+| `Space.large` | 20 | Window margins |
+| `Size.menuGlyph` | 18 | The menu bar icon |
+| `Size.statusGlyph` | 36 | The glyph in a summary |
+| `Font.statusTitle` | Headline | What is happening |
+| `Font.statusDetail` | Callout | What to do about it |
+| `Font.log` | Caption, monospaced | Activity |
+| `Tone.color` | System colours | The status glyph only |
+
+## Components
+
+| Component | Use for | Notes |
+| --- | --- | --- |
+| `LinkGlyph` | Menu bar and app icon | Template image; carries a VoiceOver description. |
+| `StatusGlyph` | The glyph in colour | Always beside text. |
+| `StatusSummary` | The current state | The only place status is explained. Read by VoiceOver as one item. |
+| `MenuHeader` | First item in the menu | A `StatusSummary` aligned with the menu's text. |
+| `DeviceList` | Decks and rekordbox that have joined | Name and address. |
+| `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
+
+## Settings window
+
+![Settings, light](settings-light.png)
+![Settings, dark](settings-dark.png)
+
+- **General** has the status and main action first, then the choices. Hide
+  choices that don't apply: only the Mac wired to the decks picks a computer.
+- **Activity** is the full log, for working out a problem.
+- Changes save at once. If the link is running, say that it needs reconnecting.
+
+## Words
+
+All status text is in [Status.swift](../app/Sources/BridgeKit/Status.swift).
+
+- **Title:** the state, or the one thing to do, in a few words. "Plug in the
+  decks", not "Error: no active interface".
+- **Detail:** one or two short sentences saying how.
+- Name the actual device or computer: "Restart XDJ-XZ".
+- Show one problem at a time, the most important first.
+- Say "decks", "the other computer" and "Ethernet port". Keep tunnels, DHCP and
+  interfaces to Activity.
+
+When the bridge gains a problem code, add its words there. A test fails until
+every code has some.

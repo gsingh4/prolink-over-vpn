@@ -7,15 +7,46 @@ same switch as your decks, so you can load its tracks with LINK EXPORT.
 rekordbox computer ── Tailscale ── this Mac ── Ethernet ── switch ── decks
 ```
 
+![The app's settings window](docs/settings-light.png)
+
 **Why not an exit node?** Exit nodes and subnet routers forward routed IP
 traffic. Decks and rekordbox find each other with LAN broadcasts, which
 Tailscale doesn't carry, and the decks can't run Tailscale. This app carries the
 Ethernet frames itself, inside Tailscale's encrypted connection.
 
-## Set up the rekordbox computer
-
 Both computers need Tailscale. If the rekordbox computer belongs to someone
 else, they share it with you in Tailscale; you don't need to share yours back.
+
+## Use the Mac app
+
+ProLink Bridge lives in the menu bar and works on either end. Build it with
+Xcode installed:
+
+```bash
+./app/build.sh
+```
+
+1. Move `app/dist/ProLink Bridge.app` to Applications on both Macs. For the
+   other Mac, send it `app/dist/ProLink Bridge.zip`.
+2. Open it. On the other Mac, macOS blocks it the first time, because it isn't
+   notarized: go to System Settings > Privacy & Security and click **Open
+   Anyway**.
+3. In Settings, choose what each Mac does. On the one wired to the decks, also
+   choose the rekordbox computer.
+4. Click **Connect** on both. macOS asks for your password each time, because
+   the bridge needs admin rights to use the network adapter.
+
+The menu then says what to do next, until it says **Linked**. Disconnecting or
+quitting the app stops the bridge.
+
+It also needs Apple's command line tools (`xcode-select --install`), and works
+with a computer that runs the bridge from a terminal. There's no Windows app, so
+Windows uses the steps below. How the app looks and speaks is described in
+[docs/design-system.md](docs/design-system.md).
+
+## Or use the terminal
+
+### The rekordbox computer
 
 **Windows**
 
@@ -33,7 +64,7 @@ sudo /usr/bin/python3 prolink_bridge.py rekordbox
 
 If macOS asks, allow rekordbox to find devices on the local network.
 
-## Set up the decks
+### The decks
 
 Connect this Mac to the decks' switch with an Ethernet cable. Wi-Fi won't work.
 
@@ -52,7 +83,7 @@ rekordbox side warns if they clash.
 `NAME` is the rekordbox computer's Tailscale name. A wrong name lists the
 computers that are online.
 
-## Play
+### Play
 
 1. Start both sides, in either order. Wait for `Connected`.
 2. Open rekordbox in EXPORT mode. Restart it if it was already open.
@@ -93,4 +124,4 @@ rules allow to reach UDP port 47800 could connect in place of the decks side.
 
 `python3 -m unittest` tests the logic. `sudo /usr/bin/python3 check_this_mac.py`
 rehearses on one Mac, with real virtual adapters and a simulated CDJ, and checks
-that rekordbox uses the bridge.
+that rekordbox uses the bridge. `swift test --package-path app` tests the app.
