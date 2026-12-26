@@ -11,8 +11,11 @@ struct LinkMeter {
     static let enough = 100
     /// How many numbers a frame can be late, and still count.
     private static let latest = 1000
-    /// The other side counts from 1 each time it starts. So this many old
-    /// numbers, with nothing new in between, mean that it did.
+    /// The other side starts from a random number, so a jump this large, in
+    /// either direction, means that it started again. Nobody loses this many.
+    private static let jump = 1_000_000
+    /// Older copies of the bridge start from 1. So this many different old numbers,
+    /// with nothing new in between, mean the same.
     private static let restart = 30
 
     private struct Second {
@@ -26,21 +29,22 @@ struct LinkMeter {
     private var numbers: (first: UInt32, highest: UInt32)?
     /// The latest numbers that arrived, to notice what comes twice.
     private var seen: Set<UInt32> = []
-    /// How many old numbers came since the last new one.
-    private var old = 0
+    /// The old numbers that came since the last new one.
+    private var old: Set<UInt32> = []
 
     mutating func received(_ number: UInt32, bytes: Int, now: TimeInterval) {
         let index = second(at: now)
+        if let known = numbers, abs(Self.steps(from: known.highest, to: number)) >= Self.jump { forgetNumbers() }
         if let known = numbers {
             let step = Self.steps(from: known.highest, to: number)
             if step > 0 { // However many are missing in between, they got lost.
                 seconds[index].expected += step
                 numbers!.highest = number
-                old = 0
+                old = []
             } else if step <= -Self.latest || Self.steps(from: known.first, to: number) < 0 || seen.contains(number) {
                 // It came twice, or too late, or was never expected.
-                old += 1
-                guard old >= Self.restart else { return }
+                old.insert(number)
+                guard old.count >= Self.restart else { return }
                 forgetNumbers()
             }
         }
@@ -59,7 +63,7 @@ struct LinkMeter {
     /// Call when the link comes up, as the other side may have started again.
     mutating func forgetNumbers() {
         for index in seconds.indices { (seconds[index].expected, seconds[index].arrived) = (0, 0) }
-        (numbers, seen, old) = (nil, [], 0)
+        (numbers, seen, old) = (nil, [], [])
     }
 
     mutating func sent(bytes: Int, now: TimeInterval) { seconds[second(at: now)].sentBytes += bytes }
