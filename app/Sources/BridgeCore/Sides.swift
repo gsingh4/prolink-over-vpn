@@ -124,8 +124,9 @@ public class BridgeSide {
 
     /// On `state`.
     func status() -> BridgeStatus {
-        let up = tunnel?.isUp ?? false
-        return BridgeStatus(up: up, waiting: waiting != nil, rtt: up ? tunnel?.roundTrip : nil, devices: present(),
+        let up = tunnel?.isUp ?? false, link = up ? tunnel : nil, now = clock()
+        return BridgeStatus(up: up, waiting: waiting != nil, rtt: link?.roundTrip, loss: link?.meter.loss(now: now),
+                            speed: link?.meter.speed(now: now), peer: link?.peer.map { "\($0.ip)" }, devices: present(),
                             problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
     }
 
@@ -165,6 +166,22 @@ public class BridgeSide {
         }
     }
 
+    /// Says in the log how Tailscale reaches the other computer.
+    private func watchRoute() {
+        Thread.detachNewThread { [weak self] in
+            var known: Route?
+            while true {
+                Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
+                guard let self, !self.isStopping else { return }
+                guard let ip = self.state.sync(execute: { self.tunnel?.isUp == true ? self.tunnel?.peer?.ip : nil }),
+                      let route = Tailscale.current()?.route(to: "\(ip)"), route != known else { continue }
+                known = route
+                Log.write(route == .direct ? "Tailscale connects the two computers directly"
+                    : "Tailscale relays the traffic, so tracks may load more slowly")
+            }
+        }
+    }
+
     /// Whatever is due now. On `state`.
     private func tick(_ tunnel: Tunnel) throws {
         let now = clock()
@@ -181,6 +198,7 @@ public class BridgeSide {
             if wasUp, !hasConnected {
                 hasConnected = true
                 connected()
+                if feed == nil { watchRoute() } // The app looks for itself.
             }
         }
         if wasUp { whileUp(now: now) }
@@ -195,6 +213,8 @@ public class BridgeSide {
             nextReport = now + 30
             guard wasUp else { return }
             Log.write((tunnel.roundTrip.map { "Round trip \($0) ms, " } ?? "")
+                + (tunnel.meter.loss(now: now).map { String(format: "lost %.1f%%, ", $0 * 100) } ?? "")
+                + "up to \(tunnel.meter.topSpeed(now: now) / 1024) KB/s, "
                 + "sent \(tunnel.sent / 1024) KB, received \(tunnel.received / 1024) KB")
             if let extra = extraReport() { Log.write(extra) }
             for problem in problems() { Log.write("WARNING: \(problem.text)") }

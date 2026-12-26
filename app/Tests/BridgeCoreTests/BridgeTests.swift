@@ -212,6 +212,8 @@ final class SessionTests: LoopbackTestCase {
         let status = decks.state.sync { decks.status() }
         XCTAssertEqual(status.problems, [])
         XCTAssertEqual(Set(status.devices.map(\.name)), ["CDJ-3000", "rekordbox"])
+        XCTAssertEqual(status.peer, "127.0.0.1")
+        XCTAssertNotNil(status.speed)
     }
 
     /// A deck reads a track from rekordbox through both ends of the bridge.
@@ -325,6 +327,12 @@ final class PythonTests: LoopbackTestCase {
             for _ in 0 ..< 10 where echoed == nil { echoed = tunnel.poll() }
             XCTAssertEqual(echoed, frame, "size \(size)")
         }
+        // It numbers its frames the same way, so loss can be measured.
+        for _ in 0 ..< 120 {
+            tunnel.send(Sample.announcement(Sample.deck))
+            _ = tunnel.poll()
+        }
+        XCTAssertEqual(tunnel.meter.loss(now: tunnel.clock() + 1), 0)
     }
 }
 

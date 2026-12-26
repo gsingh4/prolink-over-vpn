@@ -114,6 +114,16 @@ Tracks are read from the remote computer as you load them, so its **upload**
 speed and the round-trip time (printed every 30 seconds) both matter. Prefer
 MP3/AAC to WAV/AIFF, load early, and keep a USB stick ready for a real gig.
 
+The app's Settings, and the log every 30 seconds, show how the link is doing:
+
+- **Delay:** the round trip to the other computer.
+- **Loss:** the share of data that got lost on the way to this Mac in the last
+  half minute. The other computer measures its own direction.
+- **Speed:** what is being sent or received now. In the log, the fastest second.
+- **Route:** direct, or relayed by Tailscale, which may be slower. It often
+  starts relayed and becomes direct after a few seconds. Activity in the app
+  doesn't list this, but the terminal does when it changes.
+
 **Experimental:** `--read-ahead` fetches tracks before the decks ask for them.
 Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7 times
 faster. It has not been tried with real decks yet. Only the Mac wired to the

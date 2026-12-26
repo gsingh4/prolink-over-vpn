@@ -59,6 +59,7 @@ these, not literal values.
 | `StatusSummary` | The current state | The only place status is explained. Read by VoiceOver as one item. |
 | `MenuHeader` | First item in the menu | A `StatusSummary` aligned with the menu's text. |
 | `DeviceList` | Decks and rekordbox that have joined | Name and address. |
+| `LinkDetails` | Delay, loss, speed and route | Plain facts, never a warning. Hidden until the computers are connected. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
 
 ## Settings window

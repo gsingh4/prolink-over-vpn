@@ -10,9 +10,7 @@ struct GeneralSettings: View {
             Section {
                 StatusSummary(summary: model.summary)
                 DeviceList(devices: model.devices)
-                if let delay = model.delay {
-                    LabeledContent("Delay", value: "\(delay) ms")
-                }
+                if let link = model.link { LinkDetails(link: link) }
             } footer: {
                 HStack {
                     if model.needsReconnect {
