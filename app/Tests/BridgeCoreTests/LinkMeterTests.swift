@@ -116,6 +116,22 @@ final class LinkMeterTests: XCTestCase {
         }
     }
 
+    /// After so few frames, the meter doesn't notice when an older copy starts from 1 again. It only
+    /// misses the numbers that it already had.
+    func testLossIsRightAfterAnOlderCopyRestartsEarly() throws {
+        for highest in [1, 5, 20, 29] as [UInt32] {
+            for start in [1, 15, 60] as [UInt32] { // Its first frames may have got lost.
+                meter = LinkMeter()
+                receive(1 ... highest)
+                let last = start + 258 // One that arrives.
+                receive(start ... last, from: 4) { $0 % 5 == 0 }
+                let lost = (1 ... last).filter { $0 > highest && ($0 < start || $0 % 5 == 0) }.count
+                XCTAssertEqual(try XCTUnwrap(meter.loss(now: 30)), Double(lost) / Double(last), accuracy: 0.001,
+                               "after \(highest), from \(start)")
+            }
+        }
+    }
+
     func testRepeatsOfOneFrameAreNotARestart() throws {
         receive(1 ... 200) { $0 % 10 == 0 || $0 == 195 }
         for _ in 0 ..< 29 { meter.received(199, bytes: 1, now: 20) }
