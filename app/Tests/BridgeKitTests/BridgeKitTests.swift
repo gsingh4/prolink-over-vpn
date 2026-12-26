@@ -66,8 +66,8 @@ final class SummaryTests: XCTestCase {
     }
 
     func testHowMuchIsHereInWords() {
-        let words = [nil, 0, 0.629, 0.9999, 1].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
-        XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded"])
+        let words = [nil, 0, 0.629, 0.9999, 1, 2, -1, .nan].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
+        XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded", "Fully loaded", "0% here", "0% here"])
     }
 
     func testLinkQualityInWords() {
@@ -112,6 +112,19 @@ final class SetHistoryTests: XCTestCase {
         for _ in 0 ..< seconds {
             history.update(players, at: now)
             now += 1
+        }
+    }
+
+    /// The rekordbox computer keeps showing the decks as they were, which isn't playing time.
+    func testDropoutDoesNotCountOnTheRekordboxSide() {
+        for (role, count) in [(Role.rekordbox, 0), (.decks, 1)] {
+            history = SetHistory(file: nil)
+            let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
+            for second in 0 ..< 60 {
+                now += 1
+                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, players: [player]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, count)
         }
     }
 
