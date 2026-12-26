@@ -6,7 +6,8 @@ enum NFSSample {
     static let deckIP = IPv4("10.77.83.129")!, serverIP = IPv4("10.77.83.183")!
     static let root = Bytes(repeating: 0, count: 32)
 
-    static func handle(_ number: UInt8) -> Bytes { Bytes(repeating: 0, count: 31) + [number] }
+    /// As rekordbox makes them: only the start differs.
+    static func handle(_ number: UInt8) -> Bytes { [0, 0, 0, number] + Bytes(repeating: 0, count: 28) }
 
     static func lookup(_ transaction: UInt32, in parent: Bytes, _ name: String, port: UInt16 = 40000) -> Bytes {
         let text = name.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
@@ -20,6 +21,11 @@ enum NFSSample {
 
     static func data(_ transaction: UInt32, count: Int) -> Bytes {
         answer(NFS.readReply(transaction, attributes: Bytes(repeating: 0, count: 68), Bytes(repeating: 1, count: count)), 40000)
+    }
+
+    /// Asks for a file's details.
+    static func attributes(_ transaction: UInt32, _ handle: Bytes) -> Bytes {
+        ask(words(transaction, 0, 2, 100_003, 2, 1, 0, 0, 0, 0) + handle, 40000)
     }
 
     static func mount() -> Bytes { ask(words(9, 0, 2, 100_005, 1, 1, 0, 0, 0, 0), 40000) }
@@ -147,6 +153,39 @@ final class LoadWatchTests: XCTestCase {
         watch.fromDeck(NFSSample.read(60, NFSSample.root), now: 1) // The number is in use for something else.
         watch.fromRekordbox(NFSSample.failed(60, 5), now: 1.1)
         XCTAssertNil(watch.failure(now: 10))
+        watch.fromDeck(NFSSample.lookup(61, in: NFSSample.root, "Users"), now: 20)
+        watch.fromDeck(NFSSample.attributes(61, NFSSample.root), now: 21)
+        watch.fromRekordbox(NFSSample.failed(61, 5), now: 21.1)
+        XCTAssertNil(watch.failure(now: 30))
+
+        watch.fromDeck(NFSSample.lookup(62, in: NFSSample.root, "Users"), now: 40)
+        watch.fromDeck(NFSSample.read(62, NFSSample.root), now: 41)
+        watch.fromRekordbox(NFSSample.data(62, count: 28), now: 44) // As long as a lookup's reply.
+        XCTAssertNil(watch.failure(now: 45))
+    }
+
+    /// Some players are said to change the end of a handle.
+    func testFollowsHandlesWithADifferentEnd() {
+        func changed(_ handle: Bytes) -> Bytes { handle.prefix(12) + Bytes(repeating: 0xEE, count: 20) }
+        walk("Users") // So that there are others to confuse it with.
+        fail(changed(walk("Volumes")), "Music SSD")
+        XCTAssertEqual(watch.failure(now: 1), .init(reason: .missingDrive, name: "Music SSD"))
+        watch.fromDeck(NFSSample.read(200, changed(walk("Users", "New.wav", at: 2))), now: 2)
+        XCTAssertNil(watch.failure(now: 2))
+    }
+
+    /// Not if the end is what tells them apart.
+    func testDoesNotGuessBetweenSimilarHandles() {
+        for (number, name) in [(UInt8(1), "Volumes"), (2, "Users")] {
+            watch.fromDeck(NFSSample.lookup(UInt32(number), in: Bytes(repeating: 9, count: 32), name), now: 0)
+            var reply = NFSSample.found(UInt32(number), handle: 0)
+            reply[42 + 28 + 31] = number
+            watch.fromRekordbox(reply, now: 0.1)
+        }
+        fail(Bytes(repeating: 0, count: 31) + [3], "Music SSD")
+        XCTAssertEqual(watch.failure(now: 1)?.reason, .missingFile)
+        fail(Bytes(repeating: 0, count: 31) + [1], "Music SSD")
+        XCTAssertEqual(watch.failure(now: 1)?.reason, .missingDrive)
     }
 
     func testForgetsAfterAWhile() {
@@ -197,11 +236,20 @@ final class LoadWatchTests: XCTestCase {
     func testAgreesWithTheDeckInTheRecording() throws {
         var loading: Set<UInt8> = [], state: [UInt8: UInt8] = [:], failed = 0, loaded = 0
         var status: UInt32?, asked: TimeInterval = 0
+        var folder: Bytes = [], name = "", handles: Set<Bytes> = [], volumes: Set<Bytes> = [] // What was last looked up.
         for (time, frame) in try Recording.frames() {
             watch.fromDeck(frame, now: time)
             watch.fromRekordbox(frame, now: time)
-            if let udp = UDPPacket(frame), case .lookup? = NFS.Call(udp.payload)?.kind { (status, asked) = (nil, time) }
-            if let udp = UDPPacket(frame), udp.sourcePort == NFS.port { status = NFS.status(udp.payload) }
+            if let udp = UDPPacket(frame), case .lookup(let parent, let text)? = NFS.Call(udp.payload)?.kind {
+                (status, asked, folder, name) = (nil, time, parent, text)
+            }
+            if let udp = UDPPacket(frame), udp.sourcePort == NFS.port {
+                status = NFS.status(udp.payload)
+                if let reply = NFS.LookupReply(udp.payload) {
+                    if name == "Volumes", !handles.contains(folder) { volumes.insert(reply.handle) } // At the top.
+                    handles.insert(reply.handle)
+                }
+            }
             guard let udp = UDPPacket(frame), udp.destinationPort == 50002, udp.payload.starts(with: ProLink.magic + [0x0A]),
                   udp.payload.count > 0x7B, let track = udp.payload.uint32(at: 0x2C) else { continue }
             let player = udp.payload[0x21], now = udp.payload[0x7B]
@@ -214,7 +262,11 @@ final class LoadWatchTests: XCTestCase {
                     XCTAssertNotNil(failure, "player \(player) gave up at \(time)")
                     // What rekordbox last said, or that it said nothing.
                     XCTAssertEqual(failure?.reason == .blocked, status != NFS.notFound, "at \(time)")
-                    if status != NFS.notFound { XCTAssertGreaterThan(time - asked, 2) }
+                    if status == NFS.notFound {
+                        XCTAssertEqual(failure?.reason, volumes.contains(folder) ? .missingDrive : .missingFile, "at \(time)")
+                    } else {
+                        XCTAssertGreaterThan(time - asked, 2)
+                    }
                     print("DIDN'T LOAD", failure.map { "\($0.reason): \($0.name)" } ?? "")
                 } else {
                     loaded += 1
@@ -226,7 +278,7 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertGreaterThan(loaded + failed, 0)
     }
 
-    /// Following a load depends on this. Some players are said to change the end of a handle.
+    /// So following a load doesn't depend on `given` with these players.
     func testHandlesComeBackUnchangedInTheRecording() throws {
         var given: Set<Bytes> = [], reads = 0, folders = 0
         for (_, frame) in try Recording.frames() {

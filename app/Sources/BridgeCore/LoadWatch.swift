@@ -45,28 +45,42 @@ struct LoadWatch {
     }
 
     private var waiting: [NFS.Caller: Lookup] = [:]
-    /// Paths of folders and files, by handle. Decks send handles back unchanged.
+    /// Paths of folders and files, by the handle that rekordbox gave them.
     private var paths: [Bytes: String] = [:]
     /// Files and folders that a player found, but hasn't read yet.
     private var found: [Player: Set<Bytes>] = [:]
     private var last: [Player: Problem] = [:]
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
-        guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload) else { return }
+        guard let udp = UDPPacket(frame), let transaction = udp.payload.uint32(at: 0) else { return }
         let player = Player(deck: udp.source, port: udp.sourcePort)
-        let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
+        let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: transaction)
+        guard let call = NFS.Call(udp.payload) else {
+            waiting[caller] = nil // The number is in use for something else now.
+            return
+        }
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
             (waiting, paths, found, last) = ([:], [:], [:], [:])
-        case .lookup(let parent, let name):
+        case .lookup(let sent, let name):
+            let parent = given(sent)
             if last[player]?.answer == parent { last[player] = nil } // It was just in time.
             let path = (paths[parent] ?? "") + "/" + Self.readable(name)
             guard waiting[caller]?.path != path else { return } // Asking again.
             waiting[caller] = Lookup(path: path, since: now)
-        case .read(let handle, _, _, _):
-            waiting[caller] = nil // The number is in use for something else now.
+        case .read(let sent, _, _, _):
+            waiting[caller] = nil
+            let handle = given(sent)
             if found[player]?.remove(handle) != nil { hasLoaded(player) }
         }
+    }
+
+    /// The handle that rekordbox gave, for one that a deck sent. Some players are
+    /// said to change the end of it, but rekordbox only seems to use the first 8 bytes.
+    private func given(_ handle: Bytes) -> Bytes {
+        if paths[handle] != nil { return handle }
+        let similar = paths.keys.filter { $0.prefix(12) == handle.prefix(12) }
+        return similar.count == 1 ? similar[0] : handle
     }
 
     mutating func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
