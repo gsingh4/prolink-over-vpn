@@ -44,7 +44,7 @@ public final class SetHistory: ObservableObject {
     private static let grace: TimeInterval = 10
 
     @Published public private(set) var entries: [Entry] = []
-    /// Why the history isn't being kept, if it isn't.
+    /// What's wrong with the history, if anything.
     @Published public private(set) var problem: String?
 
     private struct Playing {
@@ -59,6 +59,8 @@ public final class SetHistory: ObservableObject {
     }
 
     private var file: URL?
+    /// What to say even when saving works.
+    private var notice: String?
     private var playing: [Int: Playing] = [:]
     private var lastUpdate: Date?
     private var lastSave = Date.distantPast
@@ -74,7 +76,12 @@ public final class SetHistory: ObservableObject {
         do {
             self.entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: file))
         } catch { // Don't write over something that might still be of use.
-            do { try FileManager.default.moveItem(at: file, to: Self.spare(file)) } catch {
+            let spare = Self.spare(file)
+            do {
+                try FileManager.default.moveItem(at: file, to: spare)
+                notice = "The old history can't be read, so this is a new one. The old one is still there, as \(spare.lastPathComponent)."
+                problem = notice
+            } catch {
                 self.file = nil
                 problem = "The old history can't be read or moved, so new tracks won't be kept: \(error.localizedDescription)"
             }
@@ -163,7 +170,7 @@ public final class SetHistory: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(entries).write(to: file, options: .atomic)
-            if problem != nil { problem = nil }
+            if problem != notice { problem = notice }
         } catch {
             isDirty = true // Tries again in a while.
             problem = "The history can't be saved: \(error.localizedDescription)"

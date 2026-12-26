@@ -527,6 +527,54 @@ final class TwoComputersTests: LoopbackTestCase {
         XCTAssertEqual(watch.failure(now: 11), .init(reason: .missingFile, name: "Users"))
     }
 
+    /// Some players are said to change the end of a handle.
+    func testChangedHandlesAreOnlyComparedOnTheirOwnComputer() {
+        var watch = LoadWatch()
+        for (index, name) in ["Volumes", "Users"].enumerated() {
+            watch.fromDeck(to(index, NFSSample.lookup(1, in: NFSSample.root, name)), now: 0)
+            watch.fromRekordbox(from(index, NFSSample.found(1, handle: 1)), now: 0)
+        }
+        watch.fromDeck(to(0, NFSSample.lookup(2, in: NFSSample.handle(1).dropLast() + [9], "SSD")), now: 1)
+        watch.fromRekordbox(from(0, NFSSample.failed(2, 2)), now: 1)
+        XCTAssertEqual(watch.failure(now: 1), .init(reason: .missingDrive, name: "SSD"))
+    }
+
+    func testConnectingToOneAgainKeepsTheOthersMessage() {
+        var watch = LoadWatch()
+        for (index, name) in ["Old", "Gone"].enumerated() {
+            let port = UInt16(40000 + index)
+            watch.fromDeck(to(index, NFSSample.lookup(1, in: NFSSample.root, name, port: port)), now: 0)
+            watch.fromRekordbox(from(index, NFSSample.failed(1, 2, port: port)), now: Double(index))
+        }
+        watch.fromDeck(to(0, NFSSample.mount()), now: 2)
+        XCTAssertEqual(watch.failure(now: 2), .init(reason: .missingFile, name: "Gone"))
+        watch.fromDeck(to(1, NFSSample.mount()), now: 2)
+        XCTAssertNil(watch.failure(now: 2))
+    }
+
+    /// Whichever computer is asked, being far away isn't rekordbox's fault.
+    func testTheSlowestConnectionSetsThePatience() throws {
+        let side = DecksSide(to: "")
+        var now: TimeInterval = 100
+        side.clock = { now }
+        for delay in [0, 1.5] {
+            let remote = try Tunnel(bind: loopback), tunnel = try Tunnel(bind: loopback, peer: remote.socket.local)
+            var time: TimeInterval = 100
+            tunnel.clock = { time }
+            tunnel.hello()
+            remote.poll()
+            time += delay
+            tunnel.poll()
+            XCTAssertEqual(tunnel.roundTrip, Int(delay * 1000))
+            side.links.append(.init(tunnel))
+        }
+        side.watchDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
+        now += 3
+        XCTAssertEqual(side.loadProblems(), [])
+        now += 1.5
+        XCTAssertEqual(side.loadProblems().map(\.code), [.blocked])
+    }
+
     func testReadsWithTheSameNumberAtOnce() throws {
         let readAhead = ReadAhead(), handle = NFSSample.handle(10)
         var answers: [Bytes] = []

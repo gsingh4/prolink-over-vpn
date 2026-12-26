@@ -72,6 +72,33 @@ final class TunnelTests: LoopbackTestCase {
         XCTAssertEqual(remote.peer, decks.socket.local)
     }
 
+    /// What the app reads, all the way from the deck's request.
+    func testStatusIncludesFailedLoads() throws {
+        let start = ProcessInfo.processInfo.systemUptime
+        for readAhead in [false, true] {
+            let side = DecksSide(to: "", readAhead: readAhead)
+            var now: TimeInterval = 100, isConnected = true
+            decks.clock = { start + (isConnected ? 0 : Tunnel.timeout + 1) }
+            (side.tunnel, side.clock) = (decks, { now })
+            side.fromPort(Sample.announcement(Sample.deck))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
+            side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
+            side.fromTunnel(NFSSample.found(1, handle: 1))
+            side.fromPort(NFSSample.lookup(2, in: NFSSample.handle(1), "Music SSD"))
+            side.fromTunnel(NFSSample.failed(2, 2))
+            isConnected = false
+            XCTAssertEqual(side.status().problems, []) // Not connected, which matters more.
+            isConnected = true
+            let line = BridgeMessage.status(side.status()).line
+            XCTAssertTrue(String(decoding: line, as: UTF8.self).contains(#""name":"Music SSD""#))
+            guard case .status(let status)? = BridgeMessage(line: line.dropLast()) else { return XCTFail("no status") }
+            XCTAssertEqual(status.problems.map(\.code), [.missingDrive])
+            now += BridgeSide.deviceTimeout + 1
+            side.fromPort(Sample.announcement(Sample.deck))
+            XCTAssertEqual(side.status().problems.map(\.code), [.noRekordbox, .missingDrive]) // The app shows the first.
+        }
+    }
+
     func testOldCopyOnTheOtherComputerIsReported() {
         let side = DecksSide(to: "")
         side.tunnel = decks
@@ -80,6 +107,23 @@ final class TunnelTests: LoopbackTestCase {
         decks.poll()
         XCTAssertEqual(side.problems().first?.code, .version)
         XCTAssertTrue(side.problems()[0].text.contains("version 1 or 2"))
+    }
+
+    /// The answer got lost with the link, so it isn't rekordbox's fault.
+    func testADropoutIsNotShownAsAFailedLoad() {
+        for hasDropped in [false, true] {
+            let side = DecksSide(to: ""), start = ProcessInfo.processInfo.systemUptime
+            var now = start
+            (side.tunnel, side.clock) = (decks, { now })
+            decks.clock = { hasDropped ? now : start }
+            side.fromPort(Sample.announcement(Sample.deck))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
+            side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Users"))
+            now += 2
+            side.bridgeGap()
+            now += 1
+            XCTAssertEqual(side.loadProblems().map(\.code), hasDropped ? [] : [.blocked])
+        }
     }
 
     /// Twice as long as the deck's silence would allow, because the track is loaded.

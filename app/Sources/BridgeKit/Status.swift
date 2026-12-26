@@ -114,7 +114,7 @@ public struct Summary: Equatable {
         case (.missingFile, _):
             self.init(.attention, "Track not found", "“\(problem.name)” has been moved or deleted on \(library). Relocate it in rekordbox.")
         case (.blocked, _):
-            self.init(.attention, "Can't open \(problem.name)", "If macOS asks for permission on \(library), click Allow. Then load the track again.")
+            self.init(.attention, "Can't open \(problem.name)", "If \(library) asks for permission, allow it. Then load the track again.")
         }
     }
 

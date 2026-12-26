@@ -101,6 +101,57 @@ final class LinkMeterTests: XCTestCase {
         }
     }
 
+    /// However short the run before it was, and even if its first frames got lost while hellos kept the link up.
+    func testARestartFromAnotherNumberShowsAtOnce() throws {
+        for highest in [1, 20, 29, 2000] as [UInt32] {
+            for start in [1_500_000_000, 3_000_000_000] as [UInt32] { // Ahead of the last number, and behind it.
+                meter = LinkMeter()
+                receive(1 ... highest) { $0 % 2 == 0 }
+                let restart = Double(highest) / 10 + 1
+                receive(start ... start + 40, from: restart) { $0 % 5 == 0 }
+                XCTAssertNil(meter.loss(now: restart + 5), "after \(highest)")
+                receive(start + 41 ... start + 400, from: restart + 5) { $0 % 5 == 0 }
+                XCTAssertEqual(try XCTUnwrap(meter.loss(now: restart + 42)), 0.2, accuracy: 0.02, "after \(highest)")
+            }
+        }
+    }
+
+    /// After so few frames, the meter doesn't notice when an older copy starts from 1 again. It only
+    /// misses the numbers that it already had.
+    func testLossIsRightAfterAnOlderCopyRestartsEarly() throws {
+        for highest in [1, 5, 20, 29] as [UInt32] {
+            for start in [1, 15, 60] as [UInt32] { // Its first frames may have got lost.
+                meter = LinkMeter()
+                receive(1 ... highest)
+                let last = start + 258 // One that arrives.
+                receive(start ... last, from: 4) { $0 % 5 == 0 }
+                let lost = (1 ... last).filter { $0 > highest && ($0 < start || $0 % 5 == 0) }.count
+                XCTAssertEqual(try XCTUnwrap(meter.loss(now: 30)), Double(lost) / Double(last), accuracy: 0.001,
+                               "after \(highest), from \(start)")
+            }
+        }
+    }
+
+    func testRepeatsOfOneFrameAreNotARestart() throws {
+        receive(1 ... 200) { $0 % 10 == 0 || $0 == 195 }
+        for _ in 0 ..< 29 { meter.received(199, bytes: 1, now: 20) }
+        meter.received(195, bytes: 1, now: 20) // Late, but new.
+        for _ in 0 ..< 40 { meter.received(199, bytes: 1, now: 20) }
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 21)), 0.1, accuracy: 0.006)
+    }
+
+    /// So that the meter can tell when one of them starts again, and parts of old and new frames never fit together.
+    func testEachRunOfATunnelStartsFromAnotherNumber() throws {
+        let remote = try Tunnel(bind: here)
+        let first = try (0 ..< 2).map { _ -> UInt32 in
+            let decks = try Tunnel(bind: here, peer: remote.socket.local)
+            _ = decks.handle(Tunnel.magic + [Tunnel.Kind.helloReply.rawValue, 0, 0, 0, 0, 1], from: remote.socket.local)
+            decks.send(Sample.unicast(Sample.deck, Sample.remote, size: 100))
+            return try XCTUnwrap(remote.socket.receive()?.data.uint32(at: 4))
+        }
+        XCTAssertNotEqual(first[0], first[1])
+    }
+
     /// One that is very late doesn't mean that the other side started again, and the next isn't a gap.
     func testOneOldFrameChangesNothing() {
         for old in [5, 900, 2500] as [UInt32] { // Repeats, and numbers that are no longer remembered.

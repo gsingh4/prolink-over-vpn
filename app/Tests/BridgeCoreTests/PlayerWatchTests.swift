@@ -134,9 +134,11 @@ final class PlayerWatchTests: XCTestCase {
     func testNamesEveryTrackInTheRecording() throws {
         var played: Set<String> = []
         for (time, frame) in try Recording.frames() {
+            guard frame.source.map({ $0.bytes[0] != 2 }) ?? false else { // It came from rekordbox.
+                watch.fromRekordbox(frame)
+                continue
+            }
             watch.fromDeck(frame, now: time)
-            watch.fromRekordbox(frame)
-            guard frame.source.map({ $0.bytes[0] != 2 }) ?? false else { continue } // Only when a deck has spoken.
             for player in watch.current(now: time) where player.isPlaying && player.isFromRekordbox {
                 played.insert(player.name)
             }
