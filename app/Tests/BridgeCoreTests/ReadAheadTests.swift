@@ -22,6 +22,9 @@ final class LinkSimulation {
 
     static let server = (mac: Sample.remote, ip: IPv4("10.77.83.183")!)
     static let deck = (mac: Sample.deck, ip: IPv4("10.77.83.129")!)
+    /// Another one, which uses the ports from 41000 on.
+    static let secondDeck = (mac: Sample.router, ip: IPv4("10.77.83.130")!)
+    static func deck(_ port: UInt16) -> (mac: MAC, ip: IPv4) { port < 41000 ? deck : secondDeck }
     /// As the XDJ-XZ sent it: version 2, NFS, read, with its credentials.
     static let header = Sample.hex("0000000000000002000186a30000000200000006"
         + "000000010000001448c350c800000000000000000000000000000000" + "0000000000000000")
@@ -98,7 +101,8 @@ final class LinkSimulation {
         guard let (step, port, _) = waiting[transaction] else { return }
         let call = step.name.map { NFS.lookupCall(transaction, header: Self.lookupHeader, step.handle, $0) }
             ?? NFS.readCall(transaction, header: Self.header, step.handle, offset: step.offset, count: step.count)
-        let frame = UDPPacket.build(from: Self.deck.mac, Self.deck.ip, port, to: Self.server.mac, Self.server.ip, NFS.port, call)
+        let deck = Self.deck(port)
+        let frame = UDPPacket.build(from: deck.mac, deck.ip, port, to: Self.server.mac, Self.server.ip, NFS.port, call)
         if let readAhead { readAhead.fromDeck(frame, now: now) } else { sendToServer(frame) }
         after(0.3 * Double(1 << min(tries, 4))) { [unowned self] in ask(transaction, tries: tries + 1) }
     }
@@ -135,18 +139,21 @@ final class LinkSimulation {
             return XCTFail("not expected")
         }
         packetID &+= 1
-        sendToDeck(UDPPacket.fragments(from: Self.server.mac, Self.server.ip, NFS.port, to: Self.deck.mac,
-                                       Self.deck.ip, udp.sourcePort, reply, id: packetID))
+        sendToDeck(UDPPacket.fragments(from: Self.server.mac, Self.server.ip, NFS.port, to: frame.source!,
+                                       udp.source, udp.sourcePort, reply, id: packetID))
     }
 
-    /// rekordbox tells the deck where a track is.
-    func tellPath(_ path: String) {
-        let data = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, path)
-        sendToDeck([DatabaseSample.segment(data, at: databaseSequence)])
-        databaseSequence += UInt32(data.count)
+    /// rekordbox tells the deck that uses this port where a track is.
+    func tellPath(_ path: String, port: UInt16 = 40000) {
+        let data = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, path), deck = Self.deck(port)
+        var frame = DatabaseSample.segment(data, at: databaseSequence[deck.ip, default: 0])
+        frame.overwrite(at: 0, with: deck.mac.bytes)
+        frame.overwrite(at: 30, with: deck.ip.bytes)
+        sendToDeck([frame])
+        databaseSequence[deck.ip, default: 0] += UInt32(data.count)
     }
 
-    private var databaseSequence: UInt32 = 0
+    private var databaseSequence: [IPv4: UInt32] = [:]
 
     private func sendToDeck(_ frames: [Bytes]) {
         for fragment in frames {
@@ -164,6 +171,8 @@ final class LinkSimulation {
         guard let transaction = datagram.payload.uint32(at: 0),
               let (step, port, rest) = waiting[transaction] else { return }
         XCTAssertEqual(datagram.destinationPort, port)
+        XCTAssertEqual(datagram.destination, Self.deck(port).ip)
+        XCTAssertEqual(frame.destination, Self.deck(port).mac)
         if step.name == nil, let reply = NFS.ReadReply(datagram.payload) {
             onReply(step, reply)
         } else if let name = step.name {
@@ -345,12 +354,16 @@ final class ReadAheadTests: XCTestCase {
     }
 
     private func load(_ song: LinkSimulation.Track, _ number: Int, _ session: LinkSimulation, port: UInt16, wait: TimeInterval = 1.2) {
-        session.tellPath("/Music/Söng \(number)")
+        startLoad(song, number, session, port: port, wait: wait)
+        session.run()
+    }
+
+    private func startLoad(_ song: LinkSimulation.Track, _ number: Int, _ session: LinkSimulation, port: UInt16, wait: TimeInterval = 1.2) {
+        session.tellPath("/Music/Söng \(number)", port: port)
         let size = song.content.count
         session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: wait, name: "Music"),
                       Step(handle: Self.folder, offset: 0, count: 0, name: "Söng \(number)")]
             + [0, 8192, size - 100, size / 2 + 500, 8692, 16384].map { Step(handle: song.handle, offset: $0, count: 8192) }, port: port)
-        session.run()
     }
 
     func testFindsTheTrackBeforeTheDeckAsks() {
@@ -363,6 +376,22 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(session.lookupsAtServer - lookups, 2) // Ours, and none of the deck's.
         XCTAssertEqual(readAhead.answered - answered, 6)
         XCTAssertLessThan(session.finished[40001]! - start, 1.2 + 8 * 0.007 + 0.001) // Only the deck's own pauses.
+    }
+
+    /// The simulation checks that each deck gets its own track, sent to its own address.
+    func testTwoDecksLoadDifferentTracksAtOnce() {
+        let songs = (1 ... 4).map { track(UInt8($0), size: 2_000_000, salt: $0 * 5) }
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 41000) // The second deck shows where its paths start, too.
+        let headStarts = readAhead.headStarts, answered = readAhead.answered, start = session.now
+        startLoad(songs[2], 2, session, port: 40001)
+        startLoad(songs[3], 3, session, port: 41001)
+        session.run()
+        XCTAssertEqual(readAhead.headStarts - headStarts, 2)
+        XCTAssertEqual(readAhead.answered - answered, 12)
+        for port in [40001, 41001] as [UInt16] {
+            XCTAssertLessThan(session.finished[port]! - start, 1.2 + 8 * 0.007 + 0.001, "port \(port)")
+        }
     }
 
     func testFoldersWithTheSameName() {
