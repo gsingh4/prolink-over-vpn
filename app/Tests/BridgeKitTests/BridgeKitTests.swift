@@ -24,6 +24,12 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(summary(status).title, "Connect Music SSD")
         XCTAssertTrue(summary(status).detail.contains("studio-mac"))
         XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
+        let missing = summary(BridgeStatus(up: true, problems: [.init(.missingFile, name: "Song.wav")]))
+        XCTAssertEqual(missing.title, "Track not found")
+        XCTAssertTrue(missing.detail.contains("Song.wav"))
+        let blocked = summary(BridgeStatus(up: true, problems: [.init(.blocked, name: "Downloads")]))
+        XCTAssertEqual(blocked.title, "Can't open Downloads")
+        XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
     func testReadsAPlaylistFromRekordbox() throws {
@@ -235,6 +241,9 @@ final class SetHistoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
         for (number, text) in [(2, "more nonsense"), (3, "even more")] { // None of them replaces another.
             try Data(text.utf8).write(to: file)
+            history = SetHistory(file: file)
+            history.save()
+            XCTAssertTrue(try XCTUnwrap(history.problem).contains("\(file.lastPathComponent).unreadable.\(number)")) // Even once it can be saved.
             XCTAssertNil(SetHistory(file: file).problem)
             XCTAssertEqual(try String(contentsOfFile: file.path + ".unreadable.\(number)", encoding: .utf8), text)
         }

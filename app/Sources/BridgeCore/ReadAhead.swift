@@ -15,6 +15,10 @@ import Foundation
 /// `fromRekordbox`, and comes out of `toRekordbox` or `toDeck`. Whatever isn't
 /// about reading a track goes straight through.
 ///
+/// A deck learns what a handle stands for from a lookup's reply. Those pass here
+/// too, so what's in memory is always the track that the deck looked up, even if
+/// rekordbox restarts and gives the same handle to another one.
+///
 /// Not thread-safe; use it on a side's `state` queue.
 final class ReadAhead {
     static let blockSize = 8192 // The most NFS version 2 can read at once.
@@ -26,6 +30,8 @@ final class ReadAhead {
     /// How long to answer lookups of folders from memory. rekordbox answers the
     /// one for the file itself, because that shows if it has been replaced.
     static let freshness: TimeInterval = 10
+    /// How long to remember what a deck asked rekordbox for.
+    static let readPatience: TimeInterval = 30
 
     var toDeck: (Bytes) -> Void = { _ in }
     var toRekordbox: (Bytes) -> Void = { _ in }
@@ -36,7 +42,7 @@ final class ReadAhead {
     /// Reads from decks, and how many of those were answered from here.
     private(set) var reads = 0, answered = 0
     /// Our own requests: the most at once, how many had to be repeated, and
-    /// the tracks left to rekordbox because it didn't answer.
+    /// the times a track was left to rekordbox because it didn't answer.
     private(set) var mostAtOnce = 0, repeated = 0, abandoned = 0
     /// Tracks found before a deck asked for them.
     private(set) var headStarts = 0
@@ -96,7 +102,7 @@ final class ReadAhead {
             forgetLookups(on: route.serverIP)
             plan?.startAgain()
             toRekordbox(frame)
-        case .lookup(let parent, let name, let header):
+        case .lookup(let parent, let name, let header) where udp.destinationPort == NFS.port:
             if told[route.pair]?.isUsed == false { // A deck starts with the first folder. Later names can repeat.
                 told[route.pair]?.isUsed = true
                 let paths = told[route.pair]?.paths.filter { $0.names.first == name } ?? []
@@ -119,10 +125,12 @@ final class ReadAhead {
             }
             forwarded[caller] = Forwarded(call: .lookup(place, way), since: now)
             toRekordbox(frame)
-        case .read(let handle, let offset, let count, let header):
+        case .read(let handle, let offset, let count, let header) where udp.destinationPort == NFS.port:
             let read = Read(caller: caller, route: route, file: FileID(server: route.serverIP, handle: handle),
                             offset: offset, count: count, frame: frame)
             serve(read, header: header, now: now)
+        case .lookup, .read:
+            toRekordbox(frame)
         }
     }
 
@@ -161,7 +169,7 @@ final class ReadAhead {
         }
         found = found.filter { now - $0.value.since < Self.freshness }
         searched = searched.filter { now - $0.value < Self.freshness }
-        forwarded = forwarded.filter { now - $0.value.since < 30 }
+        forwarded = forwarded.filter { now - $0.value.since < Self.readPatience }
         fragments.expire(now: now)
         // Half a track that was for an earlier list, and that no deck has loaded.
         for (id, file) in files where file.writer != nil && !file.isForPlan && !loaded.contains(id)
@@ -175,7 +183,7 @@ final class ReadAhead {
         guard reads != reportedReads else { return nil }
         reportedReads = reads
         return "Read-ahead answered \(answered) of \(reads) reads, holds \(cachedBytes >> 20) MB, asked for up to "
-            + "\(mostAtOnce) pieces at once, repeated \(repeated), gave up on \(abandoned) tracks, "
+            + "\(mostAtOnce) pieces at once, repeated \(repeated), gave up \(abandoned) times, "
             + "found \(headStarts) before the decks opened them"
     }
 
@@ -493,28 +501,29 @@ final class ReadAhead {
 
     /// Learns from rekordbox's own replies to a deck.
     private func learn(from datagram: Datagram, now: TimeInterval) {
-        guard let transaction = datagram.payload.uint32(at: 0),
-              let call = forwarded.removeValue(forKey: NFS.Caller(deck: datagram.destination, port: datagram.destinationPort,
-                                                              transaction: transaction))?.call else { return }
-        switch call {
-        case .read(let read):
+        guard let transaction = datagram.payload.uint32(at: 0) else { return }
+        let caller = NFS.Caller(deck: datagram.destination, port: datagram.destinationPort, transaction: transaction)
+        let call = forwarded.removeValue(forKey: caller)?.call
+        if case .read(let read) = call {
             held.removeAll { $0.caller == read.caller }
             guard let reply = NFS.ReadReply(datagram.payload) else { return }
             store(reply, in: read.file, at: read.offset)
             answerHeld()
-            fetchMore(now: now)
-        case .lookup(let place, let way):
-            guard let found = NFS.LookupReply(datagram.payload) else { return }
-            let id = FileID(server: datagram.source, handle: found.handle)
+            return fetchMore(now: now)
+        }
+        guard let found = NFS.LookupReply(datagram.payload) else { return }
+        let id = FileID(server: datagram.source, handle: found.handle)
+        if case .lookup(let place, let way) = call {
             deckFound(way, id, Pair(server: datagram.source, deck: datagram.destination))
             forgetReplaced(by: id, at: place)
-            guard let file = files[id], let known = file.identity else { return }
-            if known != found.identity {
-                forget(id)
-                forgetLookups(on: id.server)
-            } else {
-                retry(file, size: known.size)
-            }
+        }
+        // However late, and whether or not the call was noticed: the deck goes by it, so this has to as well.
+        guard let file = files[id], let known = file.identity else { return }
+        if known != found.identity {
+            forget(id)
+            forgetLookups(on: id.server)
+        } else {
+            retry(file, size: known.size)
         }
     }
 
@@ -534,6 +543,7 @@ final class ReadAhead {
         }
         file.identity = reply.identity
         file.attributes = reply.attributes
+        if isTooBig(file, reply.identity.size) { return leave(id) } // Before any more reads wait for it here.
         let block = offset / Self.blockSize, expected = min(Self.blockSize, reply.identity.size - block * Self.blockSize)
         guard offset % Self.blockSize == 0 else { return }
         file.requested.remove(block)
@@ -569,10 +579,11 @@ final class ReadAhead {
         leave(id)
     }
 
-    /// Call when a deck loads it again. It only stays with rekordbox if it's too big for memory, and not on disk.
-    private func retry(_ file: File, size: Int) {
-        file.isBroken = size > capacity && file.stored == nil && file.writer == nil
-    }
+    /// Whether it doesn't fit in memory, and isn't on disk or on its way there.
+    private func isTooBig(_ file: File, _ size: Int) -> Bool { size > capacity && file.stored == nil && file.writer == nil }
+
+    /// Call when a deck loads it again. It only stays with rekordbox if it's too big.
+    private func retry(_ file: File, size: Int) { file.isBroken = isTooBig(file, size) }
 
     /// Leaves a file to rekordbox, until it's loaded again.
     private func leave(_ id: FileID) {
@@ -960,12 +971,16 @@ enum NFS {
         let handle: Bytes
         let identity: Identity
         let attributes: Bytes
+        /// Rather than a folder.
+        let isFile: Bool
 
         init?(_ payload: Bytes) {
             guard let start = results(payload), let handle = payload.bytes(at: start, count: handleSize),
                   let attributes = payload.bytes(at: start + handleSize, count: attributesSize),
-                  let identity = Identity(attributes) else { return nil }
+                  let identity = Identity(attributes),
+                  payload.count == start + handleSize + attributesSize else { return nil } // Longer ones answer something else.
             (self.handle, self.identity, self.attributes) = (handle, identity, attributes)
+            isFile = attributes.uint32(at: 0) == 1
         }
     }
 }
@@ -1030,7 +1045,11 @@ struct FragmentBuffer {
             guard offset == whole.count else { return (pass, nil) }
             whole += part
         }
-        guard whole.count >= 8, let from = whole.uint16(at: 0), let to = whole.uint16(at: 2) else { return (pass, nil) }
+        guard 8 ... 0xFFFF ~= whole.count, let from = whole.uint16(at: 0), let to = whole.uint16(at: 2) else { return (pass, nil) }
+        // Parts of two packets with the same ID could fit together. Nobody asks for that data again once it's kept,
+        // so a checksum has to show that they belong together. It's 0 if the sender left it out.
+        guard entry.parts.count == 1
+                || whole.uint16(at: 6) != 0 && UDPPacket.checksum(whole, source, destination) == 0 else { return (pass, nil) }
         return (pass, Datagram(source: source, destination: destination, sourcePort: from, destinationPort: to,
                                payload: Bytes(whole.dropFirst(8))))
     }
@@ -1041,6 +1060,12 @@ struct FragmentBuffer {
 }
 
 extension UDPPacket {
+    /// Over a whole UDP packet. If that already has its checksum, this is 0 when it's right.
+    static func checksum(_ packet: Bytes, _ source: IPv4, _ destination: IPv4) -> UInt16 {
+        checksum((source.bytes + destination.bytes + [0, 17] + Bytes(UInt16(packet.count)) + packet)
+            .padded(to: 12 + (packet.count + 1) & ~1))
+    }
+
     /// Like `build`, for a packet that may not fit in one frame. It has a real
     /// checksum, so that a deck notices if it mixes up two packets' fragments.
     static func fragments(from sourceMAC: MAC, _ source: IPv4, _ sourcePort: UInt16,
@@ -1048,8 +1073,7 @@ extension UDPPacket {
                           _ payload: Bytes, id: UInt16) -> [Bytes] {
         let length = Bytes(UInt16(8 + payload.count))
         var packet = Bytes(sourcePort) + Bytes(destinationPort) + length + [0, 0] + payload
-        let sum = checksum((source.bytes + destination.bytes + [0, 17] + length + packet)
-            .padded(to: 12 + (packet.count + 1) & ~1))
+        let sum = checksum(packet, source, destination)
         packet.overwrite(at: 6, with: Bytes(sum == 0 ? 0xFFFF : sum))
         let most = 1480
         return stride(from: 0, to: packet.count, by: most).map { offset in
