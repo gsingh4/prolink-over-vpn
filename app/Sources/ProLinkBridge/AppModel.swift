@@ -45,7 +45,7 @@ final class AppModel: ObservableObject {
         if self.peers.isEmpty, let id = peerID, let ip = defaults.string(forKey: "peerIP") {
             self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
         }
-        bridge.onStatus = { [history] in history.update($0.players) }
+        bridge.onStatus = { [history] in history.update($0) }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         linkChanges = bridge.$phase.dropFirst().map { phase -> String? in
             if case .running(let status) = phase, status.up { return status.peer }
@@ -101,6 +101,7 @@ final class AppModel: ObservableObject {
     func connect() {
         guard let settings else { return }
         usedSettings = settings
+        history.start()
         bridge.connect(settings)
     }
 

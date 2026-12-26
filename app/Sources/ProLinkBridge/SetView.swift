@@ -80,6 +80,10 @@ struct SetView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            if let problem = history.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(Space.large)
         .frame(width: Size.settingsWidth, height: Size.setHeight)
