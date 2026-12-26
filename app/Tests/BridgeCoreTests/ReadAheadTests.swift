@@ -874,12 +874,13 @@ final class ReadAheadTests: XCTestCase {
 
     /// The last piece can arrive just before the list changes, when saving hasn't even begun.
     func testKeepsATrackThatIsAllHereWhenTheListChanges() throws {
-        for isNewConnection in [false, true] {
+        let disk = DispatchQueue(label: "disk") // As in the bridge.
+        for (isNewConnection, queue) in [(false, nil), (true, nil), (false, disk), (true, disk)] {
             var unsaved = 0
             for step in 0 ..< 60 {
                 let songs = album(2, size: 20_000), readAhead = ReadAhead(), session = library(songs, readAhead)
                 let store = newStore(), whole = Data(songs[1].content)
-                readAhead.store = store
+                (readAhead.store, store.queue) = (store, queue)
                 func files(_ kind: String) -> [Data] {
                     let all = try? FileManager.default.contentsOfDirectory(at: store.folder, includingPropertiesForKeys: nil)
                     return (all ?? []).filter { $0.pathExtension == kind }.compactMap { try? Data(contentsOf: $0) }
@@ -892,6 +893,7 @@ final class ReadAheadTests: XCTestCase {
                 }
                 readAhead.prepare(["/Music/Söng 1"])
                 idle(session, 1)
+                queue?.sync {}
                 XCTAssertEqual(files("part"), [])
                 guard isAllHere else { continue }
                 unsaved += 1
