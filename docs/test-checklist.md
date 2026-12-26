@@ -1,24 +1,37 @@
 # Test checklist
 
 Everything here works in tests with recorded or simulated decks. This checks it with
-real ones. Don't do it during a set. Go in order: each part relies on the ones before.
-If something fails, note the step and the time, then click **Copy All** in the
-Activity tab before you disconnect.
+real ones. Some steps can stop the music or play the wrong track, so don't do it during
+a set, and keep a USB stick ready. Go in order: each part relies on the ones before. If
+something fails, note the step and the time, then click **Copy All** in the Activity
+tab before you disconnect.
 
 ## Set up
 
+- [ ] If **Connect without a password** is on, disconnect and turn it off in Settings.
 - [ ] Quit ProLink Bridge on the Mac wired to the decks ("this Mac"), then run
       `./app/build.sh` and open `app/dist/ProLink Bridge.app`.
-- [ ] Send `app/dist/ProLink Bridge.zip` to the rekordbox computer and open it there.
-      An older version works too, but then rekordbox may drop the decks in part 4.
-- [ ] Use a few MP3s and at least one WAV that you haven't loaded today.
+- [ ] Send `app/dist/ProLink Bridge.zip` to the rekordbox computer and open it there,
+      with **Open Anyway** if macOS blocks it. Use this build on both. An older one can
+      connect, but then rekordbox may drop the decks in part 4.
+- [ ] Do the rest of the setup in the [README](../README.md#use-the-mac-app): Tailscale on
+      both, an Ethernet cable from this Mac to the decks' switch, and what each Mac does.
+- [ ] Pick a few MP3s and at least one WAV that you haven't prepared on this Mac before.
+      Prepared tracks stay here and load faster, which would spoil the comparison in part 3.
 
-## 1. The basics, with Load tracks ahead off
+## 1. The basics
 
-- [ ] Connect both. The menu says **Linked**, and LINK works in rekordbox.
+- [ ] Turn **Load tracks ahead** off in Settings on this Mac. If you were connected,
+      reconnect.
+- [ ] Connect both, then open rekordbox in EXPORT mode. Restart it if it was already open.
+- [ ] Do what the menu says until it says **Linked**. It may ask you to turn a deck off
+      and on.
+- [ ] Click **LINK** in rekordbox. You can browse its tracks from a deck.
 - [ ] General shows delay, loss, speed and route.
-- [ ] Load and play a track on each player. The menu and the Set tab name both.
-- [ ] After 30 seconds of playing, the track is in the Set tab's tracklist.
+- [ ] Load a track from rekordbox, not from a USB stick, on each player and play it. The
+      menu and the Set tab name both. Note how long the loads take.
+- [ ] After 30 seconds of playing with its fader up, the track is in the Set tab's
+      tracklist.
 - [ ] Copy and Export give the same list.
 
 ## 2. A track that can't load
@@ -27,47 +40,73 @@ Activity tab before you disconnect.
       computer, or that was moved. The menu says which drive or file is missing.
 - [ ] Load a good track. The warning goes away.
 
+If the menu says **Can't open** a file or drive, macOS is keeping rekordbox from it. Click
+**Allow** on the rekordbox computer if it asks, then load the track again.
+
 ## 3. Load tracks ahead
+
+If tracks stop loading in this part, turn it off and reconnect.
 
 - [ ] Turn it on in Settings and reconnect.
 - [ ] Load an MP3, then the WAV. Both play to the end, with no wrong or broken audio.
 - [ ] The Set tab counts up to **Fully loaded**.
 - [ ] While player 1 plays, load on player 2. Player 1 doesn't stutter.
 - [ ] Jump around in a track with hot cues, and scratch or loop.
-- [ ] Do loads feel faster than in part 1?
+- [ ] Do loads feel faster than in part 1? Don't count the first one after connecting,
+      which gets little head start.
+
+Leave it on for the next parts.
 
 ## 4. A dropped link
+
+Turning Tailscale off also stops anything else this Mac uses it for.
 
 - [ ] Play a track that says **Fully loaded**. Turn Tailscale off on this Mac for 10
       seconds, then on again. The menu says **Connection dropped**, and the music
       doesn't stop.
 - [ ] It says **Linked** again by itself, and a new track loads.
-- [ ] Try again for 2 minutes, still with a fully loaded track.
+- [ ] Try again for 2 minutes, still with a fully loaded track. The music doesn't stop.
+      Browsing and new tracks don't work until the link is back. rekordbox only keeps the
+      decks for a minute, so it may lose them.
+- [ ] Turn Tailscale on again. The decks come back in rekordbox, and a new track loads.
 - [ ] Try 10 seconds with a track that is only partly here. It may stop once it runs
       out; it should recover.
 
 ## 5. Prepare a playlist
 
+Skip this if rekordbox isn't on a Mac.
+
 - [ ] Export a playlist of 5 to 10 tracks from rekordbox as M3U8, and send it to this Mac.
-- [ ] Choose it in the Prepare tab, then load any track on a deck. The count goes up.
+- [ ] Choose it in the Prepare tab, then load any track from rekordbox on a deck. The
+      count goes up.
 - [ ] Play something meanwhile. It doesn't stutter.
 - [ ] When it's done, load a prepared track. It says **Fully loaded** at once.
-- [ ] Disconnect, restart rekordbox, connect and choose the playlist again. It's ready
-      within seconds.
-- [ ] **Remove Tracks** empties it, and tracks still load.
+- [ ] Disconnect, restart rekordbox and connect. The Prepare tab asks for a track again.
+      Load any from rekordbox on a deck. The whole playlist is ready within seconds after
+      that, without being copied again.
+- [ ] While still connected, **Remove Tracks** empties it, and tracks still load.
 
 ## 6. Connect without a password
 
-- [ ] Disconnect, and turn it on in Settings. macOS asks for the password once.
+This installs a helper that can start the bridge with admin rights, so turn it off at the
+end unless you want to keep it. It's for one Mac at a time: the rekordbox computer still
+asks, unless you turn it on there too.
+
+- [ ] Disconnect, and turn it on in Settings on this Mac. macOS asks for the password once.
 - [ ] Connect, disconnect and connect. macOS doesn't ask.
 - [ ] Restart this Mac and connect. macOS doesn't ask.
-- [ ] Turn it off. Connecting asks again.
+- [ ] Disconnect and turn it off. Connecting asks again.
 
 ## 7. Two rekordbox computers
 
 Skip this if there's no second one.
 
-- [ ] Run the rekordbox side on both. On this Mac, pick the second one and reconnect.
+- [ ] Give the two computers different names in System Settings > General > Sharing.
+- [ ] Set up the second one like the first, and connect it.
+- [ ] On this Mac, choose it as **Second rekordbox computer** in Settings and reconnect.
+- [ ] Open rekordbox in EXPORT mode on both, or restart it.
+- [ ] Click **LINK** in rekordbox on both.
 - [ ] The decks list both. Load a track from each, and play both.
 - [ ] The Set tab names both tracks correctly.
-- [ ] Quit the bridge on one of them. The track from the other keeps playing.
+- [ ] Quit the bridge on one of them. The track from the other keeps playing. The one from
+      the computer you quit may stop.
