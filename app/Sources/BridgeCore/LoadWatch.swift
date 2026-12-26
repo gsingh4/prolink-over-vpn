@@ -21,7 +21,10 @@ struct LoadWatch {
 
     /// How long rekordbox can take over a lookup before we say that something is wrong.
     static let patience: TimeInterval = 2.5
-    /// A file found within this still loads. Decks give up after about 4.5 s.
+    /// A file found within this still loads. In our recording of an XDJ-XZ, a deck
+    /// asked 4 times, up to 2.1 s after the first. It used an answer that took
+    /// 4.4 s, but not one that took 7.5 s, so it seems to give up at about 4.5 s.
+    /// That includes the time on the way, so this leaves some for the answer.
     static let deckPatience: TimeInterval = 4
     /// How long a request and its answer spend on the way, which isn't rekordbox's fault.
     var roundTrip: TimeInterval = 0
