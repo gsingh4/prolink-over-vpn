@@ -219,6 +219,14 @@ final class SetHistoryTests: XCTestCase {
         XCTAssertEqual(history.sets.map(\.entries.count), [1, 3])
     }
 
+    /// Each rekordbox counts its own tracks.
+    func testTracksWithTheSameNumberFromTwoComputers() {
+        for source in [17, 18] {
+            play(40, .init(number: 1, track: 1, title: "From \(source)", isPlaying: true, isOnAir: true, source: source))
+        }
+        XCTAssertEqual(history.entries.map(\.name), ["From 17", "From 18"])
+    }
+
     func testDropoutDoesNotCountAsPlaying() {
         play(20, player(1, 1))
         dropOut(60)
