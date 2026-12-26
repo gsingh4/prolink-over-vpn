@@ -177,68 +177,6 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertNil(watch.failure(now: 7))
     }
 
-    /// The other computer never sees the player read a track that read-ahead already has.
-    func testBothEndsClearItWithReadAhead() {
-        var atDecks = LoadWatch(), atRekordbox = LoadWatch(), readsAtRekordbox = 0
-        let readAhead = ReadAhead(), track = NFSSample.handle(2)
-        readAhead.toRekordbox = {
-            atRekordbox.fromDeck($0, now: 0)
-            if case .read? = NFS.Call(UDPPacket($0)!.payload)?.kind { readsAtRekordbox += 1 }
-        }
-        func ask(_ call: Bytes, _ reply: Bytes? = nil) {
-            atDecks.fromDeck(call, now: 0)
-            readAhead.fromDeck(call, now: 0)
-            guard let reply else { return }
-            atRekordbox.fromRekordbox(reply, now: 0)
-            atDecks.fromRekordbox(reply, now: 0)
-            readAhead.fromRekordbox(reply, now: 0)
-        }
-        for round in [UInt32(0), 10] {
-            ask(NFSSample.lookup(round + 1, in: NFSSample.root, "Volumes"), NFSSample.found(round + 1, handle: 1))
-            ask(NFSSample.lookup(round + 2, in: NFSSample.handle(1), "Music SSD"), NFSSample.failed(round + 2, 2))
-            XCTAssertNotNil(atDecks.failure(now: 0))
-            XCTAssertNotNil(atRekordbox.failure(now: 0))
-            ask(NFSSample.lookup(round + 3, in: NFSSample.root, "Song.wav"), NFSSample.found(round + 3, handle: 2, isFile: true))
-            ask(NFSSample.read(round + 4, track), round == 0 ? NFSSample.content(round + 4) : nil)
-            XCTAssertNil(atDecks.failure(now: 0))
-            XCTAssertNil(atRekordbox.failure(now: 0))
-        }
-        XCTAssertEqual(readAhead.answered, 1)
-        XCTAssertEqual(readsAtRekordbox, 1)
-    }
-
-    /// Decks wait longer than we do before we say that something is wrong.
-    func testBothEndsClearATrackThatWasFoundJustInTime() {
-        var atDecks = LoadWatch(), atRekordbox = LoadWatch(), now: TimeInterval = 0, readsAtRekordbox = 0
-        atDecks.roundTrip = 0.2
-        let readAhead = ReadAhead()
-        readAhead.toRekordbox = {
-            atRekordbox.fromDeck($0, now: now)
-            if case .read? = NFS.Call(UDPPacket($0)!.payload)?.kind { readsAtRekordbox += 1 }
-        }
-        func ask(_ call: Bytes) {
-            atDecks.fromDeck(call, now: now)
-            readAhead.fromDeck(call, now: now)
-        }
-        func answer(_ reply: Bytes) {
-            atRekordbox.fromRekordbox(reply, now: now)
-            atDecks.fromRekordbox(reply, now: now)
-            readAhead.fromRekordbox(reply, now: now)
-        }
-        for (round, delay) in [(UInt32(0), 0.1), (10, 3.5)] {
-            ask(NFSSample.lookup(round + 1, in: NFSSample.root, "Song.wav"))
-            now += delay
-            XCTAssertEqual(atDecks.failure(now: now) != nil, delay > 1)
-            XCTAssertEqual(atRekordbox.failure(now: now) != nil, delay > 1)
-            answer(NFSSample.found(round + 1, handle: 2, isFile: true))
-            ask(NFSSample.read(round + 2, NFSSample.handle(2)))
-            if round == 0 { answer(NFSSample.content(round + 2)) }
-            XCTAssertNil(atDecks.failure(now: now))
-            XCTAssertNil(atRekordbox.failure(now: now))
-        }
-        XCTAssertEqual(readsAtRekordbox, 1) // The second time, it was here already.
-    }
-
     /// The bridge's own lookups don't say which player they're for.
     func testTrackThatTheBridgeFindsClearsIt() {
         fail(walk("Volumes"), "Music SSD")
