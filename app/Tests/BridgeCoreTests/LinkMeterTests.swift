@@ -29,11 +29,36 @@ final class LinkMeterTests: XCTestCase {
         XCTAssertNil(LinkMeter().loss(now: 9))
     }
 
+    /// Without a track loading there can be fewer than 100 frames in half a minute.
+    func testLooksFurtherBackWhenLittleIsSent() throws {
+        for number in 1 ... 120 where number != 60 { meter.received(UInt32(number), bytes: 100, now: Double(number) / 2) }
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 61)), 0.01, accuracy: 0.002)
+        XCTAssertNil(meter.loss(now: 200))
+    }
+
     func testLateFramesAreNotLost() {
         for pair in 0 ..< 100 { // 2, 1, 4, 3 and so on.
             for number in [pair * 2 + 2, pair * 2 + 1] { meter.received(UInt32(number), bytes: 1, now: Double(pair) / 5) }
         }
-        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 20)), 0, accuracy: 0.006)
+        XCTAssertEqual(meter.loss(now: 20), 0)
+    }
+
+    func testRepeatsDoNotHideLoss() throws {
+        for number in 1 ... 200 where number % 10 != 0 {
+            for _ in 0 ..< 2 { meter.received(UInt32(number), bytes: 1, now: Double(number) / 10) }
+        }
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 21)), 0.1, accuracy: 0.006)
+        for number in 201 ... 6000 where number % 10 != 0 { // Long enough to forget the oldest.
+            for late in [0, number > 700 ? 500 : 10] { meter.received(UInt32(number - late), bytes: 1, now: 20 + Double(number) / 200) }
+        }
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 51)), 0.1, accuracy: 0.006)
+    }
+
+    /// Hellos can still get through, so the link stays up.
+    func testLargeGapIsLoss() throws {
+        receive(1 ... 200)
+        receive(20_201 ... 20_400, from: 20)
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 40)), 0.98, accuracy: 0.01)
     }
 
     func testForgetsOldLoss() {
@@ -52,8 +77,34 @@ final class LinkMeterTests: XCTestCase {
         receive(50001 ... 50200)
         receive(1 ... 200, from: 20)
         XCTAssertEqual(meter.loss(now: 40), 0)
-        receive(90001 ... 90200, from: 40)
-        XCTAssertEqual(meter.loss(now: 60), 0)
+    }
+
+    /// Whatever came before the restart, what gets lost after it shows.
+    func testLossShowsAfterAnyRestart() throws {
+        for highest in [50, 150, 500, 999, 5000] as [UInt32] {
+            meter = LinkMeter()
+            receive(1 ... highest)
+            let restart = Double(highest) / 10 + 1
+            receive(1 ... 400, from: restart) { $0 % 5 == 0 }
+            XCTAssertEqual(try XCTUnwrap(meter.loss(now: restart + 40)), 0.2, accuracy: 0.02, "after \(highest)")
+        }
+        meter = LinkMeter()
+        receive(1 ... 2000)
+        receive(150 ... 550, from: 201) { $0 % 5 == 0 } // Its first frames got lost.
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 242)), 0.2, accuracy: 0.02)
+    }
+
+    func testFramesFromBeforeTheFirstDoNotHideLoss() throws {
+        meter.received(100, bytes: 1, now: 0)
+        for number in 80 ..< 100 { meter.received(UInt32(number), bytes: 1, now: 0) }
+        receive(101 ... 300) { $0 % 10 == 0 }
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 21)), 0.1, accuracy: 0.006)
+    }
+
+    func testFramesDelayedByAnotherRouteAreNotARestart() {
+        for number in 1000 ... 1400 where !(1100 ..< 1300 ~= number) { meter.received(UInt32(number), bytes: 1, now: 1) }
+        for number in 1100 ..< 1300 { meter.received(UInt32(number), bytes: 1, now: 2) }
+        XCTAssertEqual(meter.loss(now: 3), 0)
     }
 
     func testSpeedIsForTheBusierDirection() {
@@ -67,12 +118,34 @@ final class LinkMeterTests: XCTestCase {
         XCTAssertEqual(meter.topSpeed(now: 60), 0)
     }
 
+    /// The other side can start again while this one is still waiting.
+    func testTunnelStartsCountingAgainWithANewLink() throws {
+        let tailnet = Tunnel.tailnet
+        Tunnel.tailnet = IPv4Network(IPv4("127.0.0.0")!, prefix: 8)
+        defer { Tunnel.tailnet = tailnet }
+        let remote = try Tunnel(bind: here)
+        var now = 100.0
+        remote.clock = { now }
+        func frame(_ number: UInt32) -> Bytes { Tunnel.magic + [Tunnel.Kind.frame.rawValue, 1] + Bytes(number) + Sample.unicast(Sample.deck, Sample.remote, size: 100) }
+        for (port, numbers) in [(1, 1 ... 200), (1, 5001 ... 5200), (2, 9001 ... 9200)] as [(UInt16, ClosedRange<UInt32>)] {
+            let sender = Endpoint(ip: here.ip, port: port)
+            _ = remote.handle(Tunnel.magic + [Tunnel.Kind.hello.rawValue, 0, 0, 0, 0, 1], from: sender)
+            for number in numbers where number % 10 != 0 {
+                for _ in 0 ..< 2 { XCTAssertNotNil(remote.handle(frame(number), from: sender)) } // The network repeats some.
+                now += 0.1
+            }
+            XCTAssertEqual(try XCTUnwrap(remote.meter.loss(now: now + 1)), 0.1, accuracy: 0.006)
+            now += Tunnel.timeout + 1
+        }
+    }
+
+    private let here = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
+
     /// A frame that lost only one of its datagrams is lost too.
     func testTunnelNoticesLostDatagrams() throws {
         let tailnet = Tunnel.tailnet
         Tunnel.tailnet = IPv4Network(IPv4("127.0.0.0")!, prefix: 8)
         defer { Tunnel.tailnet = tailnet }
-        let here = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
         let remote = try Tunnel(bind: here), decks = try Tunnel(bind: here, peer: remote.socket.local)
         var now = 100.0
         remote.clock = { now }
