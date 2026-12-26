@@ -33,7 +33,7 @@ tab before you disconnect.
 - [ ] Load a track from rekordbox, not from a USB stick, on each player and play it. The
       menu and the Set tab name both. Note how long the loads take.
 - [ ] After 30 seconds of playing with its fader up, the track is in the Set tab's
-      tracklist.
+      tracklist. With a mixer that doesn't report its faders, playing is enough.
 - [ ] Copy and Export give the same list.
 
 ## 2. A track that can't load
@@ -92,8 +92,9 @@ Skip this if rekordbox isn't on a Mac.
 ## 6. Connect without a password
 
 This installs a helper that can start the bridge with admin rights. It only listens to
-the copy of the app that installed it, so macOS asks once more after an update. It's for
-one Mac at a time: the rekordbox computer still asks, unless you turn it on there too.
+the copy of the app that installed it, so macOS asks once more after an update, and only
+for your user account on this Mac. It's for one Mac at a time: the rekordbox computer
+still asks, unless you turn it on there too.
 
 - [ ] Disconnect, and turn it on in Settings on this Mac. macOS asks for the password once.
 - [ ] Connect, disconnect and connect. macOS doesn't ask.
@@ -115,8 +116,9 @@ Skip this if there's no second one.
       computer a track is from, it says **Unknown track**.
 - [ ] If both are Macs, export a playlist from the second one as in part 5, and send it to
       this Mac. Then move one of its tracks to another folder on the second computer.
-- [ ] Choose that playlist in the Prepare tab. It starts by itself, because you've loaded a
-      track from each computer. If it asks for that anyway, do it again.
+- [ ] In the Prepare tab, click **Choose Playlist…** and pick it. It starts by itself,
+      because you've loaded a track from each computer. If it asks for that anyway, do it
+      again.
 - [ ] Only the track you moved ends up under **Not found**, once both computers have been
       asked. Load another one from that playlist: it says **Fully loaded** at once. Then
       move the file back.
