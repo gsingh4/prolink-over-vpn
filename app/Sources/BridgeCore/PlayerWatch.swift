@@ -46,8 +46,8 @@ struct PlayerWatch {
         for item in streams.items(in: frame) {
             known.insert(server)
             let id = TrackID(server: server, number: item.id)
-            // The low byte is what the item is, and the high byte what its second text is.
-            switch (item.kind & 0xFF, item.kind >> 8) {
+            // The low byte is what the item is, and the next what its second text is. CDJ-3000s get more above those.
+            switch (item.kind & 0xFF, item.kind >> 8 & 0xFF) {
             case (0x04, let second):
                 if tracks.count > 5000 { tracks = tracks.filter { id, _ in players.values.contains { $0.status.track == id.number } } }
                 if subjects.count > 100 { subjects = [:] }
@@ -107,14 +107,16 @@ struct PlayerStatus {
         self.track = track
         isFromRekordbox = data[0x29] == 4
         source = Int(data[0x28])
-        isPlaying = data[0x89] & 0x40 != 0
+        // Players from before the nexus series send shorter packets without flags, only what they're doing.
+        let hasFlags = data.count >= 0xD4 && data[0x89] != 0, isPlayingOrLooping = [3, 4].contains(data[0x7B])
+        isPlaying = hasFlags ? data[0x89] & 0x40 != 0 : isPlayingOrLooping
         isOnAir = data[0x89] & 0x08 != 0
         self.bpm = bpm == .max || pitch == 0 ? nil : Double(bpm) / 100 * Double(pitch) / 0x100000
     }
 }
 
 /// Picks the lines of text out of rekordbox's database answers, which travel
-/// over TCP.
+/// over TCP. The port isn't always the same, so it goes by how they start.
 struct DatabaseStreams {
     struct Answer: Hashable {
         fileprivate let stream: Bytes
@@ -130,6 +132,9 @@ struct DatabaseStreams {
         let id: UInt32
         let text: String
         let secondText: String
+
+        /// A CDJ-3000 is said to put something else in the upper half.
+        var isPath: Bool { kind & 0xFFFF == Self.path }
     }
 
     private struct Stream {

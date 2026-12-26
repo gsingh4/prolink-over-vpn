@@ -259,19 +259,18 @@ public class BridgeSide {
     private func watchRoute() {
         Thread.detachNewThread { [weak self] in
             var known: [IPv4: Route] = [:]
-            while true {
-                Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
-                guard let self, !self.isStopping else { return }
+            while let self, !self.isStopping {
                 let (count, peers) = self.state.sync {
                     (self.links.count, self.links.map(\.tunnel).filter(\.isUp).compactMap { $0.peer?.ip })
                 }
-                guard !peers.isEmpty, let tailscale = Tailscale.current() else { continue }
+                let tailscale = peers.isEmpty ? nil : Tailscale.current()
                 for ip in peers {
-                    guard let route = tailscale.route(to: "\(ip)"), route != known[ip] else { continue }
+                    guard let route = tailscale?.route(to: "\(ip)"), route != known[ip] else { continue }
                     known[ip] = route
                     Log.write((count > 1 ? "\(ip): " : "") + (route == .direct ? "Tailscale connects the two computers directly"
                         : "Tailscale relays the traffic, so tracks may load more slowly"))
                 }
+                Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
             }
         }
     }
@@ -303,8 +302,8 @@ public class BridgeSide {
                 let tunnel = link.tunnel, peer = links.count > 1 ? tunnel.peer.map { "\($0.ip): " } ?? "" : ""
                 Log.write(peer + (tunnel.roundTrip.map { "Round trip \($0) ms, " } ?? "")
                     + (tunnel.meter.loss(now: now).map { String(format: "lost %.1f%%, ", $0 * 100) } ?? "")
-                    + "up to \(tunnel.meter.topSpeed(now: now) / 1024) KB/s, "
-                    + "sent \(tunnel.sent / 1024) KB, received \(tunnel.received / 1024) KB")
+                    + "up to \(tunnel.meter.topSpeed(now: now) / 1000) KB/s, "
+                    + "sent \(tunnel.sent / 1000) KB, received \(tunnel.received / 1000) KB")
             }
             if let extra = extraReport() { Log.write(extra) }
             for problem in problems() { Log.write("WARNING: \(problem.text)") }
