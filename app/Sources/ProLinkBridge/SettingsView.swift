@@ -50,6 +50,15 @@ struct GeneralSettings: View {
                 }
             }
 
+            if model.role == .decks {
+                Section {
+                    Toggle(isOn: $model.readsAhead) {
+                        Text("Load tracks ahead")
+                        Text("Experimental. Turn this off if tracks don't load.")
+                    }
+                }
+            }
+
             Section {
                 Toggle("Open at login", isOn: Binding(get: { model.opensAtLogin }, set: { model.opensAtLogin = $0 }))
             } footer: {

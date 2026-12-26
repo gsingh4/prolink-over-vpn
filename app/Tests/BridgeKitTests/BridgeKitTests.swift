@@ -32,6 +32,11 @@ final class SummaryTests: XCTestCase {
         XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
+    func testHowMuchIsHereInWords() {
+        let words = [nil, 0, 0.629, 0.9999, 1, 2, -1, .nan].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
+        XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded", "Fully loaded", "0% here", "0% here"])
+    }
+
     func testLinkQualityInWords() {
         func rows(_ loss: Double?, _ speed: Int, _ route: Route?) -> [String] {
             LinkQuality(BridgeStatus(up: true, rtt: 36, loss: loss, speed: speed), route: route).rows.map(\.value)
@@ -59,6 +64,9 @@ final class SummaryTests: XCTestCase {
                        ["rekordbox", "--status-socket", "/s"])
         XCTAssertEqual(BridgeSettings(role: .decks, peerIP: "1.2.3.4", port: "en7").arguments(socket: "/s"),
                        ["decks", "--to", "1.2.3.4", "--dhcp", "auto", "--interface", "en7", "--status-socket", "/s"])
+        XCTAssertEqual(BridgeSettings(role: .decks, peerIP: "1.2.3.4", readsAhead: true).arguments(socket: "/s"),
+                       ["decks", "--to", "1.2.3.4", "--dhcp", "auto", "--read-ahead", "--status-socket", "/s"])
+        XCTAssertFalse(BridgeSettings(role: .rekordbox, readsAhead: true).arguments(socket: "/s").contains("--read-ahead"))
     }
 }
 

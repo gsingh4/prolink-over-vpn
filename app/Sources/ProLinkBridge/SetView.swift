@@ -20,10 +20,15 @@ struct PlayerRow: View {
             Text("\(player.number)").foregroundStyle(.secondary).monospacedDigit()
             Text(player.name).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: Space.medium)
-            Text(player.tempo).foregroundStyle(.secondary).monospacedDigit()
+            Group {
+                if let fetched = player.fetchedText { Text(fetched) }
+                Text(player.tempo)
+            }
+            .foregroundStyle(.secondary).monospacedDigit().fixedSize()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Player \(player.number), \(player.isPlaying ? "playing" : "paused"), \(player.name), \(player.tempo)")
+        .accessibilityLabel("Player \(player.number), \(player.isPlaying ? "playing" : "paused"), \(player.name), "
+            + (player.fetchedText.map { "\($0), " } ?? "") + player.tempo)
     }
 }
 
