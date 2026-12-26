@@ -6,6 +6,11 @@ public struct LinkQuality: Equatable {
     public struct Row: Equatable {
         public let title: String
         public let value: String
+
+        public init(title: String, value: String) {
+            self.title = title
+            self.value = value
+        }
     }
 
     public let rows: [Row]
@@ -19,6 +24,17 @@ public struct LinkQuality: Equatable {
             rows.append(Row(title: "Route", value: route == .direct ? "Direct" : "Relayed by Tailscale, may be slower"))
         }
         self.rows = rows
+    }
+
+    /// One row for each of several computers.
+    public init(_ links: [BridgeStatus.Link], names: [String: String], routes: [String: Route]) {
+        rows = links.map { link in
+            guard link.up else { return Row(title: names[link.ip] ?? link.ip, value: "Not connected") }
+            let route = routes[link.ip].map { $0 == .direct ? "direct" : "relayed" }
+            let loss = link.loss.map { $0 == 0 ? "no loss" : "\(Self.loss($0)) lost" }
+            return Row(title: names[link.ip] ?? link.ip,
+                       value: [link.rtt.map { "\($0) ms" }, loss, route].compactMap { $0 }.joined(separator: ", "))
+        }
     }
 
     private static func loss(_ share: Double) -> String {

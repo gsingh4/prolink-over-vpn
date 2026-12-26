@@ -16,24 +16,27 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(peerID, forKey: "peerID")
             if let peer = peers.first(where: { $0.id == peerID }) { remember(peer) }
+            if otherPeerID == peerID { otherPeerID = nil }
         }
     }
+    /// A second rekordbox computer, for sharing the decks.
+    @Published var otherPeerID: String? { didSet { defaults.set(otherPeerID, forKey: "otherPeerID") } }
     @Published var port: String? { didSet { defaults.set(port, forKey: "port") } }
     @Published var readsAhead: Bool { didSet { defaults.set(readsAhead, forKey: "readsAhead") } }
     @Published private(set) var peers: [Peer] = []
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
     @Published private(set) var loginItemError: String?
-    /// The computer at the other end while the link is up, and how Tailscale reaches it.
-    private var linkedIP: String?
-    private var foundRoute: Route?
+    /// The computers at the other end while their links are up, and how Tailscale reaches them.
+    private var linkedIPs: [String] = []
+    private var routes: [String: Route] = [:]
     private var routeTimer: Timer?
     private var linkChanges: AnyCancellable?
     /// What the running bridge was started with.
     @Published private(set) var usedSettings: BridgeSettings?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
-         route: Route? = nil, history: SetHistory = SetHistory(file: nil), playlist: Playlist? = nil) {
+         routes: [String: Route] = [:], history: SetHistory = SetHistory(file: nil), playlist: Playlist? = nil) {
         self.bridge = bridge
         self.history = history
         self.playlist = playlist
@@ -41,41 +44,52 @@ final class AppModel: ObservableObject {
         readsAhead = defaults.bool(forKey: "readsAhead")
         self.peers = peers
         self.ports = ports
-        foundRoute = route
+        self.routes = routes
         role = defaults.string(forKey: "role").flatMap(Role.init)
         peerID = defaults.string(forKey: "peerID")
+        otherPeerID = defaults.string(forKey: "otherPeerID")
         port = defaults.string(forKey: "port")
         if self.peers.isEmpty, let id = peerID, let ip = defaults.string(forKey: "peerIP") {
             self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
+        }
+        if let id = otherPeerID, !self.peers.contains(where: { $0.id == id }), let ip = defaults.string(forKey: "otherPeerIP") {
+            self.peers.append(Peer(id: id, name: defaults.string(forKey: "otherPeerName") ?? id, ip: ip, online: false))
         }
         bridge.onStatus = { [weak self] in
             self?.history.update($0, role: self?.usedSettings?.role)
             self?.sendPlaylist()
         }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        linkChanges = bridge.$phase.dropFirst().map { phase -> String? in
-            if case .running(let status) = phase, status.up { return status.peer }
-            return nil
+        linkChanges = bridge.$phase.dropFirst().map { phase -> [String] in
+            guard case .running(let status) = phase, status.up else { return [] }
+            return status.links.isEmpty ? [status.peer].compactMap { $0 } : status.links.filter(\.up).map(\.ip)
         }.removeDuplicates().sink { [weak self] in self?.follow($0) }
     }
 
-    private func follow(_ ip: String?) {
-        linkedIP = ip
-        foundRoute = nil
+    private func follow(_ ips: [String]) {
+        linkedIPs = ips
+        routes = routes.filter { ips.contains($0.key) }
         routeTimer?.invalidate()
-        guard ip != nil else { return }
+        guard !ips.isEmpty else { return }
         findRoute()
         routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.findRoute() }
     }
 
     var peer: Peer? { peers.first { $0.id == peerID } }
+    var otherPeer: Peer? { peers.first { $0.id == otherPeerID } }
+
+    /// The rekordbox computers by address, if there are two.
+    private var names: [String: String] {
+        guard let peer, let otherPeer, role == .decks else { return [:] }
+        return [peer.ip: peer.name, otherPeer.ip: otherPeer.name]
+    }
 
     /// The settings to connect with, or nil until the user has made their choices.
     var settings: BridgeSettings? {
         switch role {
         case .none: return nil
         case .rekordbox: return BridgeSettings(role: .rekordbox)
-        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, port: port, readsAhead: readsAhead) }
+        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, otherIP: otherPeer?.ip, port: port, readsAhead: readsAhead) }
         }
     }
 
@@ -83,7 +97,7 @@ final class AppModel: ObservableObject {
         bridge.phase == .off && settings == nil ? .needsSetup : bridge.phase
     }
 
-    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name,
+    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name, names: names,
                                          asksPassword: bridge.asksPassword) }
 
     var devices: [BridgeStatus.Device] {
@@ -136,7 +150,8 @@ final class AppModel: ObservableObject {
     /// How the link is doing, while there is one.
     var link: LinkQuality? {
         guard case .running(let status) = phase, status.up else { return nil }
-        return LinkQuality(status, route: foundRoute)
+        if !status.links.isEmpty { return LinkQuality(status.links, names: names, routes: routes) }
+        return LinkQuality(status, route: status.peer.flatMap { routes[$0] })
     }
 
     var needsReconnect: Bool { phase.isActive && usedSettings != nil && settings != usedSettings }
@@ -192,13 +207,14 @@ final class AppModel: ObservableObject {
 
     /// Asks Tailscale here, because it may not answer the bridge, which runs as root.
     private func findRoute() {
-        guard let ip = linkedIP else { return }
+        let ips = linkedIPs
+        guard !ips.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async {
-            let route = Tailscale.current()?.route(to: ip)
+            let tailscale = Tailscale.current(), routes = Dictionary(ips.map { ($0, tailscale?.route(to: $0)) }) { $1 }.compactMapValues { $0 }
             DispatchQueue.main.async {
-                guard ip == self.linkedIP, route != self.foundRoute else { return } // It may have changed meanwhile.
+                guard ips == self.linkedIPs, routes != self.routes else { return } // They may have changed meanwhile.
                 self.objectWillChange.send()
-                self.foundRoute = route
+                self.routes = routes
             }
         }
     }
@@ -228,9 +244,13 @@ final class AppModel: ObservableObject {
         self.ports = ports
         guard var found = tailscale?.peers, !found.isEmpty else { return }
         // Keep the chosen computer in the list even if Tailscale stops listing it.
-        if let peer, !found.contains(where: { $0.id == peer.id }) { found.append(peer) }
+        for peer in [peer, otherPeer].compactMap({ $0 }) where !found.contains(where: { $0.id == peer.id }) { found.append(peer) }
         peers = found
         if let peer { remember(peer) }
+        if let otherPeer {
+            defaults.set(otherPeer.name, forKey: "otherPeerName")
+            defaults.set(otherPeer.ip, forKey: "otherPeerIP")
+        }
     }
 
     private func remember(_ peer: Peer) {

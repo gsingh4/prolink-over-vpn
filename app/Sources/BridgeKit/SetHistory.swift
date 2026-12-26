@@ -50,6 +50,7 @@ public final class SetHistory: ObservableObject {
     private struct Playing {
         let track: UInt32
         let isFromRekordbox: Bool
+        let source: Int
         var started: Date?
         var heard: TimeInterval = 0
         var last: Date?
@@ -126,15 +127,12 @@ public final class SetHistory: ObservableObject {
         for number in playing.keys where !players.contains(where: { $0.number == number }) { playing[number]!.missing += passed }
         playing = playing.filter { $0.value.missing <= Self.grace }
         for player in players {
-            var state = playing[player.number] ?? Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-            if state.track != player.track || state.isFromRekordbox != player.isFromRekordbox {
-                state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-            }
+            let new = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox, source: player.source)
+            var state = playing[player.number] ?? new
+            if (state.track, state.isFromRekordbox, state.source) != (new.track, new.isFromRekordbox, new.source) { state = new }
             state.missing = 0
             if player.isPlaying, player.isOnAir || !knowsOnAir {
-                if let last = state.last, now.timeIntervalSince(last) > Self.pause { // That was another set.
-                    state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-                }
+                if let last = state.last, now.timeIntervalSince(last) > Self.pause { state = new } // That was another set.
                 state.last = now
                 if state.started == nil { state.started = now } else { state.heard += passed }
                 hear(player, &state, now)

@@ -1,7 +1,7 @@
 import XCTest
 @testable import BridgeCore
 
-private let loopback = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
+let loopback = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
 
 extension Tunnel {
     /// Handles one datagram, and returns the frame if that completed one.
@@ -74,18 +74,21 @@ final class TunnelTests: LoopbackTestCase {
 
     /// What the app reads, all the way from the deck's request.
     func testStatusIncludesFailedLoads() throws {
+        let start = ProcessInfo.processInfo.systemUptime
         for readAhead in [false, true] {
             let side = DecksSide(to: "", readAhead: readAhead)
-            var now: TimeInterval = 100
-            side.clock = { now }
+            var now: TimeInterval = 100, isConnected = true
+            decks.clock = { start + (isConnected ? 0 : Tunnel.timeout + 1) }
+            (side.tunnel, side.clock) = (decks, { now })
             side.fromPort(Sample.announcement(Sample.deck))
-            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
             side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
             side.fromTunnel(NFSSample.found(1, handle: 1))
             side.fromPort(NFSSample.lookup(2, in: NFSSample.handle(1), "Music SSD"))
             side.fromTunnel(NFSSample.failed(2, 2))
+            isConnected = false
             XCTAssertEqual(side.status().problems, []) // Not connected, which matters more.
-            side.tunnel = decks
+            isConnected = true
             let line = BridgeMessage.status(side.status()).line
             XCTAssertTrue(String(decoding: line, as: UTF8.self).contains(#""name":"Music SSD""#))
             guard case .status(let status)? = BridgeMessage(line: line.dropLast()) else { return XCTFail("no status") }
@@ -114,7 +117,7 @@ final class TunnelTests: LoopbackTestCase {
             (side.tunnel, side.clock) = (decks, { now })
             decks.clock = { hasDropped ? now : start }
             side.fromPort(Sample.announcement(Sample.deck))
-            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
             side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Users"))
             now += 2
             side.bridgeGap()
@@ -142,7 +145,7 @@ final class TunnelTests: LoopbackTestCase {
             return side.status().players.map(\.fetched)
         }
         side.fromPort(Sample.announcement(Sample.deck))
-        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
         side.fromTunnel(DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Song.wav"), at: 0))
         XCTAssertEqual(fetched(), [nil, nil])
         side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Song.wav"))
@@ -164,6 +167,10 @@ final class TunnelTests: LoopbackTestCase {
         }
         XCTAssertEqual(fetched(), [1, nil])
     }
+}
+
+extension BridgeSide {
+    func fromTunnel(_ frame: Bytes) { fromTunnel(frame, links[0]) }
 }
 
 final class SideTests: XCTestCase {
@@ -199,7 +206,7 @@ final class SideTests: XCTestCase {
             let deck: (Bytes) -> Void = { isDecks ? side.fromPort($0) : side.fromTunnel($0) }
             let rekordbox: (Bytes) -> Void = { isDecks ? side.fromTunnel($0) : side.fromPort($0) }
             deck(Sample.announcement(Sample.deck))
-            rekordbox(Sample.announcement(Sample.remote, "rekordbox"))
+            rekordbox(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
             XCTAssertEqual(side.loadProblems(), [])
             deck(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
             rekordbox(NFSSample.found(1, handle: 1))
@@ -226,7 +233,7 @@ final class SideTests: XCTestCase {
             return data.count
         }
         side.fromPort(Sample.announcement(Sample.deck))
-        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
         let next = tellPath("a", at: 0)
         side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Users"))
         side.fromTunnel(NFSSample.found(1, handle: 1))
@@ -413,7 +420,7 @@ final class SessionTests: LoopbackTestCase {
         remote.stop() // Its bridge goes quiet.
         let before = atDecks.written.filter { $0 == rekordbox }.count
         waitUntil(10) { atDecks.written.filter { $0 == rekordbox }.count > before }
-        XCTAssertTrue(decks.state.sync { decks.standIn.isActive })
+        XCTAssertTrue(decks.state.sync { decks.links[0].standIn.isActive })
         atDecks.deliver(StandInTests.whoHas("10.77.83.183"))
         waitUntil { atDecks.written.contains { $0.etherType == EtherType.arp } }
         XCTAssertFalse(atRekordbox.written.contains { $0.etherType == EtherType.arp })

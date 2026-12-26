@@ -39,87 +39,101 @@ struct LoadWatch {
 
     private struct Problem {
         let failure: Failure
+        let server: IPv4
         let since: TimeInterval
         /// What an answer led to, if one came, but late.
-        var answer: Bytes?
+        var answer: Place?
     }
 
     private struct Lookup {
         let path: String
+        let server: IPv4
         let since: TimeInterval
         /// Whether the link dropped meanwhile, so it says nothing if the answer is late or never comes.
         var isExcused = false
     }
 
+    /// Computers use the same handles for different files.
+    private struct Place: Hashable {
+        let server: IPv4
+        let handle: Bytes
+    }
+
     private var waiting: [NFS.Caller: Lookup] = [:]
     /// Paths of folders and files, by the handle that rekordbox gave them.
-    private var paths: [Bytes: String] = [:]
+    private var paths: [Place: String] = [:]
     /// Files and folders that a player found, but hasn't read yet.
-    private var found: [Player: Set<Bytes>] = [:]
+    private var found: [Player: Set<Place>] = [:]
     private var last: [Player: Problem] = [:]
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
-        guard let udp = UDPPacket(frame), let transaction = udp.payload.uint32(at: 0) else { return }
+        guard let udp = UDPPacket(frame), let transaction = udp.payload.uint32(at: 0),
+              let server = IPv4(frame.bytes(at: 30, count: 4)) else { return }
         let player = Player(deck: udp.source, port: udp.sourcePort)
-        let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: transaction)
+        let caller = NFS.Caller(server: server, deck: udp.source, port: udp.sourcePort, transaction: transaction)
         guard let call = NFS.Call(udp.payload) else {
             waiting[caller] = nil // The number is in use for something else now.
             return
         }
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
-            (waiting, paths, found, last) = ([:], [:], [:], [:])
+            waiting = waiting.filter { $0.value.server != server }
+            paths = paths.filter { $0.key.server != server }
+            found = found.mapValues { $0.filter { $0.server != server } }
+            last = last.filter { $0.value.server != server }
         case .lookup(let sent, let name, _):
-            let parent = given(sent)
+            let parent = given(Place(server: server, handle: sent))
             if last[player]?.answer == parent { last[player] = nil } // It was just in time.
             let path = (paths[parent] ?? "") + "/" + Self.readable(name)
             if let known = waiting[caller], known.path == path, !known.isExcused { return } // Asking again.
-            waiting[caller] = Lookup(path: path, since: now)
+            waiting[caller] = Lookup(path: path, server: server, since: now)
         case .read(let sent, _, _, _):
             waiting[caller] = nil
-            let handle = given(sent)
-            if found[player]?.remove(handle) != nil { hasLoaded(player) }
+            let place = given(Place(server: server, handle: sent))
+            if found[player]?.remove(place) != nil { hasLoaded(player) }
         }
     }
 
     /// The handle that rekordbox gave, for one that a deck sent. Some players are
     /// said to change the end of it, but rekordbox only seems to use the first 8 bytes.
-    private func given(_ handle: Bytes) -> Bytes {
-        if paths[handle] != nil { return handle }
-        let similar = paths.keys.filter { $0.prefix(12) == handle.prefix(12) }
-        return similar.count == 1 ? similar[0] : handle
+    private func given(_ place: Place) -> Place {
+        if paths[place] != nil { return place }
+        let similar = paths.keys.filter { $0.server == place.server && $0.handle.prefix(12) == place.handle.prefix(12) }
+        return similar.count == 1 ? similar[0] : place
     }
 
     mutating func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
         guard let udp = UDPPacket(frame), udp.sourcePort == NFS.port, let transaction = udp.payload.uint32(at: 0),
               let deck = IPv4(frame.bytes(at: 30, count: 4)),
-              case let caller = NFS.Caller(deck: deck, port: udp.destinationPort, transaction: transaction),
+              case let caller = NFS.Caller(server: udp.source, deck: deck, port: udp.destinationPort, transaction: transaction),
               let lookup = waiting[caller] else { return }
         let player = Player(deck: deck, port: udp.destinationPort), status = NFS.status(udp.payload)
         if status == 0 {
             // Anything else that worked is the answer to another request.
             guard let reply = NFS.LookupReply(udp.payload) else { return }
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
-            paths[reply.handle] = lookup.path
-            found[player, default: []].insert(reply.handle)
+            let place = Place(server: lookup.server, handle: reply.handle)
+            paths[place] = lookup.path
+            found[player, default: []].insert(place)
             if reply.isFile, now - lookup.since < max(Self.patience + roundTrip, Self.deckPatience) {
                 hasLoaded(player) // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
             } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
-                last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
+                last[player] = Problem(failure: Self.blocked(lookup), server: lookup.server, since: now, answer: place)
             }
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
-            last[player] = Problem(failure: Failure(reason: isDrive ? .missingDrive : .missingFile, name: Self.name(lookup)), since: now)
+            let failure = Failure(reason: isDrive ? .missingDrive : .missingFile, name: Self.name(lookup))
+            last[player] = Problem(failure: failure, server: lookup.server, since: now)
         } else {
-            last[player] = Problem(failure: Self.blocked(lookup), since: now)
+            last[player] = Problem(failure: Self.blocked(lookup), server: lookup.server, since: now)
         }
         waiting[caller] = nil
     }
 
     /// Answers that got lost with the link say nothing about the files. Some may only be late.
-    mutating func linkDropped() {
-        for caller in waiting.keys { waiting[caller]?.isExcused = true }
+    mutating func linkDropped(to isGone: (IPv4) -> Bool = { _ in true }) {
+        for (caller, lookup) in waiting where isGone(lookup.server) { waiting[caller]?.isExcused = true }
     }
 
     /// Why a track isn't loading, if one isn't. The latest, if both players have one.

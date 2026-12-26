@@ -77,10 +77,12 @@ public struct PreparationSummary: Equatable {
             (detail, progress) = ("There isn't room for more. Free up some space, then choose the playlist again.", nil)
         } else if state.hasDiskError {
             (detail, progress) = ("This Mac couldn't save the tracks. Choose the playlist again to retry.", nil)
-        } else if !status.up {
+        } else if !status.up || state.isDisconnected {
             (detail, progress) = ("Waiting for the other computer.", nil)
         } else if state.isWaiting {
-            (detail, progress) = ("Load any track from rekordbox on a deck to start.", nil)
+            (detail, progress) = (status.links.count > 1
+                ? "Load a track from each rekordbox computer on a deck, so both can be searched."
+                : "Load any track from rekordbox on a deck to start.", nil)
         } else {
             detail = "Stay connected. Tracks on the decks go first."
             progress = Double(state.ready + state.missing.count) / Double(max(state.total, 1))

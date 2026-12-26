@@ -67,6 +67,14 @@ enum ProLink {
         return name.isEmpty ? "unnamed device" : name
     }
 
+    /// The device number in a keep-alive.
+    static func number(_ frame: Bytes) -> Int? {
+        name(frame) == nil ? nil : UDPPacket(frame).flatMap { $0.payload.count > 0x24 ? Int($0.payload[0x24]) : nil }
+    }
+
+    /// Whether this is a keep-alive from rekordbox.
+    static func isRekordbox(_ frame: Bytes) -> Bool { name(frame)?.lowercased().hasPrefix("rekordbox") == true }
+
     /// Where messages hold the sender's MAC address, by message type.
     private static let macOffsets: [UInt8: Int] = [0x00: 0x26, 0x02: 0x28, 0x06: 0x26]
 
