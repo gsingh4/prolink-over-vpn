@@ -22,6 +22,7 @@ public final class StatusSocket {
 
     /// Has the helper start a bridge, which reports back over a connection made here.
     /// If this throws, that connection is closed, so a bridge that did start stops again.
+    /// Not for the main thread: it waits up to `patience` for the helper.
     public init(helper: NSXPCConnection, arguments: [String], patience: TimeInterval = 5) throws {
         (path, listener) = ("", -1)
         let request = try JSONEncoder().encode(arguments) + [0x0A]
@@ -49,6 +50,8 @@ public final class StatusSocket {
         }
         client = ends[0]
     }
+
+    deinit { if client >= 0 { Darwin.close(client) } } // If it never got to `start`.
 
     private final class Answer { var hasStarted = false }
 
