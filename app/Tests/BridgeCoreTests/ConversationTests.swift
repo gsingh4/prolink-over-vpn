@@ -156,9 +156,10 @@ final class ConversationTests: XCTestCase {
     }
 
     func testTheDecksSideKnowsWhichComputersCanAnswer() throws {
-        let side = DecksSide(to: "", readAhead: true), local = IPv4("127.0.0.1")!, peer = Endpoint(ip: local, port: 9)
+        let peer = Endpoint(ip: loopback.ip, port: 9), tunnels = try (0 ..< 2).map { _ in try Tunnel(bind: loopback, peer: peer) }
+        let side = DecksSide(readAhead: true, computers: 2, in: .fake(tunnels: tunnels))
         XCTAssertEqual(side.conversation.computers(), 1) // Before it has started.
-        side.links = try (0 ..< 2).map { _ in .init(try Tunnel(bind: Endpoint(ip: local, port: 0), peer: peer)) }
+        try side.start()
         XCTAssertEqual(side.conversation.computers(), 2)
         for link in side.links {
             XCTAssertFalse(side.conversation.isReachable(NFSSample.serverIP))

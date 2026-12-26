@@ -571,21 +571,20 @@ final class ReadAheadTests: XCTestCase {
     /// For 15 minutes, with only the parts that are here.
     func testTrackPlaysOnThroughADropout() throws {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
-        let side = DecksSide(to: "", readAhead: true), readAhead = side.conversation.readAhead!, cable = FakePort()
+        let cable = FakePort(), peer = Endpoint(ip: loopback.ip, port: 9), tunnel = try Tunnel(bind: loopback, peer: peer)
+        var now: TimeInterval = 0
+        tunnel.clock = { now }
+        let side = try DecksSide(readAhead: true, in: .fake(cable, tunnels: [tunnel], clock: { now })).started()
+        let readAhead = side.conversation.readAhead!
         let toDeck = readAhead.toDeck, toRekordbox = readAhead.toRekordbox
         let session = library(songs, readAhead)
         session.upload = 60_000
         load(songs[1], 1, session, port: 40001)
         (readAhead.toDeck, readAhead.toRekordbox) = (toDeck, toRekordbox)
 
-        let peer = Endpoint(ip: IPv4("127.0.0.1")!, port: 9)
-        var now = session.now
-        side.port = cable
-        side.tunnel = try Tunnel(bind: Endpoint(ip: peer.ip, port: 0), peer: peer)
-        side.clock = { now }
-        side.tunnel!.clock = side.clock
+        now = session.now
         side.state.sync {
-            _ = side.tunnel!.handle(Tunnel.magic + [Tunnel.Kind.helloReply.rawValue, 0, 0, 0, 0, 0], from: peer)
+            _ = tunnel.handle(Tunnel.magic + [Tunnel.Kind.helloReply.rawValue, 0, 0, 0, 0, 0], from: peer)
             side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183"))
             for second in 1 ... 920 {
                 now += 1

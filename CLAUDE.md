@@ -45,9 +45,9 @@ SwiftPM targets in `app/Package.swift`:
 
 ### The bridge
 
-`Sides.swift` is the centre. `BridgeSide` has the shared loop, and `RekordboxSide` and `DecksSide` override its hooks (`fromPort`, `fromTunnel`, `whileUp`, `problems`). Frames come in through a `FramePort`: `BPFPort` on the decks' Ethernet port, or `MacVirtualAdapter`, a `feth` pair that rekordbox sees.
+`Sides.swift` is the centre. `BridgeSide` has the shared loop, and `RekordboxSide` and `DecksSide` override its hooks (`start`, `fromPort`, `fromTunnel`, `whileUp`, `problems`). A side is made with its `Surroundings` (clock, Tailscale lookups, tunnels, adapters), then used through `run` and `stop`; it does the wiring and ordering itself. Frames come in through a `FramePort`: `BPFPort` on the decks' Ethernet port, or `MacVirtualAdapter`, a `feth` pair that rekordbox sees.
 
-**Threading:** all mutable state belongs to the serial `state` queue. Threads block outside it and enter it to handle what they got. Methods marked "On `state`" must be called there, and helpers such as `Conversation` and `StandIn` aren't thread-safe on their own. Time comes from the injectable `clock`, which tests replace.
+**Threading:** all mutable state belongs to the serial `state` queue. Threads block outside it and enter it to handle what they got. Methods marked "On `state`" must be called there, and helpers such as `Conversation` and `StandIn` aren't thread-safe on their own. Time comes from `Surroundings.clock`.
 
 On the decks side, a frame from the wire goes through `DHCPServer`, `DeckFilter`, `StandIn` and `Conversation`, then into the tunnel.
 
@@ -57,6 +57,8 @@ On the decks side, a frame from the wire goes through `DHCPServer`, `DeckFilter`
 - `StandIn` repeats the other end's regular messages while the link is down, so that devices don't drop each other.
 - `LoadWatch` and `PlayerWatch` only observe, to explain failed loads and to show what is playing.
 - `DecksSide` can have several `Link`s (`--also`), each with its own `Tunnel`. `owners` maps a remote MAC to its link. Track numbers and file handles are only unique per rekordbox, so key them by server too.
+
+**Tests:** `SideFixtures.swift` has `Surroundings.fake` and `RunningBridge`, both ends running with only their surroundings faked. Tests that need to decide when things happen call `started()`, then the hooks. `Rehearsal` replaces only Tailscale and the choice of the decks' port, and uses the real adapters.
 
 ### Tunnel compatibility
 

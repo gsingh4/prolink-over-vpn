@@ -74,11 +74,10 @@ do {
     case .rekordbox, .decks:
         let side: BridgeSide
         if case .decks(let decks) = options.action {
-            side = DecksSide(decks)
+            side = DecksSide(decks, feed: feed)
         } else {
-            side = RekordboxSide()
+            side = RekordboxSide(feed: feed)
         }
-        side.feed = feed
         signals = stopCleanly(side.stop)
         Thread.detachNewThread {
             // Returns only when stopped, and then stopCleanly exits.
