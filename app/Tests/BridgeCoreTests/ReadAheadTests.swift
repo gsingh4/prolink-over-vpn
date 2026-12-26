@@ -31,6 +31,13 @@ final class LinkSimulation {
 
     static let lookupHeader: Bytes = Bytes(header.prefix(19)) + [4] + Bytes(header.dropFirst(20))
 
+    /// The same, but with this deck's own stamp in the credentials.
+    static func stamped(_ header: Bytes, for deck: IPv4) -> Bytes {
+        var header = header
+        header[28] = deck.bytes[3]
+        return header
+    }
+
     let readAhead: ReadAhead?
     var tracks: [Bytes: Track] = [:]
     /// What each folder holds.
@@ -99,9 +106,9 @@ final class LinkSimulation {
 
     private func ask(_ transaction: UInt32, tries: Int) {
         guard let (step, port, _) = waiting[transaction] else { return }
-        let call = step.name.map { NFS.lookupCall(transaction, header: Self.lookupHeader, step.handle, $0) }
-            ?? NFS.readCall(transaction, header: Self.header, step.handle, offset: step.offset, count: step.count)
-        let deck = Self.deck(port)
+        let deck = Self.deck(port), header = Self.stamped(step.name == nil ? Self.header : Self.lookupHeader, for: deck.ip)
+        let call = step.name.map { NFS.lookupCall(transaction, header: header, step.handle, $0) }
+            ?? NFS.readCall(transaction, header: header, step.handle, offset: step.offset, count: step.count)
         let frame = UDPPacket.build(from: deck.mac, deck.ip, port, to: Self.server.mac, Self.server.ip, NFS.port, call)
         if let readAhead { readAhead.fromDeck(frame, now: now) } else { sendToServer(frame) }
         after(0.3 * Double(1 << min(tries, 4))) { [unowned self] in ask(transaction, tries: tries + 1) }
@@ -117,6 +124,7 @@ final class LinkSimulation {
 
     private func serve(_ frame: Bytes) {
         guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload) else { return XCTFail("not a call") }
+        XCTAssertEqual(udp.payload[4 + 28], udp.source.bytes[3], "a deck's credentials went with another's request")
         var reply = Bytes(call.transaction) + [0, 0, 0, 1] + Bytes(repeating: 0, count: 16)
         switch call.kind {
         case .read(let handle, let offset, let count, _):
@@ -485,7 +493,8 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertLessThan(session.finished[40001]! - start, Self.quick)
     }
 
-    /// The simulation checks that each deck gets its own track, sent to its own address.
+    /// The simulation checks that each deck gets its own track, sent to its own address,
+    /// and that all requests for it carry that deck's own credentials.
     func testTwoDecksLoadDifferentTracksAtOnce() {
         let songs = (1 ... 4).map { track(UInt8($0), size: 2_000_000, salt: $0 * 5) }
         let readAhead = ReadAhead(), session = library(songs, readAhead)
@@ -499,6 +508,17 @@ final class ReadAheadTests: XCTestCase {
         for port in [40001, 41001] as [UInt16] {
             XCTAssertLessThan(session.finished[port]! - start, Self.quick, "port \(port)")
         }
+    }
+
+    /// The simulation checks that requests use the credentials of the deck they're for.
+    func testAnotherDeckCarriesOnWithTheSameTrack() {
+        let song = track(1, size: 2_000_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.read([Step(handle: song.handle, offset: 0, count: 8192)], port: 40000)
+        session.run()
+        session.read(wholeTrack(song), port: 41000)
+        session.run()
+        XCTAssertNotNil(session.finished[41000])
+        XCTAssertGreaterThan(readAhead.answered, 200)
     }
 
     func testFoldersWithTheSameName() {
