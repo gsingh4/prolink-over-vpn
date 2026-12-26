@@ -138,13 +138,15 @@ final class ReadAhead {
             if search.attempt < 3 {
                 look(search, again: id, now: now)
             } else if search.isForPlan { // Otherwise the deck has to find it.
-                plan?.startAgain() // No answer says nothing about the file.
+                plan?.putOff() // No answer says nothing about the file, but others may do better.
             }
         }
         found = found.filter { now - $0.value.since < Self.freshness }
         searched = searched.filter { now - $0.value < Self.freshness }
         forwarded = forwarded.filter { now - $0.value.since < 30 }
         fragments.expire(now: now)
+        // Half a track that was for an earlier list, and that no deck has loaded.
+        for (id, file) in files where file.writer != nil && !file.isForPlan && now - file.lastRead >= Self.interest { forget(id) }
         advancePlan(now: now)
         fetchMore(now: now)
     }
@@ -162,8 +164,7 @@ final class ReadAhead {
 
     private func find(_ location: Location, now: TimeInterval) {
         let names = location.names, server = location.route.serverIP
-        guard location.path.hasPrefix("/"), (1 ... 64).contains(names.count),
-              names.allSatisfy({ $0.utf16.count <= 255 }) else { return }
+        guard Self.canLookUp(location.path, names) else { return }
         latest[server] = location
         // Decks ask for the path a few times for each load.
         guard let root = roots[server], searched[location.path] == nil else { return }
@@ -172,11 +173,15 @@ final class ReadAhead {
                     route: location.route), now: now)
     }
 
+    private static func canLookUp(_ path: String, _ names: [String]) -> Bool {
+        path.hasPrefix("/") && 1 ... 64 ~= names.count && names.allSatisfy { $0.utf16.count <= 255 && $0 != "." && $0 != ".." }
+    }
+
     /// How much of a track is here, from 0 to 1, or nil if it isn't being fetched.
     func progress(of track: UInt32) -> Double? {
         guard let id = tracks[track], let file = files[id], !file.isBroken, let count = file.count, count > 0 else { return nil }
         if file.stored != nil { return 1 }
-        return Double(file.blocks.count) / Double(count)
+        return Double(file.hereCount) / Double(count)
     }
 
     /// Keeps fetching these tracks, and keeps what is here, even if no deck is
@@ -242,56 +247,65 @@ final class ReadAhead {
     }
 
     var preparation: BridgeStatus.Preparation? {
-        plan.map { .init(total: $0.paths.count, ready: $0.ready, missing: $0.missing, isWaiting: roots.isEmpty, isFull: $0.isFull) }
+        plan.map { .init(total: $0.paths.count, ready: $0.ready, missing: $0.missing, isWaiting: roots.isEmpty,
+                         isFull: $0.failure == .noRoom, hasDiskError: $0.failure == .diskError) }
     }
 
     /// Takes the next step, if the last one is done.
     private func advancePlan(now: TimeInterval) {
-        guard let plan, !plan.isFull else { return }
+        guard let plan, plan.failure == nil else { return }
         guard plan.isBusy else {
             // A deck has to load something first, to show us how to ask.
             guard plan.next < plan.paths.count, let root = roots.values.first else { return }
             let path = plan.paths[plan.next], names = path.split(separator: "/").map(String.init)
             plan.isBusy = true
-            guard path.hasPrefix("/"), (1 ... 64).contains(names.count), names.allSatisfy({ $0.utf16.count <= 255 }) else {
-                return plan.finish(isMissing: true)
-            }
+            guard Self.canLookUp(path, names) else { return plan.finish(isMissing: true) }
             return look(Search(track: nil, path: path, names: names[...], parent: root.handle, header: root.header,
                                route: root.route, isForPlan: true), now: now)
         }
         guard let id = plan.file, let key = plan.key else { return } // Still looking for it.
         if files[id]?.isBroken == true { return plan.finish(isMissing: true) }
         // Pushed out by a track that a deck needs, or changed since.
-        guard let file = files[id], file.isForPlan, let writer = plan.writer else { return plan.startAgain() }
-        // A bit at a time, because decks are waiting for answers too.
-        for _ in 0 ..< 256 {
-            guard writer.written < key.size, let data = file.blocks[writer.written / Self.blockSize] else { break }
-            guard writer.write(data) else { return stopForLackOfSpace(file) }
+        guard let file = files[id], file.isForPlan, let writer = file.writer else { return plan.startAgain() }
+        // What a deck had already fetched. A bit at a time, because decks are waiting for answers too.
+        for (block, data) in file.blocks.prefix(256) {
+            do { try writer.write(data, block: block) } catch { return stopPlan(error, file) }
+            file.blocks[block] = nil
+            cachedBytes -= data.count
         }
-        guard writer.written >= key.size else { return }
-        guard writer.finish(), let stored = store?.track(key) else { return stopForLackOfSpace(file) }
-        use(stored, for: id, file)
-        plan.finish(isMissing: false)
+        guard writer.isComplete else { return }
+        switch writer.finish() {
+        case .saving:
+            return
+        case .done:
+            guard let stored = store?.track(key) else { fallthrough }
+            use(stored, for: id, file)
+            plan.finish(isMissing: false)
+        case .failed:
+            stopPlan(TrackStore.Failure.diskError, file)
+        }
     }
 
-    private func stopForLackOfSpace(_ file: File) {
+    private func stopPlan(_ error: Error, _ file: File) {
         file.isForPlan = false
         plan?.startAgain()
-        plan?.isFull = true
+        plan?.failure = error as? TrackStore.Failure ?? .diskError
     }
 
     private func prepare(_ id: FileID, _ file: File, _ key: TrackStore.Key, _ search: Search, _ reply: NFS.LookupReply,
                          now: TimeInterval) {
         if file.stored != nil { plan?.finish(isMissing: false); return }
-        guard !file.isBroken, reply.identity.size > 0 else { plan?.finish(isMissing: true); return }
-        guard let writer = store?.writer(key, keeping: plan?.started ?? Date()) else { return stopForLackOfSpace(file) }
-        if file.route == nil {
-            (file.identity, file.attributes, file.route) = (reply.identity, reply.attributes, search.route)
-            file.header = NFS.readHeader(search.header)
+        guard reply.identity.size > 0 else { plan?.finish(isMissing: true); return }
+        // It may only have been too big for memory, or have failed a while ago.
+        file.isBroken = false
+        if file.writer?.key != key || file.writer?.isUsable != true {
+            file.stopWriting()
+            do { file.writer = try store?.writer(key, keeping: plan?.started ?? Date()) } catch { return stopPlan(error, file) }
         }
+        (file.identity, file.attributes) = (reply.identity, reply.attributes)
+        if file.route == nil { (file.route, file.header) = (search.route, NFS.readHeader(search.header)) }
         file.isForPlan = true
         file.planned = now
-        plan?.writer = writer
         plan?.file = id
         plan?.key = key
         fetchMore(now: now)
@@ -326,7 +340,7 @@ final class ReadAhead {
         }
         if !answer(read) {
             held.append(read)
-            for block in blocks(of: read, size: size) where file.blocks[block] == nil && !file.requested.contains(block) {
+            for block in blocks(of: read, size: size) where !file.has(block) && !file.requested.contains(block) {
                 ask(read.file, block, now: now) // Ahead of the limit: the deck needs it at once.
             }
         }
@@ -356,7 +370,10 @@ final class ReadAhead {
         } else {
             data.reserveCapacity(end - read.offset)
             for block in blocks(of: read, size: identity.size) {
-                guard let bytes = file.blocks[block] else { return false }
+                guard let bytes = file.blocks[block] ?? file.writer?.read(block) else {
+                    if file.has(block) { file.stopWriting() } // The disk failed, so fetch it after all.
+                    return false
+                }
                 let start = block * Self.blockSize
                 data += bytes[max(read.offset - start, 0) ..< min(end - start, bytes.count)]
             }
@@ -460,7 +477,12 @@ final class ReadAhead {
         guard offset % Self.blockSize == 0 else { return }
         file.requested.remove(block)
         guard reply.data.count == expected else { return }
-        if file.blocks.updateValue(reply.data, forKey: block) == nil { cachedBytes += expected }
+        if file.has(block) { return }
+        if file.isForPlan, let writer = file.writer { // Straight to disk, so that it can't push out what decks need.
+            do { return try writer.write(reply.data, block: block) } catch { stopPlan(error, file) }
+        }
+        file.blocks[block] = reply.data
+        cachedBytes += expected
         makeRoom(keeping: id)
     }
 
@@ -496,6 +518,7 @@ final class ReadAhead {
         cachedBytes -= file.blocks.values.reduce(0) { $0 + $1.count }
         file.blocks = [:]
         file.requested = []
+        file.stopWriting()
         requests = requests.filter { $0.value.file != id }
         held.removeAll { $0.file == id }
     }
@@ -513,7 +536,9 @@ final class ReadAhead {
         var route: Route?
         /// The deck's own credentials, for our requests.
         var header: Bytes = []
+        /// Blocks in memory. Others may be on disk already.
         var blocks: [Int: Bytes] = [:]
+        var writer: TrackStore.Writer?
         var requested: Set<Int> = []
         /// Blocks to fetch before any others.
         var first: [Int] = []
@@ -529,6 +554,12 @@ final class ReadAhead {
         /// The whole track, if it's on disk.
         var stored: TrackStore.Track?
 
+        func has(_ block: Int) -> Bool { blocks[block] != nil || writer?.has(block) == true }
+        var hereCount: Int { blocks.count + (writer?.count ?? 0) }
+
+        /// Gives up what is only on disk.
+        func stopWriting() { (writer, ahead, behind) = (nil, 0 ..< 0, 0 ..< 0) }
+
         /// How many blocks it has, once we know its size.
         var count: Int? { identity.map { ($0.size + ReadAhead.blockSize - 1) / ReadAhead.blockSize } }
 
@@ -543,11 +574,20 @@ final class ReadAhead {
         func nextMissing() -> Int? {
             guard let count, count > 0, !isBroken, stored == nil else { return nil }
             let start = min(cursor, count)
-            guard blocks.count + requested.count < count else { return nil }
-            func isMissing(_ block: Int) -> Bool { blocks[block] == nil && !requested.contains(block) }
-            first.removeAll { !isMissing($0) }
+            guard hereCount + requested.count < count else { return nil }
+            first.removeAll { has($0) || requested.contains($0) }
             if let block = first.first { return block }
-            return (start ..< count).first(where: isMissing) ?? (0 ..< start).first(where: isMissing)
+            return missing(in: start ..< count, &ahead) ?? missing(in: 0 ..< start, &behind)
+        }
+
+        /// Stretches that are all here, so that a big track isn't searched from the start each time.
+        private var ahead = 0 ..< 0, behind = 0 ..< 0
+
+        private func missing(in range: Range<Int>, _ known: inout Range<Int>) -> Int? {
+            var block = known.contains(range.lowerBound) ? known.upperBound : range.lowerBound
+            while block < range.upperBound, has(block) { block += 1 }
+            known = range.lowerBound ..< max(block, range.lowerBound)
+            return block >= range.upperBound ? nil : (block ..< range.upperBound).first { !has($0) && !requested.contains($0) }
         }
     }
 
@@ -558,14 +598,15 @@ final class ReadAhead {
 
     /// A list of tracks to prepare, and how far along it is.
     private final class Plan {
-        let paths: [String]
+        private(set) var paths: [String]
         let started = Date()
         private(set) var next = 0, ready = 0
         private(set) var missing: [String] = []
         /// Whether the next one is under way.
         var isBusy = false
-        var isFull = false
-        var file: FileID?, key: TrackStore.Key?, writer: TrackStore.Writer?
+        /// Why it stopped.
+        var failure: TrackStore.Failure?
+        var file: FileID?, key: TrackStore.Key?
 
         init(_ paths: [String]) { self.paths = paths }
 
@@ -576,8 +617,15 @@ final class ReadAhead {
             startAgain()
         }
 
-        /// Forgets how far the current one got.
-        func startAgain() { (isBusy, file, key, writer) = (false, nil, nil, nil) }
+        /// Looks for the current one again.
+        func startAgain() { (isBusy, file, key) = (false, nil, nil) }
+
+        /// Tries the others first.
+        func putOff() {
+            guard isBusy else { return }
+            paths.append(paths.remove(at: next))
+            startAgain()
+        }
     }
 
     /// Where a track's file is, as rekordbox tells the decks.

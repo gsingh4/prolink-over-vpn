@@ -32,6 +32,7 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(try Playlist.tracks(in: text), [
             .init(path: "/Users/dj/Music/A Title.mp3", name: "An Artist - A Title, Part 2"),
             .init(path: "/Volumes/SSD/B.wav", name: "B"), .init(path: "/Music/C D.aiff", name: "C D"),
+            .init(path: "E.mp3", name: "E"), // It'll show up as not found.
         ])
         for text in ["", "#EXTM3U\n", "C:\\Music\\A.mp3"] { XCTAssertThrowsError(try Playlist.tracks(in: text)) }
     }
@@ -51,6 +52,7 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(summary(.init(total: 4, ready: 4)).detail, "They load from this Mac now.")
         XCTAssertEqual(summary(.init(total: 4, ready: 3, missing: ["/2"])).detail, "rekordbox couldn't open the rest.")
         XCTAssertTrue(summary(.init(total: 4, ready: 3, isFull: true)).detail.hasPrefix("There isn't room"))
+        XCTAssertTrue(summary(.init(total: 4, ready: 3, hasDiskError: true)).detail.hasPrefix("This Mac couldn't save"))
     }
 
     func testDropoutInWords() {
@@ -214,6 +216,32 @@ final class BridgeTests: XCTestCase {
         bridge.disconnect()
         bridge.send(.removePrepared) // Nobody there, and no crash.
         withExtendedLifetime(feed) {}
+    }
+
+    /// The bridge may be busy for a while. Then the command waits, all of it.
+    func testCommandWaitsForABusyBridge() throws {
+        let socket = try StatusSocket()
+        socket.start(onMessage: { _ in }, onClose: {})
+        let bridge = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(bridge) }
+        XCTAssertEqual(UnixSocket.withAddress(socket.path) { connect(bridge, $0, $1) }, 0)
+        Thread.sleep(forTimeInterval: 0.5) // Until the socket has noticed.
+        let commands: [BridgeCommand] = [.prepare((0 ..< 20000).map { "/Music/\($0).mp3" }), .removePrepared]
+        commands.forEach(socket.send)
+        Thread.sleep(forTimeInterval: 1)
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 65536)
+        while data.filter({ $0 == 0x0A }).count < 2 {
+            var ready = pollfd(fd: bridge, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, 3000) > 0 else { return XCTFail("only \(data.count) bytes came") }
+            data.append(contentsOf: buffer[..<max(read(bridge, &buffer, buffer.count), 0)])
+        }
+        XCTAssertEqual(data.split(separator: 0x0A).compactMap { BridgeCommand(line: Data($0)) }, commands)
+
+        commands.forEach(socket.send) // Nobody reads these, but it can still be closed.
+        Thread.sleep(forTimeInterval: 0.3)
+        let start = Date()
+        socket.close()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
     }
 
     func testFollowsStatusThenTellsTheBridgeToStop() {
