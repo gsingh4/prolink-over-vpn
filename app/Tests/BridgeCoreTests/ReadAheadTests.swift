@@ -475,7 +475,7 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertGreaterThan(readAhead.answered - answered, 3)
     }
 
-    /// The path isn't followed again so soon, and the deck's lookups are answered from memory.
+    /// A deck read it only just now, so it gets no head start, but its lookup is still answered from memory.
     func testLoadingAgainSoonAfterGivingUpWorksToo() {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
         let readAhead = ReadAhead(), session = library(songs, readAhead)
@@ -557,6 +557,35 @@ final class ReadAheadTests: XCTestCase {
         session.after(0.6) { session.tracks[changed.handle] = changed }
         load(songs[1], 1, session, port: 40001) // The simulation checks that the deck gets the new details.
         XCTAssertEqual(session.lookupsAtServer - lookups, 4) // Ours, then the deck's.
+    }
+
+    /// Such as a new export of the same track, just after trying the old one.
+    func testAReplacedFileIsNoticedByTheNextLoad() {
+        for size in [300_000, 3_000_000] { // All of it is here by then, or only a part.
+            let songs = [track(1, size: 300_000), track(2, size: size, salt: 5)], session = library(songs, ReadAhead())
+            load(songs[1], 1, session, port: 40001)
+            let changed = track(2, size: size, modified: 9, salt: 50)
+            session.tracks[changed.handle] = changed
+            load(changed, 1, session, port: 40002) // The simulation checks that the deck gets only new data.
+            XCTAssertNotNil(session.finished[40002])
+        }
+    }
+
+    /// The head start's reads failed, and by now rekordbox answers the lookup itself.
+    func testALookupThatRekordboxAnswersGivesTheTrackAnotherChance() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 40001)
+        session.isFailing = true
+        session.after(0.5) { session.isFailing = false }
+        session.read(wholeTrack(songs[1]), port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.abandoned, 1)
+        let answered = readAhead.answered, lookups = session.lookupsAtServer
+        session.read([Step(handle: Self.folder, offset: 0, count: 0, name: "Söng 1")] + wholeTrack(songs[1]), port: 40002)
+        session.run()
+        XCTAssertEqual(session.lookupsAtServer - lookups, 1)
+        XCTAssertEqual(readAhead.answered - answered, wholeTrack(songs[1]).count)
     }
 
     /// After a restart, rekordbox could give a track's handle to another one.

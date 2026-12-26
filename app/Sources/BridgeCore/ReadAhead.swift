@@ -23,7 +23,8 @@ final class ReadAhead {
     static let mostRequests = 16.0, fewestRequests = 2.0
     /// How long a track is still fetched after a deck last read it.
     static let interest: TimeInterval = 10
-    /// How long to answer lookups from memory. Files can change, so not for long.
+    /// How long to answer lookups from memory. Files can change, so not for
+    /// long, and only once for the file itself: the next load asks again.
     static let freshness: TimeInterval = 10
 
     var toDeck: (Bytes) -> Void = { _ in }
@@ -86,9 +87,11 @@ final class ReadAhead {
                 told[route.pair]?.isUsed = true
                 if roots[route.pair] == nil, path.names.first == name { roots[route.pair] = Root(handle: parent, header: header) }
             }
-            if let known = found[Place(server: route.serverIP, parent: parent, name: name)], now - known.since < Self.freshness {
+            let place = Place(server: route.serverIP, parent: parent, name: name)
+            if let known = found[place], now - known.since < Self.freshness {
                 if let reply = NFS.LookupReply(known.reply), let file = files[FileID(server: route.serverIP, handle: reply.handle)] {
                     file.isBroken = reply.identity.size > capacity // It's being loaded again, so try again.
+                    found[place] = nil
                 }
                 packetID &+= 1
                 UDPPacket.fragments(from: route.server, route.serverIP, NFS.port, to: route.deck, route.deckIP, caller.port,
@@ -325,9 +328,12 @@ final class ReadAhead {
             fetchMore(now: now)
         } else if let found = NFS.LookupReply(datagram.payload) {
             let id = FileID(server: datagram.source, handle: found.handle)
-            if let known = files[id]?.identity, known != found.identity {
+            guard let file = files[id], let known = file.identity else { return }
+            if known != found.identity {
                 forget(id)
                 forgetLookups(on: id.server)
+            } else {
+                file.isBroken = known.size > capacity // It's being loaded again, so try again.
             }
         }
     }
