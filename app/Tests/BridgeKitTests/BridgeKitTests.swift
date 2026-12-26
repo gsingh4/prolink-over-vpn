@@ -181,6 +181,9 @@ final class SetHistoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
         for (number, text) in [(2, "more nonsense"), (3, "even more")] { // None of them replaces another.
             try Data(text.utf8).write(to: file)
+            history = SetHistory(file: file)
+            history.save()
+            XCTAssertTrue(try XCTUnwrap(history.problem).contains("\(file.lastPathComponent).unreadable.\(number)")) // Even once it can be saved.
             XCTAssertNil(SetHistory(file: file).problem)
             XCTAssertEqual(try String(contentsOfFile: file.path + ".unreadable.\(number)", encoding: .utf8), text)
         }
