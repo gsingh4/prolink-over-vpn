@@ -37,7 +37,8 @@ tab before you disconnect.
 ## 2. A track that can't load
 
 - [ ] Load a track whose file is on a drive that isn't connected to the rekordbox
-      computer, or that was moved. The menu says which drive or file is missing.
+      computer. The menu says **Connect** and the drive's name. For a file that was moved
+      or deleted, it says **Track not found**.
 - [ ] Load a good track. The warning goes away.
 
 If the menu says **Can't open** a file or drive, macOS is keeping rekordbox from it. Click
@@ -77,25 +78,26 @@ Turning Tailscale off also stops anything else this Mac uses it for.
 Skip this if rekordbox isn't on a Mac.
 
 - [ ] Export a playlist of 5 to 10 tracks from rekordbox as M3U8, and send it to this Mac.
-- [ ] Choose it in the Prepare tab, then load any track from rekordbox on a deck. The
-      count goes up.
+- [ ] In the Prepare tab, click **Choose Playlist…** and pick it. Then load any track from
+      rekordbox on a deck. The count goes up.
 - [ ] Play something meanwhile. It doesn't stutter.
 - [ ] When it's done, load a prepared track. It says **Fully loaded** at once.
 - [ ] Disconnect, restart rekordbox and connect. The Prepare tab asks for a track again.
       Load any from rekordbox on a deck. The whole playlist is ready within seconds after
       that, without being copied again.
-- [ ] While still connected, **Remove Tracks** empties it, and tracks still load.
+- [ ] While still connected, **Remove Tracks…** empties it, and tracks still load.
 
 ## 6. Connect without a password
 
-This installs a helper that can start the bridge with admin rights, and any app you run
-could ask it to. So turn it off at the end unless you want to keep it. It's for one Mac at
-a time: the rekordbox computer still asks, unless you turn it on there too.
+This installs a helper that can start the bridge with admin rights. It only listens to
+the copy of the app that installed it, so macOS asks once more after an update. It's for
+one Mac at a time: the rekordbox computer still asks, unless you turn it on there too.
 
 - [ ] Disconnect, and turn it on in Settings on this Mac. macOS asks for the password once.
 - [ ] Connect, disconnect and connect. macOS doesn't ask.
 - [ ] Restart this Mac and connect. macOS doesn't ask.
-- [ ] Disconnect and turn it off. Connecting asks again.
+- [ ] Disconnect and turn it off. Connecting asks again. Turn it back on if you want to
+      keep it.
 
 ## 7. Two rekordbox computers
 
@@ -107,6 +109,14 @@ Skip this if there's no second one.
 - [ ] Open rekordbox in EXPORT mode on both, or restart it.
 - [ ] Click **LINK** in rekordbox on both.
 - [ ] The decks list both. Load a track from each, and play both.
-- [ ] The Set tab names both tracks correctly.
+- [ ] The Set tab names both tracks correctly. Give it a few seconds: until it knows which
+      computer a track is from, it says **Unknown track**.
+- [ ] If both are Macs, export a playlist from the second one as in part 5, and send it to
+      this Mac. Then move one of its tracks to another folder on the second computer.
+- [ ] Choose that playlist in the Prepare tab. It starts by itself, because you've loaded a
+      track from each computer. If it asks for that anyway, do it again.
+- [ ] Only the track you moved ends up under **Not found**, once both computers have been
+      asked. Load another one from that playlist: it says **Fully loaded** at once. Then
+      move the file back.
 - [ ] Quit the bridge on one of them. The track from the other keeps playing. The one from
       the computer you quit may stop.
