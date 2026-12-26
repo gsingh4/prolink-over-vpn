@@ -188,14 +188,14 @@ public class BridgeSide {
     private func watchRoute() {
         Thread.detachNewThread { [weak self] in
             var known: Route?
-            while true {
+            while let self, !self.isStopping {
+                if let ip = self.state.sync(execute: { self.tunnel?.isUp == true ? self.tunnel?.peer?.ip : nil }),
+                   let route = Tailscale.current()?.route(to: "\(ip)"), route != known {
+                    known = route
+                    Log.write(route == .direct ? "Tailscale connects the two computers directly"
+                        : "Tailscale relays the traffic, so tracks may load more slowly")
+                }
                 Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
-                guard let self, !self.isStopping else { return }
-                guard let ip = self.state.sync(execute: { self.tunnel?.isUp == true ? self.tunnel?.peer?.ip : nil }),
-                      let route = Tailscale.current()?.route(to: "\(ip)"), route != known else { continue }
-                known = route
-                Log.write(route == .direct ? "Tailscale connects the two computers directly"
-                    : "Tailscale relays the traffic, so tracks may load more slowly")
             }
         }
     }
@@ -236,8 +236,8 @@ public class BridgeSide {
             guard wasUp else { return }
             Log.write((tunnel.roundTrip.map { "Round trip \($0) ms, " } ?? "")
                 + (tunnel.meter.loss(now: now).map { String(format: "lost %.1f%%, ", $0 * 100) } ?? "")
-                + "up to \(tunnel.meter.topSpeed(now: now) / 1024) KB/s, "
-                + "sent \(tunnel.sent / 1024) KB, received \(tunnel.received / 1024) KB")
+                + "up to \(tunnel.meter.topSpeed(now: now) / 1000) KB/s, "
+                + "sent \(tunnel.sent / 1000) KB, received \(tunnel.received / 1000) KB")
             if let extra = extraReport() { Log.write(extra) }
             for problem in problems() { Log.write("WARNING: \(problem.text)") }
         }
