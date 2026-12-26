@@ -260,6 +260,83 @@ final class ReadAheadTests: XCTestCase {
         }
     }
 
+    /// A deck only learns a handle from a lookup, so one that reads without looking
+    /// up again still wants the track it loaded, whatever rekordbox now calls that.
+    func testAHandleStillMeansTheTrackTheDeckLookedUp() {
+        let old = track(1, size: 400_000), new = track(1, size: 400_000, modified: 2, salt: 77)
+        let session = simulation([old])
+        session.read(wholeTrack(old), port: 40000)
+        session.run()
+        session.tracks[new.handle] = new
+        session.onReply = { step, reply in
+            XCTAssertEqual(reply.data, Bytes(old.content[step.offset ..< min(step.offset + step.count, old.content.count)]))
+        }
+        session.read(wholeTrack(old), port: 40000)
+        session.run()
+    }
+
+    /// macOS can hold up a lookup until someone answers a question on its screen.
+    func testNoticesALateLookupReply() {
+        let old = track(1, size: 400_000), new = track(1, size: 400_000, modified: 2, salt: 77)
+        let readAhead = ReadAhead(), session = simulation([old], readAhead: readAhead)
+        session.read(wholeTrack(old), port: 40000)
+        session.run()
+        readAhead.toRekordbox = { _ in }
+        readAhead.toDeck = { _ in }
+        readAhead.fromDeck(lookupCall(transaction: 5), now: session.now)
+        readAhead.tick(now: session.now + 120)
+        readAhead.fromRekordbox(lookupReply(new, transaction: 5), now: session.now + 120)
+        XCTAssertEqual(readAhead.cachedBytes, 0)
+    }
+
+    func testLoadingATrackAgainGivesItAnotherChance() {
+        let song = track(1, size: 400_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.after(0.1) { session.isFailing = true }
+        session.after(0.6) { session.isFailing = false }
+        session.read(wholeTrack(song), port: 40000)
+        session.run()
+        XCTAssertEqual(readAhead.abandoned, 1)
+        let answered = readAhead.answered
+        let send = readAhead.toRekordbox, toDeck = readAhead.toDeck
+        (readAhead.toRekordbox, readAhead.toDeck) = ({ _ in }, { _ in })
+        readAhead.fromDeck(lookupCall(transaction: 5), now: session.now)
+        readAhead.fromRekordbox(lookupReply(song, transaction: 5), now: session.now)
+        (readAhead.toRekordbox, readAhead.toDeck) = (send, toDeck)
+        session.read(wholeTrack(song), port: 40001)
+        session.run()
+        XCTAssertGreaterThan(readAhead.answered - answered, wholeTrack(song).count - 10)
+    }
+
+    func testLeavesATrackThatIsTooBigToRekordbox() {
+        let huge = track(1, size: 900_000), readAhead = ReadAhead(), session = simulation([huge], readAhead: readAhead)
+        readAhead.capacity = 700_000
+        for (port, transaction) in [(UInt16(40000), UInt32(5)), (40001, 6)] {
+            session.read(wholeTrack(huge), port: port)
+            session.run()
+            XCTAssertEqual(readAhead.answered, 0) // So no read ever waits here for a piece that gets dropped.
+            XCTAssertEqual(readAhead.cachedBytes, 0)
+            let send = readAhead.toRekordbox, toDeck = readAhead.toDeck
+            (readAhead.toRekordbox, readAhead.toDeck) = ({ _ in }, { _ in })
+            readAhead.fromDeck(lookupCall(transaction: transaction), now: session.now)
+            readAhead.fromRekordbox(lookupReply(huge, transaction: transaction), now: session.now)
+            (readAhead.toRekordbox, readAhead.toDeck) = (send, toDeck)
+        }
+        XCTAssertEqual(session.readsAtServer, 2 * wholeTrack(huge).count)
+    }
+
+    func testOnlyAnswersReadsSentToTheFileServer() {
+        let song = track(1, size: 100_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.read(wholeTrack(song), port: 40000)
+        session.run()
+        var passed: [Bytes] = []
+        readAhead.toRekordbox = { passed.append($0) }
+        readAhead.toDeck = { _ in XCTFail("answered another service's traffic") }
+        let frame = UDPPacket.build(from: Sample.deck, LinkSimulation.deck.ip, 40000, to: Sample.remote, LinkSimulation.server.ip,
+                                    2050, NFS.readCall(5, header: LinkSimulation.header, song.handle, offset: 0, count: 8192))
+        readAhead.fromDeck(frame, now: session.now)
+        XCTAssertEqual(passed, [frame])
+    }
+
     func testLookingUpTheSameTrackAgainKeepsIt() {
         let song = track(1, size: 400_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
         session.read(wholeTrack(song), port: 40000)

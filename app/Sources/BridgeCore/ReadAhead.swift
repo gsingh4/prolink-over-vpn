@@ -11,6 +11,10 @@ import Foundation
 /// `fromRekordbox`, and comes out of `toRekordbox` or `toDeck`. Whatever isn't
 /// about reading a track goes straight through.
 ///
+/// A deck learns what a handle stands for from a lookup's reply. Those pass here
+/// too, so what's in memory is always the track that the deck looked up, even if
+/// rekordbox restarts and gives the same handle to another one.
+///
 /// Not thread-safe; use it on a side's `state` queue.
 final class ReadAhead {
     static let blockSize = 8192 // The most NFS version 2 can read at once.
@@ -19,6 +23,9 @@ final class ReadAhead {
     static let mostRequests = 16.0, fewestRequests = 2.0
     /// How long a track is still fetched after a deck last read it.
     static let interest: TimeInterval = 10
+    /// How long to watch for a reply to a deck. Lookups can take minutes, because
+    /// macOS may ask someone for permission first, and missing one isn't safe.
+    static let readPatience: TimeInterval = 30, lookupPatience: TimeInterval = 600
 
     var toDeck: (Bytes) -> Void = { _ in }
     var toRekordbox: (Bytes) -> Void = { _ in }
@@ -27,7 +34,7 @@ final class ReadAhead {
     /// Reads from decks, and how many of those were answered from here.
     private(set) var reads = 0, answered = 0
     /// Our own requests: the most at once, how many had to be repeated, and
-    /// the tracks left to rekordbox because it didn't answer.
+    /// the times a track was left to rekordbox because it didn't answer.
     private(set) var mostAtOnce = 0, repeated = 0, abandoned = 0
     private var reportedReads = 0
     var requestCount: Int { requests.count }
@@ -57,13 +64,15 @@ final class ReadAhead {
         case .mount: // rekordbox may have restarted, and could reuse the same handles.
             for id in files.keys where id.server == route.serverIP { forget(id) }
             toRekordbox(frame)
-        case .lookup:
+        case .lookup where udp.destinationPort == NFS.port:
             forwarded[caller] = Forwarded(read: nil, since: now)
             toRekordbox(frame)
-        case .read(let handle, let offset, let count, let header):
+        case .read(let handle, let offset, let count, let header) where udp.destinationPort == NFS.port:
             let read = Read(caller: caller, route: route, file: FileID(server: route.serverIP, handle: handle),
                             offset: offset, count: count, frame: frame)
             serve(read, header: header, now: now)
+        case .lookup, .read:
+            toRekordbox(frame)
         }
     }
 
@@ -89,7 +98,7 @@ final class ReadAhead {
                 giveUp(on: request.file)
             }
         }
-        forwarded = forwarded.filter { now - $0.value.since < 30 }
+        forwarded = forwarded.filter { now - $0.value.since < ($0.value.read == nil ? Self.lookupPatience : Self.readPatience) }
         fragments.expire(now: now)
         fetchMore(now: now)
     }
@@ -99,7 +108,7 @@ final class ReadAhead {
         guard reads != reportedReads else { return nil }
         reportedReads = reads
         return "Read-ahead answered \(answered) of \(reads) reads, holds \(cachedBytes >> 20) MB, asked for up to "
-            + "\(mostAtOnce) pieces at once, repeated \(repeated), gave up on \(abandoned) tracks"
+            + "\(mostAtOnce) pieces at once, repeated \(repeated), gave up \(abandoned) times"
     }
 
     // MARK: - Reads
@@ -221,7 +230,9 @@ final class ReadAhead {
             fetchMore(now: now)
         } else if let found = NFS.LookupReply(datagram.payload) {
             let id = FileID(server: datagram.source, handle: found.handle)
-            if let known = files[id]?.identity, known != found.identity { forget(id) }
+            guard let file = files[id], let known = file.identity else { return }
+            if known != found.identity { return forget(id) }
+            file.isBroken = known.size > capacity // It's being loaded again, so try again.
         }
     }
 
@@ -239,6 +250,10 @@ final class ReadAhead {
         }
         file.identity = reply.identity
         file.attributes = reply.attributes
+        guard reply.identity.size <= capacity else { // Leave it to rekordbox before any read waits for it here.
+            file.isBroken = true
+            return
+        }
         let block = offset / Self.blockSize, expected = min(Self.blockSize, reply.identity.size - block * Self.blockSize)
         guard offset % Self.blockSize == 0 else { return }
         file.requested.remove(block)
@@ -250,10 +265,7 @@ final class ReadAhead {
     private func makeRoom(keeping current: FileID) {
         while cachedBytes > capacity {
             let others = files.filter { $0.key != current && !$0.value.blocks.isEmpty }
-            guard let oldest = others.min(by: { $0.value.lastRead < $1.value.lastRead }) else {
-                files[current]?.isBroken = true // Bigger than all our space, so leave it to rekordbox.
-                return drop(current)
-            }
+            guard let oldest = others.min(by: { $0.value.lastRead < $1.value.lastRead }) else { return }
             forget(oldest.key)
         }
     }
