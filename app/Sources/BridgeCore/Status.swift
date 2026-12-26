@@ -97,14 +97,18 @@ public struct BridgeStatus: Codable, Equatable {
         public let missing: [String]
         /// Whether a deck has to load a track before this can start.
         public let isWaiting: Bool
+        /// Whether the rest may be on a computer that isn't connected.
+        public let isDisconnected: Bool
         /// Whether it stopped because the disk is full.
         public let isFull: Bool
 
-        public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isFull: Bool = false) {
+        public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isDisconnected: Bool = false,
+                    isFull: Bool = false) {
             self.total = total
             self.ready = ready
             self.missing = missing
             self.isWaiting = isWaiting
+            self.isDisconnected = isDisconnected
             self.isFull = isFull
         }
 

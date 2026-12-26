@@ -130,7 +130,11 @@ decks, pick the other one as **Second rekordbox computer** in Settings, or add
 - The two computers only see that the other's rekordbox is there. They can't reach
   each other's files through the bridge.
 - They need different names in System Settings > General > Sharing.
-- Only the Mac wired to the decks needs this version of the bridge.
+- The Mac wired to the decks needs this version of the bridge. The others can connect
+  with an older one, but it takes the other computer for a deck. That shows in its app,
+  and the other computer stays visible for a minute if the link drops.
+- To prepare a playlist from both, load a track from each on a deck first. A track only
+  counts as missing once both have been asked.
 
 It works in tests with simulated decks, but hasn't been tried with real ones.
 

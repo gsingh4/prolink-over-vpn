@@ -171,6 +171,7 @@ final class TwoComputersTests: LoopbackTestCase {
         readAhead.toRekordbox = { if UDPPacket($0)?.sourcePort == ReadAhead.ownPort { sent.append($0) } }
         func destination(_ frame: Bytes) -> IPv4? { IPv4(frame.bytes(at: 30, count: 4)) }
         readAhead.isReachable = { $0 != gone }
+        readAhead.computers = { 2 }
         for index in 0 ..< 2 {
             let path = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Music/Song")
             readAhead.fromRekordbox(from(index, DatabaseSample.segment(path, at: 0)), now: 0)
@@ -198,5 +199,207 @@ final class TwoComputersTests: LoopbackTestCase {
         _ = ask(time + 1)
         XCTAssertEqual(Set(asked), Set(addresses))
         XCTAssertEqual(readAhead.preparation?.missing, ["/Else"])
+    }
+
+    // MARK: - Preparing from two libraries
+
+    /// Two computers that answer read-ahead's own requests, each with some files in /Music.
+    private final class Libraries {
+        static let attributes: Bytes = [1, 0x81A4, 1, 501, 20, 100, 4096, 0, 1, 2, 7, 0, 0, 1, 0, 0, 0].flatMap { Bytes(UInt32($0)) }
+        let readAhead = ReadAhead()
+        let addresses: [IPv4], files: [[String]]
+        /// Those with no connection, and those whose rekordbox is closed.
+        var gone: Set<Int> = [], closed: Set<Int> = []
+        private var sent: [Bytes] = [], time: TimeInterval = 0
+
+        init(_ addresses: [IPv4], _ folder: URL, _ files: [[String]]) {
+            (self.addresses, self.files) = (addresses, files)
+            readAhead.store = TrackStore(folder: folder)
+            readAhead.store?.reserve = 0
+            readAhead.computers = { addresses.count }
+            readAhead.isReachable = { [unowned self] server in !gone.contains { addresses[$0] == server } }
+            readAhead.toRekordbox = { [unowned self] in sent.append($0) }
+        }
+
+        /// A deck loads something from this computer.
+        func show(_ index: Int) {
+            for (offset, frame) in [DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Music/x"), at: 0),
+                                    NFSSample.lookup(1, in: NFSSample.root, "Music")].enumerated() {
+                var frame = frame
+                frame.overwrite(at: offset == 0 ? 26 : 30, with: addresses[index].bytes)
+                offset == 0 ? readAhead.fromRekordbox(frame, now: time) : readAhead.fromDeck(frame, now: time)
+            }
+        }
+
+        func run(_ duration: TimeInterval) {
+            let end = time + duration
+            while time < end {
+                time += 0.1
+                readAhead.tick(now: time)
+                let frames = sent
+                sent = []
+                frames.forEach(answer)
+            }
+        }
+
+        private func answer(_ frame: Bytes) {
+            guard let udp = UDPPacket(frame), udp.sourcePort == ReadAhead.ownPort, let call = NFS.Call(udp.payload),
+                  let server = IPv4(frame.bytes(at: 30, count: 4)), let index = addresses.firstIndex(of: server),
+                  !gone.contains(index), !closed.contains(index) else { return }
+            let reply: Bytes
+            switch call.kind {
+            case .lookup(_, let name, _):
+                let start = [call.transaction, 1, 0, 0, 0, 0].flatMap { Bytes($0) }
+                let handle = name == "Music" ? 1 : files[index].firstIndex(of: name).map { UInt8(10 + $0) }
+                reply = start + (handle.map { [0, 0, 0, 0] + NFSSample.handle($0) + Self.attributes } ?? [0, 0, 0, 2])
+            case .read:
+                reply = NFS.readReply(call.transaction, attributes: Self.attributes, Bytes(repeating: UInt8(index), count: 100))
+            case .mount:
+                return
+            }
+            UDPPacket.fragments(from: Sample.remote, server, NFS.port, to: Sample.deck, udp.source, ReadAhead.ownPort, reply,
+                                id: 1).forEach { readAhead.fromRekordbox($0, now: time) }
+        }
+    }
+
+    private func libraries(_ files: [[String]]) -> Libraries {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("prolink-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return Libraries(addresses, folder, files)
+    }
+
+    func testPreparesFromTheOneThatIsConnected() {
+        for away in 0 ..< 2 {
+            let both = libraries([["a"], ["b"]])
+            both.show(0)
+            both.show(1)
+            both.gone = [away]
+            both.readAhead.prepare(["/Music/a", "/Music/b", "/Music/none"])
+            both.run(20)
+            XCTAssertEqual(both.readAhead.preparation, .init(total: 3, ready: 1, isDisconnected: true))
+            both.gone = []
+            both.run(20)
+            XCTAssertEqual(both.readAhead.preparation, .init(total: 3, ready: 2, missing: ["/Music/none"]))
+        }
+    }
+
+    func testNothingIsMissingUntilBothWereAsked() {
+        let both = libraries([["a"], ["b"]])
+        both.show(0)
+        both.readAhead.prepare(["/Music/b", "/Music/none", "/Music/a"])
+        both.run(20)
+        XCTAssertEqual(both.readAhead.preparation, .init(total: 3, ready: 1, isWaiting: true))
+        both.show(1)
+        both.run(20)
+        XCTAssertEqual(both.readAhead.preparation, .init(total: 3, ready: 2, missing: ["/Music/none"]))
+    }
+
+    func testPreparesWhileOneRekordboxIsClosed() {
+        for closed in 0 ..< 2 {
+            let both = libraries([["a", "c"], ["b", "d"]])
+            both.show(0)
+            both.show(1)
+            both.closed = [closed]
+            both.readAhead.prepare(["/Music/a", "/Music/b", "/Music/c", "/Music/d"])
+            both.run(60)
+            XCTAssertEqual(both.readAhead.preparation?.ready, 2)
+            XCTAssertEqual(both.readAhead.preparation?.missing, [])
+        }
+    }
+
+    func testCarriesOnWithTheOtherWhenOneLeavesHalfway() {
+        for leaving in 0 ..< 2 {
+            let both = libraries([["a"], ["b"]])
+            both.show(0)
+            both.show(1)
+            both.run(10)
+            both.closed = [0, 1]
+            both.readAhead.prepare(["/Music/a", "/Music/b"])
+            both.run(0.2) // It's looking for the first one.
+            (both.gone, both.closed) = ([leaving], [])
+            both.run(60)
+            XCTAssertEqual(both.readAhead.preparation, .init(total: 2, ready: 1, isDisconnected: true))
+        }
+    }
+
+    // MARK: - Requests with the same number
+
+    func testLookupsWithTheSameNumberAtOnce() {
+        var watch = LoadWatch()
+        for (index, name) in ["Volumes", "Users"].enumerated() {
+            watch.fromDeck(to(index, NFSSample.lookup(1, in: NFSSample.root, name)), now: 0)
+        }
+        for index in [1, 0] { watch.fromRekordbox(from(index, NFSSample.found(1, handle: 1)), now: 0) }
+        XCTAssertNil(watch.failure(now: 10)) // Both were answered.
+        watch.fromDeck(to(0, NFSSample.lookup(2, in: NFSSample.handle(1), "SSD")), now: 10)
+        watch.fromRekordbox(from(1, NFSSample.failed(2, 13)), now: 10) // Not who was asked.
+        XCTAssertNil(watch.failure(now: 10))
+        watch.fromRekordbox(from(0, NFSSample.failed(2, 2)), now: 10)
+        XCTAssertEqual(watch.failure(now: 10), .init(reason: .missingDrive, name: "SSD"))
+    }
+
+    func testADropOnlyEndsLookupsOnThatComputer() {
+        var watch = LoadWatch()
+        for (index, name) in ["Volumes", "Users"].enumerated() {
+            watch.fromDeck(to(index, NFSSample.lookup(UInt32(index), in: NFSSample.root, name)), now: 0)
+        }
+        watch.linkDropped { $0 == self.addresses[0] }
+        XCTAssertEqual(watch.failure(now: 10), .init(reason: .blocked, name: "Users"))
+    }
+
+    func testReadsWithTheSameNumberAtOnce() throws {
+        let readAhead = ReadAhead(), handle = NFSSample.handle(10)
+        var answers: [Bytes] = []
+        for index in 0 ..< 2 { readAhead.fromDeck(to(index, NFSSample.read(5, handle)), now: 0) }
+        for index in [1, 0] {
+            let reply = NFS.readReply(5, attributes: Libraries.attributes, Bytes(repeating: UInt8(index), count: 100))
+            UDPPacket.fragments(from: macs[index], addresses[index], NFS.port, to: Sample.deck, Self.deckIP, 40000, reply, id: 1)
+                .forEach { readAhead.fromRekordbox($0, now: 0) }
+        }
+        readAhead.toDeck = { answers.append($0) }
+        for index in 0 ..< 2 {
+            answers = []
+            readAhead.fromDeck(to(index, NFSSample.read(6, handle)), now: 0)
+            let answer = try XCTUnwrap(answers.first.flatMap(UDPPacket.init))
+            XCTAssertEqual(NFS.ReadReply(answer.payload)?.data, Bytes(repeating: UInt8(index), count: 100))
+        }
+    }
+
+    // MARK: - Telling them apart
+
+    func testDoesNotGuessWhoseTrackItIs() {
+        var watch = PlayerWatch(), status = DatabaseSample.status(1, track: 5)
+        status.overwrite(at: UDPPacket(status)!.payloadOffset + 0x28, with: [18])
+        watch.fromDeck(status, now: 0)
+        let titles = (0 ..< 2).map { from($0, DatabaseSample.segment(DatabaseSample.item(1, 0x04, 5, "From \($0)"), at: 0)) }
+        watch.fromRekordbox(titles[1])
+        XCTAssertEqual(watch.track(on: 1)?.server, addresses[1]) // There is only one.
+        watch.fromRekordbox(titles[0])
+        XCTAssertNil(watch.track(on: 1))
+        watch.fromRekordbox(keepAlive(1, number: 18))
+        XCTAssertEqual(watch.current(now: 0).map(\.name), ["From 1"])
+
+        // One that gets a new address isn't a second one.
+        var one = PlayerWatch(), other = DatabaseSample.status(1, track: 5)
+        other.overwrite(at: UDPPacket(other)!.payloadOffset + 0x28, with: [99])
+        one.fromDeck(other, now: 0)
+        for index in 0 ..< 2 { one.fromRekordbox(keepAlive(index, number: 17)) }
+        XCTAssertEqual(one.track(on: 1)?.server, addresses[1])
+    }
+
+    func testOneCannotTakeADecksAddressOnTheOther() {
+        func arp(_ sender: IPv4) -> Bytes {
+            MAC.broadcast.bytes + macs[0].bytes + [8, 6, 0, 1, 8, 0, 6, 4, 0, 1] + macs[0].bytes + sender.bytes
+                + Bytes(repeating: 0, count: 6) + addresses[1].bytes
+        }
+        var filter = DeckFilter()
+        _ = filter.fromWire(Sample.announcement(Sample.deck, ip: "\(Self.deckIP)"))
+        XCTAssertTrue(filter.allowsBetweenRemotes(arp(addresses[0])))
+        XCTAssertFalse(filter.allowsBetweenRemotes(arp(Self.deckIP)))
+    }
+
+    func testTheSecondComputerIsADifferentOne() throws {
+        XCTAssertEqual(try DecksSide.resolve(["127.0.0.1", "127.0.0.2"]).count, 2)
+        XCTAssertThrowsError(try DecksSide.resolve(["127.0.0.1", "127.0.0.1"]))
     }
 }

@@ -723,7 +723,8 @@ final class RecordedLoadTests: XCTestCase {
                     loads[index].ready = time
                 }
                 if udp.destinationPort == NFS.port, let call = NFS.Call(udp.payload) {
-                    let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
+                    let caller = NFS.Caller(server: NFSSample.serverIP, deck: udp.source, port: udp.sourcePort,
+                                            transaction: call.transaction)
                     guard calls[caller] == nil else { continue }
                     var step: LinkSimulation.Step
                     switch call.kind {
@@ -757,7 +758,7 @@ final class RecordedLoadTests: XCTestCase {
                 continue
             }
             guard datagram.sourcePort == NFS.port, let transaction = datagram.payload.uint32(at: 0), let call = calls.removeValue(
-                forKey: .init(deck: datagram.destination, port: datagram.destinationPort, transaction: transaction)) else { continue }
+                forKey: .init(server: NFSSample.serverIP, deck: datagram.destination, port: datagram.destinationPort, transaction: transaction)) else { continue }
             if let name = call.step.name {
                 guard let reply = NFS.LookupReply(datagram.payload) else { continue }
                 folders[call.step.handle, default: [:]][name] = reply.handle

@@ -39,7 +39,11 @@ final class SummaryTests: XCTestCase {
                        "XDJ-XZ can play from ann-mac. Waiting for ben-mac.")
         XCTAssertEqual(summary(ann, .init(ip: "2", up: true, hasRekordbox: false)).detail,
                        "XDJ-XZ can play from ann-mac. Open rekordbox on ben-mac.")
-        XCTAssertEqual(summary(ann, .init(ip: "2", up: false, isBridgingGap: true)).detail, "Reconnecting to ben-mac.")
+        XCTAssertEqual(summary(ann, .init(ip: "2", up: false, isBridgingGap: true)),
+                       Summary(.attention, "ben-mac dropped out", "Reconnecting. XDJ-XZ can still play from ann-mac."))
+        let both = summary(.init(ip: "1", up: false, isBridgingGap: true), .init(ip: "2", up: false, isBridgingGap: true))
+        XCTAssertEqual(both.title, "Connection dropped")
+        XCTAssertEqual(both.detail, "Reconnecting to ann-mac and ben-mac.")
         XCTAssertEqual(summary(.init(ip: "1", up: false), .init(ip: "2", up: false)).title, "Looking for ann-mac and ben-mac…")
         let rows = LinkQuality([ann, .init(ip: "2", up: false)], names: names, routes: ["1": .direct]).rows
         XCTAssertEqual(rows, [.init(title: "ann-mac", value: "12 ms, no loss, direct"), .init(title: "ben-mac", value: "Not connected")])
@@ -63,6 +67,11 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: nil).detail, "Connect to start.")
         XCTAssertTrue(summary(nil, ahead: false).detail.hasPrefix("Turn on Load tracks ahead"))
         XCTAssertEqual(summary(.init(total: 4, ready: 0, isWaiting: true)).detail, "Load any track from rekordbox on a deck to start.")
+        XCTAssertEqual(summary(.init(total: 4, ready: 1, isDisconnected: true)).detail, "Waiting for the other computer.")
+        let two = BridgeStatus(up: true, preparation: .init(total: 4, ready: 1, isWaiting: true),
+                               links: [.init(ip: "1", up: true), .init(ip: "2", up: true)])
+        XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: two).detail,
+                       "Load a track from each rekordbox computer on a deck, so both can be searched.")
         let half = summary(.init(total: 4, ready: 1, missing: ["/2"]))
         XCTAssertEqual(half.title, "1 of 4 tracks ready")
         XCTAssertEqual(half.progress, 0.5)
