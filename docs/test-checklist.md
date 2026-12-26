@@ -88,9 +88,9 @@ Skip this if rekordbox isn't on a Mac.
 
 ## 6. Connect without a password
 
-This installs a helper that can start the bridge with admin rights, so turn it off at the
-end unless you want to keep it. It's for one Mac at a time: the rekordbox computer still
-asks, unless you turn it on there too.
+This installs a helper that can start the bridge with admin rights, and any app you run
+could ask it to. So turn it off at the end unless you want to keep it. It's for one Mac at
+a time: the rekordbox computer still asks, unless you turn it on there too.
 
 - [ ] Disconnect, and turn it on in Settings on this Mac. macOS asks for the password once.
 - [ ] Connect, disconnect and connect. macOS doesn't ask.
