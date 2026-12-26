@@ -1,4 +1,5 @@
 import AppKit
+import BridgeCore
 import BridgeKit
 import SwiftUI
 
@@ -10,13 +11,13 @@ enum Gallery {
 
     static let phases: [Phase] = [
         .needsSetup, .off, .starting,
-        .running(BridgeStatus(up: false, waiting: true, problems: [.init(code: "no_cable")])),
+        .running(BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])),
         .running(BridgeStatus(up: false)),
-        .running(BridgeStatus(up: true, problems: [.init(code: "no_decks")])),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(code: "no_rekordbox")])),
+        .running(BridgeStatus(up: true, problems: [.init(.noDecks)])),
+        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.noRekordbox)])),
         .running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox])),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(code: "old_address", device: "XDJ-XZ")])),
-        .running(BridgeStatus(up: true, problems: [.init(code: "version")])),
+        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.oldAddress, device: "XDJ-XZ")])),
+        .running(BridgeStatus(up: true, problems: [.init(.version)])),
         .failed("The bridge didn't start. Try again."),
     ]
 

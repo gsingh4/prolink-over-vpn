@@ -1,3 +1,4 @@
+import BridgeCore
 import BridgeKit
 import SwiftUI
 

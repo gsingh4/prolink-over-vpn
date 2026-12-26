@@ -1,3 +1,4 @@
+import BridgeCore
 import Combine
 import Foundation
 
@@ -117,11 +118,11 @@ public final class Bridge: ObservableObject {
     }
 }
 
-/// Runs prolink_bridge.py as root, after macOS asks for the user's password.
+/// Runs the bridge as root, after macOS asks for the user's password.
 public struct AdminLauncher {
-    let script: URL
+    let program: URL
 
-    public init(script: URL) { self.script = script }
+    public init(program: URL) { self.program = program }
 
     // Arguments arrive separately and are quoted by AppleScript, so nothing in
     // them can be read as shell syntax by the root shell.
@@ -137,46 +138,19 @@ public struct AdminLauncher {
 
     public func callAsFunction(_ arguments: [String], done: @escaping (LaunchResult) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Self.run(script: script, arguments: arguments)
+            let result = Self.run(program, arguments)
             DispatchQueue.main.async { done(result) }
         }
     }
 
-    private static func run(script: URL, arguments: [String]) -> LaunchResult {
-        guard (try? Command.output("/usr/bin/xcode-select", ["-p"])) != nil else {
-            return .failed("Install Apple's command line tools first: run xcode-select --install in Terminal.")
-        }
+    private static func run(_ program: URL, _ arguments: [String]) -> LaunchResult {
         do {
-            _ = try Command.output("/usr/bin/osascript",
-                                   ["-e", source, "/usr/bin/python3", "-I", script.path] + arguments)
+            try Command.output("/usr/bin/osascript", ["-e", source, program.path] + arguments)
             return .started
         } catch let error as Command.Failure {
             return error.message.contains("-128") ? .cancelled : .failed(error.message)
         } catch {
             return .failed(error.localizedDescription)
         }
-    }
-}
-
-public enum Command {
-    public struct Failure: Error { public let message: String }
-
-    public static func output(_ program: String, _ arguments: [String],
-                              environment: [String: String] = [:]) throws -> Data {
-        let process = Process(), out = Pipe(), errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
-        process.standardOutput = out
-        process.standardError = errors
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let message = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw Failure(message: String(decoding: message, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return data
     }
 }

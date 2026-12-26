@@ -80,5 +80,5 @@ All status text is in [Status.swift](../app/Sources/BridgeKit/Status.swift).
 - Say "decks", "the other computer" and "Ethernet port". Keep tunnels, DHCP and
   interfaces to Activity.
 
-When the bridge gains a problem code, add its words there. A test fails until
-every code has some.
+When the bridge gains a problem code, add its words there. The app doesn't
+compile until every code has some.

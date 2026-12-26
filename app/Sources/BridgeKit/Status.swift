@@ -1,79 +1,5 @@
+import BridgeCore
 import Foundation
-
-/// Which end of the bridge this Mac is.
-public enum Role: String, CaseIterable, Sendable {
-    case decks, rekordbox
-}
-
-/// One line of JSON from prolink_bridge.py.
-public enum BridgeMessage: Equatable {
-    case status(BridgeStatus)
-    case log(time: String, text: String)
-    case error(String)
-
-    public init?(line: Data) {
-        struct Envelope: Decodable {
-            let type: String
-            let time: String?
-            let text: String?
-        }
-        let decoder = JSONDecoder()
-        guard let envelope = try? decoder.decode(Envelope.self, from: line) else { return nil }
-        switch envelope.type {
-        case "status":
-            guard let status = try? decoder.decode(BridgeStatus.self, from: line) else { return nil }
-            self = .status(status)
-        case "log":
-            self = .log(time: envelope.time ?? "", text: envelope.text ?? "")
-        case "error":
-            self = .error(envelope.text ?? "")
-        default:
-            return nil
-        }
-    }
-}
-
-public struct BridgeStatus: Decodable, Equatable {
-    public struct Device: Decodable, Equatable, Hashable {
-        public enum Kind: String, Decodable { case deck, rekordbox }
-        public let name: String
-        public let ip: String
-        public let kind: Kind
-
-        public init(name: String, ip: String, kind: Kind) {
-            self.name = name
-            self.ip = ip
-            self.kind = kind
-        }
-    }
-
-    public struct Problem: Decodable, Equatable {
-        public let code: String
-        public let text: String
-        public let device: String
-
-        public init(code: String, text: String = "", device: String = "") {
-            self.code = code
-            self.text = text
-            self.device = device
-        }
-    }
-
-    public var up: Bool
-    public var waiting: Bool
-    public var rtt: Int?
-    public var devices: [Device]
-    public var problems: [Problem]
-
-    public init(up: Bool, waiting: Bool = false, rtt: Int? = nil,
-                devices: [Device] = [], problems: [Problem] = []) {
-        self.up = up
-        self.waiting = waiting
-        self.rtt = rtt
-        self.devices = devices
-        self.problems = problems
-    }
-}
 
 /// What the app is doing, from the user's point of view.
 public enum Phase: Equatable {
@@ -146,30 +72,28 @@ public struct Summary: Equatable {
 
     private init(problem: BridgeStatus.Problem, role: Role, other: String) {
         switch (problem.code, role) {
-        case ("no_cable", _):
+        case (.noCable, _):
             self.init(.working, "Plug in the decks", "Connect this Mac to the decks with an Ethernet cable.")
-        case ("many_ports", _):
+        case (.manyPorts, _):
             self.init(.attention, "Choose an Ethernet port", "More than one cable is connected. Pick the decks' port in Settings, then reconnect.")
-        case ("no_tailscale", _):
+        case (.noTailscale, _):
             self.init(.attention, "Tailscale is off", "Open Tailscale and sign in.")
-        case ("version", _):
+        case (.version, _):
             self.init(.attention, "Update the other computer", "Install this version of ProLink Bridge on \(other), then reconnect.")
-        case ("old_address", _):
+        case (.oldAddress, _):
             self.init(.attention, "Restart \(problem.device)", "Turn it off and on while ProLink Bridge stays connected.")
-        case ("no_decks", .decks):
+        case (.noDecks, .decks):
             self.init(.working, "Turn on your decks", "If they're on, check the Ethernet cable.")
-        case ("no_decks", .rekordbox):
+        case (.noDecks, .rekordbox):
             self.init(.working, "No decks yet", "Turn on the decks at the other end.")
-        case ("no_rekordbox", .decks):
+        case (.noRekordbox, .decks):
             self.init(.working, "Open rekordbox", "Use EXPORT mode on \(other). If it's open, restart it.")
-        case ("no_rekordbox", .rekordbox):
+        case (.noRekordbox, .rekordbox):
             self.init(.working, "Open rekordbox", "Use EXPORT mode. If it's open, restart it.")
-        case ("clash", _):
+        case (.clash, _):
             self.init(.attention, "Networks overlap", "Unplug the router from the decks' switch, then reconnect on that Mac.")
-        case ("no_address", _):
+        case (.noAddress, _):
             self.init(.attention, "Can't join the decks", "Disconnect and reconnect on the Mac by the decks.")
-        default:
-            self.init(.attention, "Needs attention", problem.text.capitalizedFirst)
         }
     }
 
@@ -177,8 +101,4 @@ public struct Summary: Equatable {
         let names = status.devices.filter { $0.kind == .deck }.map(\.name)
         return names.isEmpty ? "Your decks" : ListFormatter.localizedString(byJoining: names)
     }
-}
-
-extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

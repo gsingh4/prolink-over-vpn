@@ -5,8 +5,12 @@ let package = Package(
     name: "ProLinkBridge",
     platforms: [.macOS(.v13)],
     targets: [
-        .target(name: "BridgeKit"),
-        .executableTarget(name: "ProLinkBridge", dependencies: ["BridgeKit"]),
-        .testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit"]),
+        // The bridge itself, the command that runs it as root, and the app.
+        .target(name: "BridgeCore"),
+        .executableTarget(name: "prolink-bridge", dependencies: ["BridgeCore"], path: "Sources/BridgeTool"),
+        .target(name: "BridgeKit", dependencies: ["BridgeCore"]),
+        .executableTarget(name: "ProLinkBridge", dependencies: ["BridgeKit", "BridgeCore"]),
+        .testTarget(name: "BridgeCoreTests", dependencies: ["BridgeCore"], resources: [.copy("golden.json")]),
+        .testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit", "BridgeCore", "prolink-bridge"]),
     ]
 )

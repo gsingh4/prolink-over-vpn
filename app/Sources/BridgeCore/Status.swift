@@ -1,0 +1,94 @@
+import Foundation
+
+/// Which end of the bridge a computer is.
+public enum Role: String, Codable, CaseIterable, Sendable {
+    case decks, rekordbox
+}
+
+/// Everything that can hold up the link. The app has its own words for each.
+public enum ProblemCode: String, Codable, CaseIterable {
+    case noCable = "no_cable"
+    case manyPorts = "many_ports"
+    case noTailscale = "no_tailscale"
+    case version
+    case oldAddress = "old_address"
+    case noDecks = "no_decks"
+    case noRekordbox = "no_rekordbox"
+    case noAddress = "no_address"
+    case clash
+}
+
+public struct BridgeStatus: Codable, Equatable {
+    public struct Device: Codable, Hashable {
+        public enum Kind: String, Codable { case deck, rekordbox }
+        public let name: String
+        public let ip: String
+        public let kind: Kind
+
+        public init(name: String, ip: String, kind: Kind) {
+            self.name = name
+            self.ip = ip
+            self.kind = kind
+        }
+    }
+
+    public struct Problem: Codable, Equatable {
+        public let code: ProblemCode
+        /// Advice for someone using the terminal.
+        public let text: String
+        public let device: String
+
+        public init(_ code: ProblemCode, _ text: String = "", device: String = "") {
+            self.code = code
+            self.text = text
+            self.device = device
+        }
+    }
+
+    /// Whether the two computers are connected.
+    public var up: Bool
+    /// Whether the bridge can't start until its problem is fixed.
+    public var waiting: Bool
+    /// Round trip to the other computer, in milliseconds.
+    public var rtt: Int?
+    public var devices: [Device]
+    /// Most important first.
+    public var problems: [Problem]
+
+    public init(up: Bool, waiting: Bool = false, rtt: Int? = nil,
+                devices: [Device] = [], problems: [Problem] = []) {
+        self.up = up
+        self.waiting = waiting
+        self.rtt = rtt
+        self.devices = devices
+        self.problems = problems
+    }
+}
+
+/// What the bridge tells the app, one per line of JSON.
+public enum BridgeMessage: Codable, Equatable {
+    case status(BridgeStatus)
+    case log(time: String, text: String)
+    case error(String)
+
+    public init?(line: Data) {
+        guard let message = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
+        self = message
+    }
+
+    public var line: Data { ((try? JSONEncoder().encode(self)) ?? Data()) + [0x0A] }
+}
+
+/// Something the user can fix.
+public struct BridgeError: LocalizedError, Equatable {
+    public let message: String
+    /// Set if the bridge can wait for this, such as a cable to be plugged in.
+    public let waitingFor: ProblemCode?
+
+    public init(_ message: String, waitingFor: ProblemCode? = nil) {
+        self.message = message
+        self.waitingFor = waitingFor
+    }
+
+    public var errorDescription: String? { message }
+}

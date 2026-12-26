@@ -1,0 +1,303 @@
+import XCTest
+@testable import BridgeCore
+
+private let loopback = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
+
+extension Tunnel {
+    /// Handles one datagram, and returns the frame if that completed one.
+    @discardableResult
+    func poll() -> Bytes? { socket.receive().flatMap { handle($0.data, from: $0.sender) } }
+}
+
+class LoopbackTestCase: XCTestCase {
+    private let tailnet = Tunnel.tailnet
+
+    override func setUpWithError() throws { Tunnel.tailnet = IPv4Network(IPv4("127.0.0.0")!, prefix: 8) }
+    override func tearDown() { Tunnel.tailnet = tailnet }
+}
+
+final class TunnelTests: LoopbackTestCase {
+    private var remote: Tunnel!, decks: Tunnel!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        remote = try Tunnel(bind: loopback)
+        decks = try Tunnel(bind: loopback, peer: remote.socket.local)
+        decks.hello()
+        remote.poll()
+        decks.poll()
+    }
+
+    func testHelloBringsBothEndsUp() throws {
+        XCTAssertTrue(remote.isUp && decks.isUp)
+        XCTAssertLessThan(try XCTUnwrap(decks.roundTrip), 1000)
+        XCTAssertEqual(decks.peerVersion, Tunnel.version)
+        decks.clock = { ProcessInfo.processInfo.systemUptime + 7 }
+        XCTAssertFalse(decks.isUp)
+    }
+
+    func testLargeFrameSurvivesBothWays() {
+        let frame = Sample.unicast(Sample.deck, Sample.remote, size: 1472)
+        XCTAssertEqual(frame.count, 1514)
+        decks.send(frame)
+        XCTAssertNil(remote.poll())
+        XCTAssertEqual(remote.poll(), frame)
+        remote.send(frame)
+        XCTAssertNil(decks.poll())
+        XCTAssertEqual(decks.poll(), frame)
+    }
+
+    func testDatagramsFitTailscale() {
+        XCTAssertLessThanOrEqual(Tunnel.chunk + Tunnel.headerSize + 28, 1280)
+    }
+
+    func testLostFragmentsDoNotPileUp() {
+        for number in 0 ..< 500 {
+            XCTAssertNil(remote.handle([0x50, 0x42, 3, 0x02] + Bytes(UInt32(number)) + [1], from: decks.socket.local))
+        }
+        XCTAssertLessThanOrEqual(remote.partialCount, 65)
+    }
+
+    func testBrokenDatagramsAreIgnored() {
+        for data in [[], [0x50], [0x50, 0x42, 3, 0x11, 0, 0, 0], [0x50, 0x42, 3, 0, 0, 0, 0, 1],
+                     [0x50, 0x42, 9, 0, 0, 0, 0, 1], [0x50, 0x42, 3, 0x11, 0, 0, 0, 1]] as [Bytes] {
+            XCTAssertNil(remote.handle(data, from: decks.socket.local))
+        }
+    }
+
+    func testSecondCallerCannotTakeOver() throws {
+        let other = try Tunnel(bind: loopback, peer: remote.socket.local)
+        other.hello()
+        remote.poll()
+        XCTAssertEqual(remote.peer, decks.socket.local)
+    }
+
+    func testOldCopyOnTheOtherComputerIsReported() {
+        let side = DecksSide(to: "")
+        side.tunnel = decks
+        XCTAssertNotEqual(side.problems().first?.code, .version)
+        remote.send(.helloReply, number: 0) // As version 2 did.
+        decks.poll()
+        XCTAssertEqual(side.problems().first?.code, .version)
+        XCTAssertTrue(side.problems()[0].text.contains("version 1 or 2"))
+    }
+}
+
+final class SideTests: XCTestCase {
+    private var now: TimeInterval = 100
+
+    private func see(_ side: BridgeSide, _ mac: MAC, _ ip: String, _ kind: BridgeStatus.Device.Kind = .deck) {
+        side.clock = { self.now }
+        side.announce(Sample.announcement(mac, ip: ip), kind) { _, _ in "" }
+    }
+
+    func testDecksSideExplainsEachStage() {
+        let side = DecksSide(to: "")
+        side.dhcp = DHCPServer()
+        XCTAssertEqual(side.problems().map(\.code), [.noDecks])
+        see(side, Sample.deck, "169.254.223.189")
+        XCTAssertEqual(side.problems().map(\.code), [.oldAddress])
+        XCTAssertEqual(side.problems()[0].device, "CDJ-3000")
+        see(side, Sample.deck, "10.77.83.50")
+        XCTAssertEqual(side.problems().map(\.code), [.noRekordbox])
+        see(side, Sample.remote, "10.77.83.60", .rekordbox)
+        XCTAssertEqual(side.problems(), [])
+        now += BridgeSide.deviceTimeout + 1
+        XCTAssertEqual(side.problems().map(\.code), [.noDecks])
+    }
+
+    func testRekordboxSideExplainsEachStage() {
+        let side = RekordboxSide()
+        XCTAssertEqual(side.problems().map(\.code), [.noDecks])
+        see(side, Sample.deck, "10.77.83.50")
+        XCTAssertEqual(side.problems().map(\.code), [.noRekordbox])
+        see(side, Sample.remote, "10.77.83.60", .rekordbox)
+        XCTAssertEqual(side.problems(), [])
+        side.addressProblem = .init(.clash)
+        XCTAssertEqual(side.problems().map(\.code), [.clash])
+    }
+
+    func testWhoHandsOutAddresses() throws {
+        func hasServer(_ mode: DecksSide.DHCPMode?, router: Bool) throws -> Bool {
+            let side = DecksSide(to: "", dhcp: mode)
+            side.routerAnswers = { router }
+            try side.checkDHCP()
+            return side.state.sync { side.dhcp != nil }
+        }
+        XCTAssertTrue(try hasServer(.auto, router: false))
+        XCTAssertFalse(try hasServer(.auto, router: true))
+        XCTAssertTrue(try hasServer(.on, router: false))
+        XCTAssertFalse(try hasServer(nil, router: false))
+        XCTAssertThrowsError(try hasServer(.on, router: true))
+    }
+
+    func testStopsHandingOutAddressesWhenRouterIsPluggedIn() throws {
+        let side = DecksSide(to: "", dhcp: .auto), router = Flag()
+        side.routerCheckInterval = 0.01
+        side.routerAnswers = { router.isSet }
+        try side.checkDHCP()
+        XCTAssertNotNil(side.state.sync { side.dhcp })
+        router.set()
+        waitUntil { side.state.sync { side.dhcp == nil } }
+    }
+
+    func testRouterIsFoundFromItsReply() throws {
+        let side = DecksSide(to: "", dhcp: .auto), cable = FakePort()
+        side.port = cable
+        side.startReader()
+        cable.onWrite = { query in // Answer as a router would.
+            let id = DHCP.transaction(UDPPacket(query)!)!
+            var reply = Sample.dhcpReply(to: Sample.router, [53, 1, 2])
+            reply.overwrite(at: 42 + 4, with: Bytes(id))
+            cable.deliver(reply)
+        }
+        try side.checkDHCP()
+        XCTAssertNil(side.state.sync { side.dhcp })
+    }
+}
+
+/// Both ends of the bridge, with only the network adapters faked.
+final class SessionTests: LoopbackTestCase {
+    func testSession() throws {
+        let remote = RekordboxSide(), decks = DecksSide(to: "")
+        let atRekordbox = FakePort(), atDecks = FakePort()
+        let tunnel = try Tunnel(bind: loopback)
+        remote.tunnel = tunnel
+        decks.tunnel = try Tunnel(bind: loopback, peer: tunnel.socket.local)
+        decks.dhcp = DHCPServer()
+        decks.filter = DeckFilter(hostMACs: [Sample.host])
+        remote.port = atRekordbox
+        decks.port = atDecks
+        for side in [remote, decks] {
+            side.startReader()
+            Thread.detachNewThread { try? side.loop() }
+        }
+        defer { [remote, decks].forEach { $0.stop() } }
+        waitUntil { [remote, decks].allSatisfy { side in side.state.sync { side.tunnel!.isUp } } }
+
+        // The remote computer gets an address through the tunnel.
+        atRekordbox.deliver(Sample.dhcpRequest(Sample.remote, DHCP.discover))
+        waitUntil { atRekordbox.written.contains { Sample.options($0)[53] == [DHCP.offer] } }
+        // Decks and rekordbox discover each other.
+        atDecks.deliver(Sample.announcement(Sample.deck))
+        waitUntil { atRekordbox.written.contains(Sample.announcement(Sample.deck)) }
+        atRekordbox.deliver(Sample.announcement(Sample.remote, "rekordbox"))
+        waitUntil { atDecks.written.contains(Sample.announcement(Sample.remote, "rekordbox")) }
+        // A full-size frame of track data arrives intact.
+        let data = Sample.unicast(Sample.remote, Sample.deck, size: 1472)
+        atRekordbox.deliver(data)
+        waitUntil { atDecks.written.contains(data) }
+
+        let status = decks.state.sync { decks.status() }
+        XCTAssertEqual(status.problems, [])
+        XCTAssertEqual(Set(status.devices.map(\.name)), ["CDJ-3000", "rekordbox"])
+    }
+
+    func testLoopEndsWhenAdapterFails() throws {
+        let side = DecksSide(to: ""), cable = FakePort()
+        side.tunnel = try Tunnel(bind: loopback, peer: loopback)
+        side.port = cable
+        side.startReader()
+        cable.fail()
+        XCTAssertThrowsError(try side.loop()) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("The network adapter stopped working"))
+        }
+    }
+}
+
+/// The copy that Windows runs has to understand this one.
+final class PythonTests: LoopbackTestCase {
+    func testTalksToPython() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        // Listens like the rekordbox side, and sends every frame back.
+        let code = """
+        import sys, ipaddress
+        sys.path.insert(0, sys.argv[1])
+        sys.dont_write_bytecode = True
+        import prolink_bridge as pb
+        pb.TAILNET = ipaddress.ip_network("127.0.0.0/8")
+        tunnel = pb.Tunnel(("127.0.0.1", 0), lambda frame: tunnel.send_frame(frame))
+        print(tunnel.sock.getsockname()[1], flush=True)
+        while True:
+            tunnel.poll()
+        """
+        let python = Process(), output = Pipe()
+        python.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        python.arguments = ["-c", code, folder.path]
+        python.standardOutput = output
+        try python.run()
+        defer { python.terminate() }
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let port = try XCTUnwrap(UInt16(line.trimmingCharacters(in: .whitespacesAndNewlines)))
+
+        let tunnel = try Tunnel(bind: loopback, peer: Endpoint(ip: loopback.ip, port: port))
+        tunnel.hello()
+        tunnel.poll()
+        XCTAssertTrue(tunnel.isUp)
+        XCTAssertEqual(tunnel.peerVersion, Tunnel.version)
+        for size in [18, 1158, 1159, 1472, 9000] { // Around the split into datagrams, and jumbo.
+            let frame = Sample.unicast(Sample.deck, Sample.remote, size: size)
+            // Half a frame, as if the rest got lost, must not affect the next.
+            tunnel.send(.frame, fragment: 0x02, number: UInt32(900_000 + size), [1, 2, 3])
+            tunnel.send(frame)
+            var echoed: Bytes?
+            for _ in 0 ..< 10 where echoed == nil { echoed = tunnel.poll() }
+            XCTAssertEqual(echoed, frame, "size \(size)")
+        }
+    }
+}
+
+// MARK: - Helpers
+
+func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+    let deadline = Date().addingTimeInterval(3)
+    while !condition() {
+        guard Date() < deadline else { return XCTFail("timed out", file: file, line: line) }
+        usleep(5000)
+    }
+}
+
+final class Flag {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
+/// One end of an in-memory cable.
+final class FakePort: FramePort {
+    private let condition = NSCondition()
+    private var inbox: [Bytes] = [], sent: [Bytes] = [], isBroken = false
+    var onWrite: ((Bytes) -> Void)?
+
+    var written: [Bytes] { condition.withLock { sent } }
+
+    func deliver(_ frame: Bytes) {
+        condition.withLock {
+            inbox.append(frame)
+            condition.signal()
+        }
+    }
+
+    func fail() {
+        condition.withLock {
+            isBroken = true
+            condition.signal()
+        }
+    }
+
+    func read() throws -> [Bytes] {
+        try condition.withLock {
+            while inbox.isEmpty, !isBroken { condition.wait() }
+            if isBroken { throw POSIXError(.ENXIO) }
+            defer { inbox = [] }
+            return inbox
+        }
+    }
+
+    func write(_ frame: Bytes) {
+        condition.withLock { sent.append(frame) }
+        onWrite?(frame)
+    }
+}

@@ -39,10 +39,20 @@ Xcode installed:
 The menu then says what to do next, until it says **Linked**. Disconnecting or
 quitting the app stops the bridge.
 
-It also needs Apple's command line tools (`xcode-select --install`), and works
-with a computer that runs the bridge from a terminal. There's no Windows app, so
-Windows uses the steps below. How the app looks and speaks is described in
-[docs/design-system.md](docs/design-system.md).
+It works with a computer that runs the bridge from a terminal. There's no
+Windows app, so Windows uses the steps below. How the app looks and speaks is
+described in [docs/design-system.md](docs/design-system.md).
+
+The app contains the bridge as a command, which takes the same options as
+`prolink_bridge.py`:
+
+```bash
+sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" --help
+```
+
+This Swift bridge replaces the Python one on Macs. It gives the same results on
+recorded deck traffic, and rekordbox joins it in the rehearsal below. It has not
+been used with real decks yet, so the Python one is still here.
 
 ## Or use the terminal
 
@@ -122,6 +132,12 @@ rules allow to reach UDP port 47800 could connect in place of the decks side.
 
 ## Testing
 
-`python3 -m unittest` tests the logic. `sudo /usr/bin/python3 check_this_mac.py`
-rehearses on one Mac, with real virtual adapters and a simulated CDJ, and checks
-that rekordbox uses the bridge. `swift test --package-path app` tests the app.
+`swift test --package-path app` tests the app and the Swift bridge, including
+that it can talk to the Python one. `python3 -m unittest` tests the Python one.
+
+To rehearse on one Mac, with real virtual adapters and a simulated CDJ, and
+check that rekordbox uses the bridge:
+
+```bash
+sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" rehearse
+```

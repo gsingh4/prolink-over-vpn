@@ -1,3 +1,4 @@
+import BridgeCore
 import Combine
 import XCTest
 @testable import BridgeKit
@@ -7,68 +8,25 @@ final class SummaryTests: XCTestCase {
         Summary(phase: .running(status), role: role, peer: "studio-mac")
     }
 
-    private let deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "10.77.83.129", kind: .deck)
-
     func testLinkedNamesTheDeckAndComputer() {
-        let linked = summary(BridgeStatus(up: true, devices: [deck]))
-        XCTAssertEqual(linked, Summary(.ready, "Linked", "XDJ-XZ can play from studio-mac."))
+        let deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "10.77.83.129", kind: .deck)
+        XCTAssertEqual(summary(BridgeStatus(up: true, devices: [deck])),
+                       Summary(.ready, "Linked", "XDJ-XZ can play from studio-mac."))
     }
 
     func testProblemWinsOverConnectionState() {
-        let status = BridgeStatus(up: false, waiting: true, problems: [.init(code: "no_cable")])
+        let status = BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])
         XCTAssertEqual(summary(status).title, "Plug in the decks")
     }
 
-    func testEveryBridgeCodeHasItsOwnWords() throws {
-        // Read the codes from the bridge itself, so a new one can't be missed.
-        let script = try String(contentsOf: Self.repository.appendingPathComponent("prolink_bridge.py"), encoding: .utf8)
-        let pattern = try NSRegularExpression(pattern: #"(?:Problem|NotReady)\(\s*"(\w+)""#)
-        let range = NSRange(script.startIndex..., in: script)
-        let codes = Set(pattern.matches(in: script, range: range).map { String(script[Range($0.range(at: 1), in: script)!]) })
-        XCTAssertGreaterThanOrEqual(codes.count, 9)
-        for code in codes {
-            for role in Role.allCases {
-                let words = summary(BridgeStatus(up: true, problems: [.init(code: code, device: "XDJ-XZ")]), role)
-                XCTAssertNotEqual(words.title, "Needs attention", code)
-            }
+    func testMessagesSurviveTheTrip() {
+        let status = BridgeStatus(up: true, rtt: 36, devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
+                                  problems: [.init(.oldAddress, "text", device: "XDJ-XZ")])
+        for message in [.status(status), .log(time: "1", text: "a\nb"), .error("No")] as [BridgeMessage] {
+            XCTAssertEqual(message.line.filter { $0 == 0x0A }.count, 1)
+            XCTAssertEqual(BridgeMessage(line: message.line.dropLast()), message)
         }
-    }
-
-    func testUnknownProblemShowsTheBridgesOwnText() {
-        let words = summary(BridgeStatus(up: true, problems: [.init(code: "new", text: "do this")]))
-        XCTAssertEqual(words.detail, "Do this")
-    }
-
-    static let repository = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-}
-
-final class ParsingTests: XCTestCase {
-    func testMessages() {
-        let status = #"{"type":"status","role":"decks","up":true,"waiting":false,"address":null,"rtt":36,"sent":1,"received":2,"devices":[{"name":"XDJ-XZ","ip":"10.0.0.1","kind":"deck"}],"problems":[]}"#
-        XCTAssertEqual(BridgeMessage(line: Data(status.utf8)),
-                       .status(BridgeStatus(up: true, rtt: 36, devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)])))
-        XCTAssertEqual(BridgeMessage(line: Data(#"{"type":"error","text":"No"}"#.utf8)), .error("No"))
         XCTAssertNil(BridgeMessage(line: Data("nonsense".utf8)))
-    }
-
-    func testPeers() {
-        let json = #"{"BackendState":"Running","Peer":{"a":{"DNSName":"old.x.ts.net.","OS":"macOS","Online":false,"TailscaleIPs":["100.64.0.1"]},"b":{"DNSName":"studio.x.ts.net.","OS":"macOS","Online":true,"TailscaleIPs":["fd7a::1","100.64.0.2"]},"c":{"DNSName":"phone.x.ts.net.","OS":"iOS","Online":true,"TailscaleIPs":["100.64.0.3"]}}}"#
-        let tailscale = Tailscale.parse(Data(json.utf8))
-        XCTAssertEqual(tailscale?.isRunning, true)
-        XCTAssertEqual(tailscale?.peers.map(\.name), ["studio", "old"])
-        XCTAssertEqual(tailscale?.peers.first?.ip, "100.64.0.2")
-    }
-
-    func testTailscaleThatIsStillStarting() {
-        let starting = Tailscale.parse(Data(#"{"BackendState":"NoState","Peer":null}"#.utf8))
-        XCTAssertEqual(starting, Tailscale(isRunning: false, peers: []))
-    }
-
-    func testPorts() {
-        let text = "\nHardware Port: USB LAN\nDevice: en7\nEthernet Address: x\n\nHardware Port: Wi-Fi\nDevice: en0\n\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\n"
-        XCTAssertEqual(EthernetPort.parse(text), [EthernetPort(id: "en7", name: "USB LAN")])
     }
 
     func testArguments() {
@@ -79,28 +37,13 @@ final class ParsingTests: XCTestCase {
     }
 }
 
-/// Runs the real Python reporting code, without the parts that need root.
 final class BridgeTests: XCTestCase {
     private var observers: Set<AnyCancellable> = []
-    private var process: Process?
 
-    private func bridge(running body: String, timeout: TimeInterval = 10) -> Bridge {
-        let code = """
-        import sys, time, signal
-        sys.path.insert(0, \(SummaryTests.repository.path.debugDescription))
-        sys.dont_write_bytecode = True
-        import prolink_bridge as pb
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-        pb.FEED = pb.StatusFeed(sys.argv[sys.argv.index("--status-socket") + 1])
-        \(body)
-        """
-        return Bridge(timeout: timeout) { arguments, done in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            process.arguments = ["-c", code] + arguments
-            process.standardOutput = FileHandle.nullDevice
-            try! process.run()
-            self.process = process
+    /// An app's bridge, with its other end in this process.
+    private func bridge(_ connected: @escaping (StatusFeed) -> Void) -> Bridge {
+        Bridge(timeout: 10) { arguments, done in
+            connected(try! StatusFeed(path: arguments.last!))
             done(.started)
         }
     }
@@ -113,23 +56,40 @@ final class BridgeTests: XCTestCase {
         observers = []
     }
 
-    func testFollowsStatusThenStopsTheBridgeOnDisconnect() {
-        let bridge = bridge(running: "pb.log('Hello'); pb.RekordboxSide().report(); time.sleep(60)")
+    func testFollowsStatusThenTellsTheBridgeToStop() {
+        let stopped = expectation(description: "bridge told to stop")
+        var feed: StatusFeed?
+        let bridge = bridge {
+            feed = $0
+            $0.whenAppCloses { stopped.fulfill() }
+            $0.send(.log(time: "12:00", text: "Hello"))
+            $0.send(.status(BridgeStatus(up: false)))
+        }
         bridge.connect(BridgeSettings(role: .rekordbox))
         XCTAssertEqual(bridge.phase, .starting)
         wait(bridge) { $0 == .running(BridgeStatus(up: false)) }
         XCTAssertEqual(bridge.log.map(\.text), ["Hello"])
         bridge.disconnect()
         XCTAssertEqual(bridge.phase, .off)
-        let deadline = Date().addingTimeInterval(5)
-        while process!.isRunning, Date() < deadline { usleep(50000) }
-        XCTAssertFalse(process!.isRunning, "the bridge kept running")
+        wait(for: [stopped], timeout: 5)
+        feed?.send(.status(BridgeStatus(up: true))) // Too late, and harmless.
     }
 
-    func testBridgeErrorIsShown() {
-        let bridge = bridge(running: "pb.FEED.send('error', text='No luck')")
-        bridge.connect(BridgeSettings(role: .rekordbox))
-        wait(bridge) { $0 == .failed("No luck") }
+    /// Launches the program that ships in the app. Without root it can only
+    /// get as far as saying so.
+    func testRealProgramReportsItsErrors() throws {
+        try XCTSkipIf(geteuid() == 0, "would start a real bridge")
+        let program = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("prolink-bridge")
+        let bridge = Bridge(timeout: 10) { arguments, done in
+            let process = Process()
+            process.executableURL = program
+            process.arguments = arguments
+            process.standardError = FileHandle.nullDevice
+            try! process.run()
+            done(.started)
+        }
+        bridge.connect(BridgeSettings(role: .decks, peerIP: "100.64.0.1", port: "en7"))
+        wait(bridge) { $0 == .failed("Run this with sudo; it needs access to the network adapter.") }
     }
 
     func testCancelledPasswordTurnsOff() {
@@ -150,6 +110,6 @@ final class BridgeTests: XCTestCase {
         let output = try Command.output("/usr/bin/osascript", ["-e", quoting, "a b", "x'; rm -rf y"])
         XCTAssertEqual(String(decoding: output, as: UTF8.self), "'a b' 'x'\\''; rm -rf y' \n")
         let compiled = NSTemporaryDirectory() + "launcher.scpt"
-        _ = try Command.output("/usr/bin/osacompile", ["-o", compiled, "-e", AdminLauncher.source])
+        try Command.output("/usr/bin/osacompile", ["-o", compiled, "-e", AdminLauncher.source])
     }
 }
