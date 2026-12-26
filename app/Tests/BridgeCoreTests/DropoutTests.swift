@@ -30,6 +30,7 @@ final class DropoutTests: LoopbackTestCase {
                         there.forEach(side.fromTunnel)
                     }
                 }
+                if side.tunnel!.isUp { side.whileUp(now: now) }
                 side.bridgeGap()
             }
         }
@@ -75,5 +76,53 @@ final class DropoutTests: LoopbackTestCase {
     func testRekordboxSideKeepsShowingTheDecks() throws {
         try check(prepare(RekordboxSide()), here: [rekordbox], there: [deck, player], address: "10.77.83.50",
                   left: ["rekordbox"])
+    }
+
+    /// The deck can go on playing it, so that's worth covering for longer.
+    func testATrackThatIsPartlyHereWaitsForTheLink() throws {
+        let side = try prepare(DecksSide(to: "", readAhead: true)), readAhead = try XCTUnwrap(side.readAhead), size = 2_000_000
+        let attributes = Bytes(repeating: 0, count: 20) + Bytes(UInt32(size)) + Bytes(repeating: 0, count: 44)
+        var asked: [UDPPacket] = [], id: UInt16 = 0
+        readAhead.toRekordbox = { if let udp = UDPPacket($0), udp.sourcePort == ReadAhead.ownPort { asked.append(udp) } }
+        /// Only what was asked before this, because each answer leads to more requests.
+        func answer() {
+            let calls = asked.compactMap { NFS.Call($0.payload) }
+            asked = []
+            for call in calls {
+                var reply = [call.transaction, 1, 0, 0, 0, 0, 0].flatMap { Bytes($0) } + NFSSample.handle(1) + attributes
+                if case .read(_, let offset, let count, _) = call.kind {
+                    reply = NFS.readReply(call.transaction, attributes: attributes, Bytes(repeating: 1, count: min(count, size - offset)))
+                }
+                id += 1
+                UDPPacket.fragments(from: Sample.remote, NFSSample.serverIP, NFS.port, to: Sample.deck, NFSSample.deckIP,
+                                    ReadAhead.ownPort, reply, id: id).forEach(side.fromTunnel)
+            }
+        }
+        func run(_ seconds: Int, linked: Bool) { self.run(side, for: seconds, here: [deck, player], there: [rekordbox], linked: linked) }
+
+        run(2, linked: true)
+        side.fromTunnel(DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 42, "/Song.wav"), at: 0))
+        side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Song.wav"))
+        for _ in 0 ..< 3 { answer() }
+        let before = try XCTUnwrap(status(side).players.first?.fetched)
+        XCTAssertTrue(0.01 ..< 0.9 ~= before)
+
+        run(1, linked: false)
+        asked = []
+        run(4, linked: false) // Not long enough to count as down, but nothing gets through.
+        XCTAssertTrue(status(side).up)
+        XCTAssertEqual(asked.count, 0)
+        run(100, linked: false)
+        XCTAssertTrue(status(side).isBridgingGap)
+        XCTAssertEqual(status(side).players.first?.fetched, before)
+
+        for _ in 0 ..< 10 {
+            run(1, linked: true)
+            for _ in 0 ..< 10 { answer() }
+        }
+        XCTAssertEqual(status(side).players.first?.fetched, 1)
+        XCTAssertEqual(readAhead.abandoned, 0)
+        run(1000, linked: false)
+        XCTAssertFalse(status(side).isBridgingGap)
     }
 }

@@ -105,21 +105,42 @@ final class StandInTests: XCTestCase {
         }
     }
 
+    /// What is repeated during 20 quiet seconds, by port and type.
+    private func covered(_ standIn: StandIn, from start: TimeInterval) -> Set<Bytes> {
+        var standIn = standIn, kinds: Set<Bytes> = []
+        for time in stride(from: start, to: start + 20, by: 0.1) {
+            for frame in standIn.due(now: time, silence: time - start, limit: 60) {
+                let udp = UDPPacket(frame)!
+                kinds.insert([UInt8(udp.destinationPort - 50000), udp.payload[10]])
+            }
+        }
+        return kinds
+    }
+
+    /// The same as below, with made-up traffic of the kinds and at the pace of the recording.
+    func testCoversForBothEnds() {
+        let deck = Sample.announcement(Sample.deck, "XDJ-XZ", ip: "10.77.83.129")
+        for (hello, kind, device) in [(rekordbox, UInt8(0x29), UInt8(17)), (deck, 0x0A, 1)] {
+            var standIn = StandIn()
+            for step in 0 ... 100 {
+                let now = Double(step) / 10
+                if step % 15 == 0 { standIn.heard(hello, now: now) }
+                if step % 2 == 0 { standIn.heard(status(kind, device: device), now: now) }
+                if step % 5 == 0 { standIn.heard(status(0x28, device: device, port: 50001), now: now) } // A beat.
+            }
+            XCTAssertEqual(covered(standIn, from: 10), [[0, 6], [2, kind]])
+        }
+    }
+
     /// Both ends stay visible through a gap in the recording, at their usual pace.
     func testCoversForBothEndsInTheRecording() throws {
-        let frames = try Recording.frames(), start = frames[0].0 + 1100, end = start + 20
+        let frames = try Recording.frames(), start = frames[0].0 + 1100
         for host in [UInt8(183), 129] {
-            var standIn = StandIn(), kinds: Set<Bytes> = []
+            var standIn = StandIn()
             for (time, frame) in frames where time < start && frame.count > 52 && frame[12] == 8 && frame[13] == 0 && frame[29] == host {
                 standIn.heard(frame, now: time)
             }
-            for time in stride(from: start, to: end, by: 0.1) {
-                for frame in standIn.due(now: time, silence: time - start, limit: 60) {
-                    let udp = UDPPacket(frame)!
-                    kinds.insert([UInt8(udp.destinationPort - 50000), udp.payload[10]])
-                }
-            }
-            XCTAssertEqual(kinds, host == 183 ? [[0, 6], [2, 0x29]] : [[0, 6], [2, 0x0A]])
+            XCTAssertEqual(covered(standIn, from: start), host == 183 ? [[0, 6], [2, 0x29]] : [[0, 6], [2, 0x0A]])
         }
     }
 }
