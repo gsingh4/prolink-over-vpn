@@ -336,6 +336,7 @@ final class TwoComputersTests: LoopbackTestCase {
             (self.addresses, self.files) = (addresses, files)
             readAhead.store = TrackStore(folder: folder)
             readAhead.store?.reserve = 0
+            readAhead.store?.queue = nil // The disk is real, so it can't keep up with a made-up clock.
             readAhead.computers = { addresses.count }
             readAhead.isReachable = { [unowned self] server in !gone.contains { addresses[$0] == server } }
             readAhead.toRekordbox = { [unowned self] in sent.append($0) }
