@@ -32,6 +32,16 @@ final class SummaryTests: XCTestCase {
         XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
+    func testDropoutInWords() {
+        let full = BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: 1)
+        let summaries = [[], [full]].map {
+            Summary(phase: .running(BridgeStatus(up: false, isBridgingGap: true, players: $0)), role: .decks, peer: "studio-mac")
+        }
+        XCTAssertEqual(summaries.map(\.title), ["Connection dropped", "Connection dropped"])
+        XCTAssertEqual(summaries.map(\.detail), ["Reconnecting to studio-mac.",
+                                                 "Reconnecting to studio-mac. Fully loaded tracks should keep playing."])
+    }
+
     func testHowMuchIsHereInWords() {
         let words = [nil, 0, 0.629, 0.9999, 1, 2, -1, .nan].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
         XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded", "Fully loaded", "0% here", "0% here"])
@@ -79,15 +89,28 @@ final class SetHistoryTests: XCTestCase {
 
     private func dropOut(_ seconds: Int) {
         for _ in 0 ..< seconds {
-            history.update(BridgeStatus(up: false), at: now)
+            history.update(BridgeStatus(up: false), role: .decks, at: now)
             now += 1
         }
     }
 
     private func play(_ seconds: Int, _ players: BridgeStatus.Player...) {
         for _ in 0 ..< seconds {
-            history.update(BridgeStatus(up: true, players: players), at: now)
+            history.update(BridgeStatus(up: true, players: players), role: .decks, at: now)
             now += 1
+        }
+    }
+
+    /// The rekordbox computer keeps showing the decks as they were, which isn't playing time.
+    func testDropoutDoesNotCountOnTheRekordboxSide() {
+        for (role, count) in [(Role.rekordbox, 0), (.decks, 1)] {
+            history = SetHistory(file: nil)
+            let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
+            for second in 0 ..< 60 {
+                now += 1
+                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, players: [player]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, count)
         }
     }
 

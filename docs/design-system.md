@@ -32,6 +32,9 @@ restart are `attention`.
 A track that won't load is `attention` even though everything is linked. It
 clears when rekordbox finds that player's next track, or after a minute.
 
+A dropped connection is `attention` too, even though it comes back by itself. Music
+that isn't fully loaded may stop, so the DJ has to know.
+
 ## Tokens
 
 Defined in [Design.swift](../app/Sources/ProLinkBridge/Design.swift). Views use

@@ -63,6 +63,45 @@ final class LoadWatchTests: XCTestCase {
 
     override func setUp() { (watch, transaction, number) = (LoadWatch(), 0, 0) }
 
+    func testADropoutIsNotAFailedLoad() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 0)
+        watch.linkDropped()
+        XCTAssertNil(watch.failure(now: 10))
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 11) // The link is back, and it asks again.
+        XCTAssertNil(watch.failure(now: 13))
+        XCTAssertEqual(watch.failure(now: 14), .init(reason: .blocked, name: "Users"))
+    }
+
+    func testAnswersThatAreLateBecauseOfADropoutStillCount() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Volumes"), now: 0)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.found(1, handle: 1), now: 4)
+        XCTAssertNil(watch.failure(now: 4))
+        watch.fromDeck(NFSSample.lookup(2, in: NFSSample.handle(1), "USB"), now: 4)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.failed(2, 2), now: 8)
+        XCTAssertEqual(watch.failure(now: 8), .init(reason: .missingDrive, name: "USB"))
+    }
+
+    /// The deck may have given up by then, so what was wrong before still counts until it reads the file.
+    func testAFileFoundLongAfterADropoutMayNotLoad() {
+        let folder = walk("Users")
+        fail(folder, "Gone.wav")
+        watch.fromDeck(NFSSample.lookup(50, in: folder, "Song.wav"), now: 1)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.found(50, handle: 90, isFile: true), now: 9)
+        XCTAssertEqual(watch.failure(now: 9), .init(reason: .missingFile, name: "Gone.wav"))
+        watch.fromDeck(NFSSample.read(51, NFSSample.handle(90)), now: 9)
+        XCTAssertNil(watch.failure(now: 9))
+    }
+
+    func testTheSameNumberForAnotherNameIsAnotherRequest() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Old"), now: 0)
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "New"), now: 2)
+        XCTAssertNil(watch.failure(now: 3))
+        XCTAssertEqual(watch.failure(now: 5), .init(reason: .blocked, name: "New"))
+    }
+
     /// Finds each folder in turn, and returns the handle of the last.
     @discardableResult
     private func walk(_ names: String..., at now: TimeInterval = 0, port: UInt16 = 40000) -> Bytes {

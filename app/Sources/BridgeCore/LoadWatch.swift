@@ -47,6 +47,8 @@ struct LoadWatch {
     private struct Lookup {
         let path: String
         let since: TimeInterval
+        /// Whether the link dropped meanwhile, so it says nothing if the answer is late or never comes.
+        var isExcused = false
     }
 
     private var waiting: [NFS.Caller: Lookup] = [:]
@@ -71,7 +73,7 @@ struct LoadWatch {
             let parent = given(sent)
             if last[player]?.answer == parent { last[player] = nil } // It was just in time.
             let path = (paths[parent] ?? "") + "/" + Self.readable(name)
-            guard waiting[caller]?.path != path else { return } // Asking again.
+            if let known = waiting[caller], known.path == path, !known.isExcused { return } // Asking again.
             waiting[caller] = Lookup(path: path, since: now)
         case .read(let sent, _, _, _):
             waiting[caller] = nil
@@ -100,7 +102,7 @@ struct LoadWatch {
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
             found[player, default: []].insert(reply.handle)
-            if reply.isFile, !isSlow(lookup, now) || now - lookup.since < Self.deckPatience {
+            if reply.isFile, now - lookup.since < max(Self.patience + roundTrip, Self.deckPatience) {
                 hasLoaded(player) // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
             } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
                 last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
@@ -115,6 +117,11 @@ struct LoadWatch {
         waiting[caller] = nil
     }
 
+    /// Answers that got lost with the link say nothing about the files. Some may only be late.
+    mutating func linkDropped() {
+        for caller in waiting.keys { waiting[caller]?.isExcused = true }
+    }
+
     /// Why a track isn't loading, if one isn't. The latest, if both players have one.
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
@@ -123,7 +130,9 @@ struct LoadWatch {
         return last.values.max { $0.since < $1.since }?.failure
     }
 
-    private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool { now - lookup.since >= Self.patience + roundTrip }
+    private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool {
+        !lookup.isExcused && now - lookup.since >= Self.patience + roundTrip
+    }
 
     /// The player found its track, or reads one that it had just looked up.
     /// Reading an older track says nothing. The bridge's own requests are for
