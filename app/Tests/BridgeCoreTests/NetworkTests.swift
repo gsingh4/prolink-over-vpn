@@ -157,18 +157,48 @@ final class LookupTests: XCTestCase {
     func testOptions() throws {
         XCTAssertEqual(try Options(["rekordbox", "--status-socket", "/s"]).statusSocket, "/s")
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--dhcp", "--interface", "en7"]).action,
-                       .decks(to: "pc", interface: "en7", dhcp: .on, record: nil, readAhead: false))
+                       .decks(DecksOptions(to: "pc", interface: "en7", dhcp: .on)))
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--dhcp", "auto", "--record", "f"]).action,
-                       .decks(to: "pc", interface: nil, dhcp: .auto, record: "f", readAhead: false))
+                       .decks(DecksOptions(to: "pc", dhcp: .auto, record: "f")))
         XCTAssertEqual(try Options(["decks", "--read-ahead", "--to", "pc"]).action,
-                       .decks(to: "pc", interface: nil, dhcp: nil, record: nil, readAhead: true))
+                       .decks(DecksOptions(to: "pc", readAhead: true)))
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--also", "mac"]).action,
-                       .decks(to: "pc", also: "mac", interface: nil, dhcp: nil, record: nil, readAhead: false))
+                       .decks(DecksOptions(to: "pc", also: "mac")))
         XCTAssertEqual(try Options(["decks", "--help"]).action, .help)
         for bad in [[], ["decks"], ["decks", "--to"], ["decks", "--to", "pc", "--dhcp", "maybe"],
                     ["rekordbox", "--to", "pc"], ["rekordbox", "--read-ahead"],
                     ["decks", "--to", "pc", "--read-ahead", "yes"], ["nope"]] {
             XCTAssertThrowsError(try Options(bad), "\(bad)")
+        }
+    }
+
+    /// Every combination of options survives being written and read back, and
+    /// the helper starts exactly those that don't record.
+    func testDecksOptionsAsArguments() throws {
+        var all: [DecksOptions] = []
+        for to in ["pc", ""] {
+            for also in [nil, "mac"] {
+                for interface in [nil, "en7"] {
+                    for dhcp in [nil, DecksSide.DHCPMode.on, .auto] {
+                        for record in [nil, "f"] {
+                            for readAhead in [false, true] {
+                                all.append(DecksOptions(to: to, also: also, interface: interface, dhcp: dhcp, record: record,
+                                                        readAhead: readAhead))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for options in all {
+            let arguments = options.arguments
+            XCTAssertEqual(try Options(arguments).action, .decks(options), "\(arguments)")
+            if options.record == nil {
+                XCTAssertEqual(try Options(request: arguments).action, .decks(options), "\(arguments)")
+            } else {
+                XCTAssertThrowsError(try Options(request: arguments), "\(arguments)")
+            }
+            XCTAssertThrowsError(try Options(request: arguments + ["--status-socket", "/s"]), "\(arguments)")
         }
     }
 }
