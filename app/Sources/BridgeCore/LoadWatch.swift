@@ -27,6 +27,8 @@ struct LoadWatch {
     private struct Lookup {
         let path: String
         let since: TimeInterval
+        /// Whether the link dropped meanwhile, so it says nothing if the answer is late or never comes.
+        var isExcused = false
     }
 
     private var waiting: [NFS.Caller: Lookup] = [:]
@@ -44,7 +46,7 @@ struct LoadWatch {
         case .lookup(let parent, let name, _):
             carryOn(with: parent)
             let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
-            guard waiting[caller] == nil else { return } // Asking again.
+            if let known = waiting[caller], !known.isExcused { return } // Asking again.
             waiting[caller] = Lookup(path: (paths[parent] ?? "") + "/" + Self.readable(name), since: now)
         case .read(let handle, _, _, _):
             carryOn(with: handle)
@@ -61,7 +63,7 @@ struct LoadWatch {
             paths[reply.handle] = lookup.path
             found.insert(reply.handle)
             // The deck may have given up by now. If it hasn't, it carries on.
-            if now - lookup.since >= Self.patience { last = (Self.blocked(lookup), now) }
+            if now - lookup.since >= Self.patience, !lookup.isExcused { last = (Self.blocked(lookup), now) }
         } else if NFS.status(udp.payload) == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
@@ -71,13 +73,15 @@ struct LoadWatch {
         }
     }
 
-    /// Answers that got lost with the link say nothing about the files.
-    mutating func linkDropped() { waiting = [:] }
+    /// Answers that got lost with the link say nothing about the files. Some may only be late.
+    mutating func linkDropped() {
+        for caller in waiting.keys { waiting[caller]?.isExcused = true }
+    }
 
     /// Why a track isn't loading, if one isn't.
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
-        if let slow = waiting.values.filter({ now - $0.since >= Self.patience }).max(by: { $0.since < $1.since }) {
+        if let slow = waiting.values.filter({ !$0.isExcused && now - $0.since >= Self.patience }).max(by: { $0.since < $1.since }) {
             return Self.blocked(slow)
         }
         return last.flatMap { now - $0.since < Self.memory ? $0.failure : nil }

@@ -56,6 +56,19 @@ final class StandInTests: XCTestCase {
     func testWhoeverLeftBeforeStaysGone() {
         standIn.heard(rekordbox, now: 2)
         XCTAssertEqual(repeated(from: 11.5, to: 20), [])
+        standIn.heard(status(0x0A, device: 1), now: 10) // Another one, at the same address.
+        standIn.heard(Sample.announcement(Sample.router, "CDJ-3000", ip: "10.77.83.60"), now: 2)
+        XCTAssertFalse(repeated(from: 11.5, to: 20).isEmpty)
+        XCTAssertNotNil(standIn.answer(Self.whoHas("10.77.83.183")))
+        XCTAssertNil(standIn.answer(Self.whoHas("10.77.83.60")))
+    }
+
+    func testTooManyDevicesDoNotPushOutTheRealOnes() {
+        standIn.heard(rekordbox, now: 9)
+        for number in 0 ..< 200 { standIn.heard(status(0x0A, device: UInt8(number)), now: 10) }
+        XCTAssertTrue(repeated(from: 11.5, to: 15).contains(rekordbox))
+        standIn.heard(status(0x29, device: 17), now: 30) // The others are long gone, so there's room.
+        XCTAssertEqual(standIn.due(now: 32, silence: 2, limit: 60), [status(0x29, device: 17)])
     }
 
     func testStopsWhenTheLinkIsBackOrGoneForGood() {

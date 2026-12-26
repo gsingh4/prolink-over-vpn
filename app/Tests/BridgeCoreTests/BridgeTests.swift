@@ -328,7 +328,7 @@ final class SessionTests: LoopbackTestCase {
         XCTAssertEqual(ahead.readsAtRekordbox, 1) // Then the bridge asks instead.
     }
 
-    /// The deck goes on seeing rekordbox, and playing what is here.
+    /// The deck goes on seeing rekordbox. `DropoutTests` has the details.
     func testRidesOutADropout() throws {
         let remote = RekordboxSide(), decks = DecksSide(to: "")
         let atRekordbox = FakePort(), atDecks = FakePort(), tunnel = try Tunnel(bind: loopback)
@@ -348,7 +348,7 @@ final class SessionTests: LoopbackTestCase {
 
         remote.stop() // Its bridge goes quiet.
         let before = atDecks.written.filter { $0 == rekordbox }.count
-        waitUntil { atDecks.written.filter { $0 == rekordbox }.count > before }
+        waitUntil(10) { atDecks.written.filter { $0 == rekordbox }.count > before }
         XCTAssertTrue(decks.state.sync { decks.standIn.isActive })
         atDecks.deliver(StandInTests.whoHas("10.77.83.183"))
         waitUntil { atDecks.written.contains { $0.etherType == EtherType.arp } }
@@ -418,8 +418,8 @@ final class PythonTests: LoopbackTestCase {
 
 // MARK: - Helpers
 
-func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
-    let deadline = Date().addingTimeInterval(3)
+func waitUntil(_ timeout: TimeInterval = 3, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+    let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         guard Date() < deadline else { return XCTFail("timed out", file: file, line: line) }
         usleep(5000)

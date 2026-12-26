@@ -404,6 +404,43 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertNil(readAhead.progress(of: 1))
     }
 
+    /// For 15 minutes, with only the parts that are here.
+    func testTrackPlaysOnThroughADropout() throws {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let side = DecksSide(to: "", readAhead: true), readAhead = side.readAhead!, cable = FakePort()
+        let toDeck = readAhead.toDeck, toRekordbox = readAhead.toRekordbox
+        let session = library(songs, readAhead)
+        session.upload = 60_000
+        load(songs[1], 1, session, port: 40001)
+        (readAhead.toDeck, readAhead.toRekordbox) = (toDeck, toRekordbox)
+
+        let peer = Endpoint(ip: IPv4("127.0.0.1")!, port: 9)
+        var now = session.now
+        side.port = cable
+        side.tunnel = try Tunnel(bind: Endpoint(ip: peer.ip, port: 0), peer: peer)
+        side.clock = { now }
+        side.tunnel!.clock = side.clock
+        side.state.sync {
+            _ = side.tunnel!.handle(Tunnel.magic + [Tunnel.Kind.helloReply.rawValue, 0, 0, 0, 0, 0], from: peer)
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183"))
+            for second in 1 ... 920 {
+                now += 1
+                side.fromPort(DatabaseSample.status(1, track: 1))
+                side.whileUp(now: now)
+                side.bridgeGap()
+                XCTAssertEqual(side.standIn.isActive, 2 ... 900 ~= second, "after \(second) s")
+                guard second == 600 else { continue }
+                XCTAssertTrue(0.01 ..< 1 ~= side.status().players.first?.fetched ?? 0)
+                let call = NFS.readCall(77, header: LinkSimulation.header, songs[1].handle, offset: 0, count: 8192)
+                side.fromPort(UDPPacket.build(from: Sample.deck, NFSSample.deckIP, 40001, to: Sample.remote, NFSSample.serverIP, NFS.port, call))
+            }
+        }
+        var buffer = FragmentBuffer()
+        let replies = cable.written.compactMap { buffer.add($0, now: 0, isOurs: { _, _ in false }).complete }
+            .filter { $0.destinationPort == 40001 }.compactMap { NFS.ReadReply($0.payload)?.data }
+        XCTAssertEqual(replies, [Bytes(songs[1].content[..<8192])])
+    }
+
     func testStopsFetchingATrackThatIsNoLongerLoaded() {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
         let readAhead = ReadAhead(), session = library(songs, readAhead)

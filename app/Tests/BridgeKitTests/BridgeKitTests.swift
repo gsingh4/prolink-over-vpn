@@ -86,6 +86,19 @@ final class SetHistoryTests: XCTestCase {
         }
     }
 
+    /// The rekordbox computer keeps showing the decks as they were, which isn't playing time.
+    func testDropoutDoesNotCountOnTheRekordboxSide() {
+        for (role, count) in [(Role.rekordbox, 0), (.decks, 1)] {
+            history = SetHistory(file: nil)
+            let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
+            for second in 0 ..< 60 {
+                now += 1
+                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, players: [player]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, count)
+        }
+    }
+
     func testTracklistOfAMix() {
         play(60, player(1, 1), player(2, 2, playing: false))
         play(20, player(1, 1), player(2, 2, onAir: false)) // Cueing it up.

@@ -114,8 +114,15 @@ Decks and rekordbox normally forget each other after a few quiet seconds, which
 stops the music. If the link goes quiet, each Mac now repeats the last regular
 messages from the other end, so the devices there still look connected. That lasts
 a minute, or 15 minutes on the decks side if part of a loaded track has been
-fetched ahead. Browsing and new tracks have to wait for the link. This has not been
-tried with real decks yet, and the Python bridge doesn't do it.
+fetched ahead. So after a minute, rekordbox may lose the decks even if they play on.
+
+- Music only keeps playing as far as it's already here. Without **Load tracks ahead**,
+  that's the little that the deck has read itself.
+- Browsing and new tracks have to wait for the link.
+- The Python bridge doesn't do this. If the other computer uses it, the decks still see
+  rekordbox, but rekordbox loses the decks after a few seconds.
+
+This has not been tried with real decks yet.
 
 ## Now playing and set history
 
