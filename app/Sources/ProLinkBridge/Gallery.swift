@@ -63,10 +63,11 @@ enum Gallery {
     private static func sampleModel(_ phase: Phase) -> AppModel {
         let defaults = UserDefaults(suiteName: "prolink-gallery")!
         defaults.removePersistentDomain(forName: "prolink-gallery")
-        let model = AppModel(bridge: Bridge(phase: phase) { _, _ in }, defaults: defaults,
+        let model = AppModel(bridge: Bridge(phase: phase, routes: ["100.64.0.1": .direct]) { _, _ in }, defaults: defaults,
                              peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
-                             ports: [EthernetPort(id: "en7", name: "USB LAN")], routes: ["100.64.0.1": .direct],
-                             history: SetHistory(file: nil, entries: history), playlist: playlist)
+                             ports: [EthernetPort(id: "en7", name: "USB LAN")],
+                             history: SetHistory(file: nil, entries: history))
+        model.bridge.prepare(playlist)
         model.role = .decks
         model.peerID = "studio"
         model.readsAhead = true
@@ -137,7 +138,7 @@ private struct StatusGallery: View {
             LazyVGrid(columns: [GridItem(.fixed(Size.menuWidth)), GridItem(.fixed(Size.menuWidth))],
                       alignment: .leading, spacing: Space.medium) {
                 ForEach(Array(Gallery.phases.enumerated()), id: \.offset) { _, phase in
-                    MenuHeader(summary: Summary(phase: phase, role: .decks, peer: "studio-mac"))
+                    MenuHeader(summary: Summary(phase: phase, settings: BridgeSettings(role: .decks, names: ["100.64.0.1": "studio-mac"])))
                 }
             }
         }

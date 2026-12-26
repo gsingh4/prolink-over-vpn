@@ -12,5 +12,6 @@ let package = Package(
         .executableTarget(name: "ProLinkBridge", dependencies: ["BridgeKit", "BridgeCore"]),
         .testTarget(name: "BridgeCoreTests", dependencies: ["BridgeCore"], resources: [.copy("golden.json")]),
         .testTarget(name: "BridgeKitTests", dependencies: ["BridgeKit", "BridgeCore", "prolink-bridge"]),
+        .testTarget(name: "ProLinkBridgeTests", dependencies: ["ProLinkBridge", "BridgeKit", "BridgeCore"]),
     ]
 )

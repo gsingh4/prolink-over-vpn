@@ -8,15 +8,19 @@ public struct BridgeSettings: Equatable {
     public var peerIP: String?
     /// A second rekordbox computer.
     public var otherIP: String?
+    /// What the rekordbox computers are called, by address. Only for showing.
+    public var names: [String: String]
     /// The Ethernet port the decks are on, or nil for whichever is connected.
     public var port: String?
     /// Whether to fetch tracks before the decks ask for them.
     public var readsAhead: Bool
 
-    public init(role: Role, peerIP: String? = nil, otherIP: String? = nil, port: String? = nil, readsAhead: Bool = false) {
+    public init(role: Role, peerIP: String? = nil, otherIP: String? = nil, names: [String: String] = [:], port: String? = nil,
+                readsAhead: Bool = false) {
         self.role = role
         self.peerIP = peerIP
         self.otherIP = otherIP
+        self.names = names
         self.port = port
         self.readsAhead = readsAhead
     }
@@ -46,11 +50,18 @@ public struct LogLine: Equatable, Identifiable {
     public let text: String
 }
 
-/// Starts and stops the bridge, and follows what it reports.
+/// Starts and stops the bridge, and follows what it reports. Has whatever
+/// belongs to one connection, and drops it when that ends for any reason.
 public final class Bridge: ObservableObject {
     public typealias Launcher = (_ arguments: [String], _ done: @escaping (LaunchResult) -> Void) -> Void
 
     @Published public private(set) var phase: Phase = .off
+    /// What this connection was started with, or nil without one.
+    @Published public private(set) var settings: BridgeSettings?
+    /// How Tailscale reaches the other computers, by address, while they're linked.
+    @Published public private(set) var routes: [String: Route] = [:]
+    /// The playlist to have ready before a set. Outlasts a connection: each new one gets it.
+    @Published public private(set) var playlist: Playlist?
     @Published public private(set) var log: [LogLine] = []
     /// Called with every status, even if nothing changed.
     public var onStatus: (BridgeStatus) -> Void = { _ in }
@@ -59,6 +70,7 @@ public final class Bridge: ObservableObject {
     @Published public private(set) var asksPassword = true
     private let launch: Launcher
     private let helper: () -> NSXPCConnection?
+    private let findRoutes: ([String]) -> [String: Route]
     private let timeout: TimeInterval, helperTimeout: TimeInterval
     /// Counts the times the user connected.
     private var attempt = 0
@@ -68,14 +80,21 @@ public final class Bridge: ObservableObject {
     private var lastError: String?
     private var nextLine = 0
     private var hasReported = false
+    private var hasSentPlaylist = false
+    private var linkedIPs: [String] = []
+    private var routeTimer: Timer?
 
     /// `timeout` is how long the bridge has to report in once it has been launched.
     /// `helper` gives a connection to the helper if it's ready, which saves launching.
     /// If that doesn't answer within `helperTimeout`, the bridge is launched after all.
-    /// `phase` is only for showing sample states.
-    public init(timeout: TimeInterval = 15, phase: Phase = .off, helper: @escaping () -> NSXPCConnection? = { nil },
-                helperTimeout: TimeInterval = 5, launch: @escaping Launcher) {
+    /// `findRoutes` looks up how Tailscale reaches some addresses. It can take a while.
+    /// `phase` and `routes` are only for showing sample states.
+    public init(timeout: TimeInterval = 15, phase: Phase = .off, routes: [String: Route] = [:],
+                helper: @escaping () -> NSXPCConnection? = { nil }, helperTimeout: TimeInterval = 5,
+                findRoutes: @escaping ([String]) -> [String: Route] = { _ in [:] }, launch: @escaping Launcher) {
         self.phase = phase
+        self.routes = routes
+        self.findRoutes = findRoutes
         self.timeout = timeout
         self.helperTimeout = helperTimeout
         self.launch = launch
@@ -87,6 +106,8 @@ public final class Bridge: ObservableObject {
         attempt += 1
         lastError = nil
         hasReported = false
+        hasSentPlaylist = false
+        self.settings = settings
         let connection = helper(), attempt = attempt, helperTimeout = helperTimeout
         asksPassword = connection == nil
         phase = .starting
@@ -111,8 +132,7 @@ public final class Bridge: ObservableObject {
     private func start(_ settings: BridgeSettings, _ served: StatusSocket? = nil) {
         let socket: StatusSocket
         do { socket = try served ?? StatusSocket() } catch {
-            phase = .failed("Can't open a connection to the bridge: \(error.localizedDescription)")
-            return
+            return end(.failed("Can't open a connection to the bridge: \(error.localizedDescription)"))
         }
         self.socket = socket
         socket.start(onMessage: { [weak self, weak socket] message in
@@ -140,7 +160,25 @@ public final class Bridge: ObservableObject {
     /// Shows why it can't even try to connect.
     public func fail(_ message: String) { if !phase.isActive { phase = .failed(message) } }
 
-    public func send(_ command: BridgeCommand) { socket?.send(command) }
+    /// Has the bridge fetch these tracks to this Mac, now or once there is one. Nil means stop.
+    public func prepare(_ playlist: Playlist?) {
+        self.playlist = playlist
+        hasSentPlaylist = false
+        if playlist == nil { send(.prepare([])) } else if case .running = phase { sendPlaylist() }
+    }
+
+    public func removePreparedTracks() {
+        playlist = nil
+        send(.removePrepared)
+    }
+
+    private func sendPlaylist() {
+        guard let playlist, !hasSentPlaylist else { return }
+        hasSentPlaylist = true
+        send(.prepare(playlist.tracks.map(\.path)))
+    }
+
+    func send(_ command: BridgeCommand) { socket?.send(command) }
 
     public func disconnect() {
         guard phase.isActive else { return }
@@ -153,7 +191,32 @@ public final class Bridge: ObservableObject {
         ending?.close()
         helperAnswered?.signal() // If it's still waiting. A bridge that starts later finds the connection closed.
         helperAnswered = nil
+        settings = nil
+        follow([])
         self.phase = phase
+    }
+
+    /// Keeps up with the routes to these computers.
+    private func follow(_ ips: [String]) {
+        guard ips != linkedIPs else { return }
+        linkedIPs = ips
+        routes = routes.filter { ips.contains($0.key) }
+        routeTimer?.invalidate()
+        guard !ips.isEmpty else { return }
+        updateRoutes()
+        routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.updateRoutes() }
+    }
+
+    /// Asks here, because Tailscale may not answer the bridge, which runs as root.
+    private func updateRoutes() {
+        let ips = linkedIPs, findRoutes = findRoutes
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let routes = findRoutes(ips)
+            DispatchQueue.main.async {
+                guard let self, ips == self.linkedIPs, routes != self.routes else { return } // They may have changed meanwhile.
+                self.routes = routes
+            }
+        }
     }
 
     private func receive(_ message: BridgeMessage) {
@@ -161,7 +224,9 @@ public final class Bridge: ObservableObject {
         switch message {
         case .status(let status):
             if phase != .running(status) { phase = .running(status) }
+            follow(!status.up ? [] : status.links.isEmpty ? [status.peer].compactMap { $0 } : status.links.filter(\.up).map(\.ip))
             onStatus(status)
+            sendPlaylist()
         case .log(let time, let text):
             log.append(LogLine(id: nextLine, time: time, text: text))
             nextLine += 1

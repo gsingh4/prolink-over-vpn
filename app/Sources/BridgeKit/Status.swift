@@ -42,11 +42,10 @@ public struct Summary: Equatable {
         self.detail = detail
     }
 
-    /// `names` has the rekordbox computers by address, if there are several.
-    public init(phase: Phase, role: Role?, peer: String?, names: [String: String] = [:], asksPassword: Bool = true) {
-        let all = names.values.sorted()
-        let other = all.count > 1 ? ListFormatter.localizedString(byJoining: all) : peer ?? "the other computer"
-        let role = role ?? .decks
+    /// `settings` are those of the connection, or for the next one.
+    public init(phase: Phase, settings: BridgeSettings?, asksPassword: Bool = true) {
+        let names = settings?.names ?? [:], role = settings?.role ?? .decks
+        let other = names.isEmpty ? "the other computer" : ListFormatter.localizedString(byJoining: names.values.sorted())
         switch phase {
         case .needsSetup:
             self.init(.idle, "Not set up yet", "Choose what this Mac does in Settings.")
