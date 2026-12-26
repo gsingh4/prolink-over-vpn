@@ -442,7 +442,9 @@ class Tunnel:
         self.peer_version = None
         self.sent = self.received = 0
         self.partial = {}
-        self.sequence = 0
+        # Starts anywhere, so that the other side notices when this one starts
+        # again.
+        self.sequence = int.from_bytes(os.urandom(4), "big")
         self.lock = threading.Lock()
 
     @property
