@@ -615,6 +615,7 @@ final class ReadAhead {
         cachedBytes -= file.blocks.values.reduce(0) { $0 + $1.count }
         file.blocks = [:]
         file.requested = []
+        if let writer = file.writer, writer.isComplete { _ = writer.finish() } // It's all here, so it's worth keeping.
         file.stopWriting()
         requests = requests.filter { $0.value.file != id }
         held.removeAll { $0.file == id }

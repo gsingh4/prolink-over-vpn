@@ -872,6 +872,36 @@ final class ReadAheadTests: XCTestCase {
         }
     }
 
+    /// The last piece can arrive just before the list changes, when saving hasn't even begun.
+    func testKeepsATrackThatIsAllHereWhenTheListChanges() throws {
+        for isNewConnection in [false, true] {
+            var unsaved = 0
+            for step in 0 ..< 60 {
+                let songs = album(2, size: 20_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+                let store = newStore(), whole = Data(songs[1].content)
+                readAhead.store = store
+                func files(_ kind: String) -> [Data] {
+                    let all = try? FileManager.default.contentsOfDirectory(at: store.folder, includingPropertiesForKeys: nil)
+                    return (all ?? []).filter { $0.pathExtension == kind }.compactMap { try? Data(contentsOf: $0) }
+                }
+                var isAllHere = false
+                session.after(Double(step) * 0.005) {
+                    isAllHere = files("part") == [whole]
+                    if isNewConnection { self.newConnection(readAhead, session) }
+                    readAhead.prepare([])
+                }
+                readAhead.prepare(["/Music/Söng 1"])
+                idle(session, 1)
+                XCTAssertEqual(files("part"), [])
+                guard isAllHere else { continue }
+                unsaved += 1
+                let saved = try FileManager.default.contentsOfDirectory(at: store.folder, includingPropertiesForKeys: nil)
+                XCTAssertEqual(try saved.map { try Data(contentsOf: $0) }, [whole], "after \(step * 5) ms")
+            }
+            XCTAssertGreaterThan(unsaved, 0) // Or this has tested nothing.
+        }
+    }
+
     func testRemovingTracksIncludesTheOneBeingSaved() throws {
         let songs = album(2, size: 300_000), readAhead = ReadAhead(), session = library(songs, readAhead)
         let store = newStore(), queue = DispatchQueue(label: "disk")
