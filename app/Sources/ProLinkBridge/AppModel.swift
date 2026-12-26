@@ -33,9 +33,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var usedSettings: BridgeSettings?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
-         route: Route? = nil, history: SetHistory = SetHistory(file: nil)) {
+         route: Route? = nil, history: SetHistory = SetHistory(file: nil), playlist: Playlist? = nil) {
         self.bridge = bridge
         self.history = history
+        self.playlist = playlist
         self.defaults = defaults
         readsAhead = defaults.bool(forKey: "readsAhead")
         self.peers = peers
@@ -47,7 +48,10 @@ final class AppModel: ObservableObject {
         if self.peers.isEmpty, let id = peerID, let ip = defaults.string(forKey: "peerIP") {
             self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
         }
-        bridge.onStatus = { [weak self] in self?.history.update($0, role: self?.usedSettings?.role) }
+        bridge.onStatus = { [weak self] in
+            self?.history.update($0, role: self?.usedSettings?.role)
+            self?.sendPlaylist()
+        }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         linkChanges = bridge.$phase.dropFirst().map { phase -> String? in
             if case .running(let status) = phase, status.up { return status.peer }
@@ -92,6 +96,42 @@ final class AppModel: ObservableObject {
         return []
     }
 
+    /// What the running bridge last reported.
+    var status: BridgeStatus? {
+        if case .running(let status) = phase { return status }
+        return nil
+    }
+
+    /// Whether the running bridge can prepare tracks, or the next one will.
+    var preparesTracks: Bool { usedSettings?.readsAhead ?? readsAhead }
+
+    /// The playlist to have ready before a set.
+    @Published private(set) var playlist: Playlist?
+    private var hasSentPlaylist = false
+
+    var missingTracks: [String] {
+        let missing = Set(status?.preparation?.missing ?? [])
+        return playlist?.tracks.filter { missing.contains($0.path) }.map(\.name) ?? []
+    }
+
+    func prepare(_ playlist: Playlist?) {
+        self.playlist = playlist
+        hasSentPlaylist = false
+        if playlist == nil { bridge.send(.prepare([])) } else if status != nil { sendPlaylist() }
+    }
+
+    func removePreparedTracks() {
+        playlist = nil
+        bridge.send(.removePrepared)
+    }
+
+    /// Once for each connection.
+    private func sendPlaylist() {
+        guard let playlist, !hasSentPlaylist else { return }
+        hasSentPlaylist = true
+        bridge.send(.prepare(playlist.tracks.map(\.path)))
+    }
+
     /// How the link is doing, while there is one.
     var link: LinkQuality? {
         guard case .running(let status) = phase, status.up else { return nil }
@@ -103,6 +143,7 @@ final class AppModel: ObservableObject {
     func connect() {
         guard let settings else { return }
         usedSettings = settings
+        hasSentPlaylist = false
         history.start()
         bridge.connect(settings)
     }

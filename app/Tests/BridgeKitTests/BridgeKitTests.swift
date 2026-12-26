@@ -32,6 +32,35 @@ final class SummaryTests: XCTestCase {
         XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
+    func testReadsAPlaylistFromRekordbox() throws {
+        let text = "\u{FEFF}#EXTM3U\r\n#EXTINF:210,An Artist - A Title, Part 2\r\n/Users/dj/Music/A Title.mp3\r\n"
+            + "\r\n/Volumes/SSD/B.wav\r\n/Volumes/SSD/B.wav\r\nfile:///Music/C%20D.aiff\r\nE.mp3"
+        XCTAssertEqual(try Playlist.tracks(in: text), [
+            .init(path: "/Users/dj/Music/A Title.mp3", name: "An Artist - A Title, Part 2"),
+            .init(path: "/Volumes/SSD/B.wav", name: "B"), .init(path: "/Music/C D.aiff", name: "C D"),
+            .init(path: "E.mp3", name: "E"), // It'll show up as not found.
+        ])
+        for text in ["", "#EXTM3U\n", "C:\\Music\\A.mp3"] { XCTAssertThrowsError(try Playlist.tracks(in: text)) }
+    }
+
+    func testPreparationInWords() {
+        let playlist = Playlist(name: "Saturday", tracks: (1 ... 4).map { .init(path: "/\($0)", name: "\($0)") })
+        func summary(_ preparation: BridgeStatus.Preparation?, up: Bool = true, ahead: Bool = true) -> PreparationSummary {
+            PreparationSummary(playlist, readsAhead: ahead, status: BridgeStatus(up: up, preparation: preparation))
+        }
+        XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: nil).detail, "Connect to start.")
+        XCTAssertTrue(summary(nil, ahead: false).detail.hasPrefix("Turn on Load tracks ahead"))
+        XCTAssertEqual(summary(.init(total: 4, ready: 0, isWaiting: true)).detail, "Load any track from rekordbox on a deck to start.")
+        let half = summary(.init(total: 4, ready: 1, missing: ["/2"]))
+        XCTAssertEqual(half.title, "1 of 4 tracks ready")
+        XCTAssertEqual(half.progress, 0.5)
+        XCTAssertNil(summary(.init(total: 4, ready: 1), up: false).progress)
+        XCTAssertEqual(summary(.init(total: 4, ready: 4)).detail, "They load from this Mac now.")
+        XCTAssertEqual(summary(.init(total: 4, ready: 3, missing: ["/2"])).detail, "rekordbox couldn't open the rest.")
+        XCTAssertTrue(summary(.init(total: 4, ready: 3, isFull: true)).detail.hasPrefix("There isn't room"))
+        XCTAssertTrue(summary(.init(total: 4, ready: 3, hasDiskError: true)).detail.hasPrefix("This Mac couldn't save"))
+    }
+
     func testDropoutInWords() {
         let full = BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: 1)
         let summaries = [[], [full]].map {
@@ -285,6 +314,55 @@ final class BridgeTests: XCTestCase {
         bridge.$phase.sink { if condition($0) { reached.fulfill() } }.store(in: &observers)
         wait(for: [reached], timeout: 10)
         observers = []
+    }
+
+    func testAppsCommandsReachTheBridge() {
+        let commands: [BridgeCommand] = [.prepare((0 ..< 5000).map { "/Music/Söng \($0)\n.mp3" }), .prepare([]), .removePrepared]
+        let arrived = expectation(description: "commands")
+        var received: [BridgeCommand] = [], feed: StatusFeed?
+        let bridge = bridge {
+            feed = $0
+            $0.onCommand = {
+                received.append($0)
+                if received.count == commands.count { arrived.fulfill() }
+            }
+            $0.whenAppCloses {}
+            $0.send(.status(BridgeStatus(up: false)))
+        }
+        bridge.connect(BridgeSettings(role: .decks))
+        wait(bridge) { $0 != .starting }
+        commands.forEach(bridge.send)
+        wait(for: [arrived], timeout: 10)
+        XCTAssertEqual(received, commands)
+        bridge.disconnect()
+        bridge.send(.removePrepared) // Nobody there, and no crash.
+        withExtendedLifetime(feed) {}
+    }
+
+    /// The bridge may be busy for a while. Then the command waits, all of it.
+    func testCommandWaitsForABusyBridge() throws {
+        let socket = try StatusSocket()
+        socket.start(onMessage: { _ in }, onClose: {})
+        let bridge = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(bridge) }
+        XCTAssertEqual(UnixSocket.withAddress(socket.path) { connect(bridge, $0, $1) }, 0)
+        Thread.sleep(forTimeInterval: 0.5) // Until the socket has noticed.
+        let commands: [BridgeCommand] = [.prepare((0 ..< 20000).map { "/Music/\($0).mp3" }), .removePrepared]
+        commands.forEach(socket.send)
+        Thread.sleep(forTimeInterval: 1)
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 65536)
+        while data.filter({ $0 == 0x0A }).count < 2 {
+            var ready = pollfd(fd: bridge, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, 3000) > 0 else { return XCTFail("only \(data.count) bytes came") }
+            data.append(contentsOf: buffer[..<max(read(bridge, &buffer, buffer.count), 0)])
+        }
+        XCTAssertEqual(data.split(separator: 0x0A).compactMap { BridgeCommand(line: Data($0)) }, commands)
+
+        commands.forEach(socket.send) // Nobody reads these, but it can still be closed.
+        Thread.sleep(forTimeInterval: 0.3)
+        let start = Date()
+        socket.close()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
     }
 
     func testFollowsStatusThenTellsTheBridgeToStop() {

@@ -72,12 +72,16 @@ these, not literal values.
 ![Settings, dark](settings-dark.png)
 ![Set, light](set-light.png)
 ![Set, dark](set-dark.png)
+![Prepare, light](prepare-light.png)
+![Prepare, dark](prepare-dark.png)
 
 - **General** has the status and main action first, then the choices. Hide
   choices that don't apply: only the Mac wired to the decks picks a computer.
   Anything experimental is off by default, and says so underneath.
 - **Set** is what's playing, then the tracklists, newest first. The menu lists
   the players too, but without the tempo, which changes all the time.
+- **Prepare** fetches a playlist before a set. It says what to do next, like the
+  status summary, and shows a progress bar only while tracks are arriving.
 - **Activity** is the full log, for working out a problem.
 - Changes save at once. If the link is running, say that it needs reconnecting.
 
