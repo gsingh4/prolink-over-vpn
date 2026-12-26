@@ -23,8 +23,8 @@ final class ReadAhead {
     static let mostRequests = 16.0, fewestRequests = 2.0
     /// How long a track is still fetched after a deck last read it.
     static let interest: TimeInterval = 10
-    /// How long to answer lookups from memory. Files can change, so not for
-    /// long, and only once for the file itself: the next load asks again.
+    /// How long to answer lookups of folders from memory. rekordbox answers the
+    /// one for the file itself, because that shows if it has been replaced.
     static let freshness: TimeInterval = 10
 
     var toDeck: (Bytes) -> Void = { _ in }
@@ -67,7 +67,7 @@ final class ReadAhead {
     private var searches: [UInt32: Search] = [:]
     /// The paths we've looked for lately.
     private var searched: [Location.Key: TimeInterval] = [:]
-    /// What our own lookups found.
+    /// The folders that our own lookups found.
     private var found: [Place: Found] = [:]
     /// Tracks to have on disk before they're needed.
     private var plan: Plan?
@@ -110,19 +110,14 @@ final class ReadAhead {
             let way = (ways[FileID(server: route.serverIP, handle: parent)] ?? []) + [name]
             if let known = found[place], now - known.since < Self.freshness {
                 if let reply = NFS.LookupReply(known.reply) {
-                    let id = FileID(server: route.serverIP, handle: reply.handle)
-                    deckFound(way, id, route.pair)
-                    if let file = files[id] {
-                        retry(file, size: reply.identity.size)
-                        found[place] = nil
-                    }
+                    deckFound(way, FileID(server: route.serverIP, handle: reply.handle), route.pair)
                 }
                 packetID &+= 1
                 UDPPacket.fragments(from: route.server, route.serverIP, NFS.port, to: route.deck, route.deckIP, caller.port,
                                     Bytes(call.transaction) + known.reply.dropFirst(4), id: packetID).forEach(toDeck)
                 return
             }
-            forwarded[caller] = Forwarded(call: .lookup(way), since: now)
+            forwarded[caller] = Forwarded(call: .lookup(place, way), since: now)
             toRekordbox(frame)
         case .read(let handle, let offset, let count, let header):
             let read = Read(caller: caller, route: route, file: FileID(server: route.serverIP, handle: handle),
@@ -132,7 +127,7 @@ final class ReadAhead {
     }
 
     func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
-        for item in database.items(in: frame) where item.kind == DatabaseStreams.Item.path {
+        for item in database.items(in: frame) where item.isPath {
             if let route = Route(reply: frame) { hear(Location(track: item.id, path: item.text, route: route, since: now), now: now) }
         }
         let result = fragments.add(frame, now: now, isOurs: { $0 == NFS.port && $1 == Self.ownPort })
@@ -251,19 +246,21 @@ final class ReadAhead {
             return
         }
         let server = search.route.serverIP
-        found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
         var next = search
         (next.names, next.parent, next.attempt) = (search.names.dropFirst(), reply.handle, 0)
-        if !next.names.isEmpty { return look(next, now: now) }
+        if !next.names.isEmpty {
+            found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
+            return look(next, now: now)
+        }
 
         let id = FileID(server: server, handle: reply.handle)
         if let known = files[id]?.identity, known != reply.identity {
             forget(id)
             forgetLookups(on: server) // Another name may still stand for what this was.
-            found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
         }
         let file = files[id] ?? File()
         files[id] = file
+        file.place = Place(server: server, parent: search.parent, name: name)
         if !search.isForPlan { remember(search.location, id) }
         let key = TrackStore.Key(path: search.location.path, reply.identity)
         if file.stored == nil, let stored = store?.track(key) {
@@ -506,10 +503,11 @@ final class ReadAhead {
             store(reply, in: read.file, at: read.offset)
             answerHeld()
             fetchMore(now: now)
-        case .lookup(let way):
+        case .lookup(let place, let way):
             guard let found = NFS.LookupReply(datagram.payload) else { return }
             let id = FileID(server: datagram.source, handle: found.handle)
             deckFound(way, id, Pair(server: datagram.source, deck: datagram.destination))
+            forgetReplaced(by: id, at: place)
             guard let file = files[id], let known = file.identity else { return }
             if known != found.identity {
                 forget(id)
@@ -589,6 +587,11 @@ final class ReadAhead {
         found = found.filter { $0.key.server != server }
     }
 
+    /// There is another file with this name now. The old one would only hold up the new one, unless a deck still has it.
+    private func forgetReplaced(by id: FileID, at place: Place) {
+        for (old, file) in files where old != id && file.place == place && !file.isOpen { forget(old) }
+    }
+
     private func forget(_ id: FileID) {
         let waiting = held.filter { $0.file == id }
         drop(id)
@@ -630,6 +633,8 @@ final class ReadAhead {
         var lastRead = -TimeInterval.infinity
         /// Whether a deck has read from it since we last found it.
         var isOpen = false
+        /// Where the head start found it.
+        var place: Place?
         /// Whether to leave it to rekordbox.
         var isBroken = false
         /// Whether to fetch it even if no deck has asked for it.
@@ -778,8 +783,8 @@ final class ReadAhead {
     private struct Forwarded {
         enum Call {
             case read(Read)
-            /// The way to what the deck looks up.
-            case lookup([String])
+            /// What the deck looks up, and the way to it.
+            case lookup(Place, [String])
         }
 
         let call: Call

@@ -39,37 +39,52 @@ public final class SetHistory: ObservableObject {
     static let enough: TimeInterval = 30
     /// A longer pause starts a new set.
     static let pause: TimeInterval = 3600
-    private static let mostEntries = 5000
+    static let mostEntries = 5000
+    /// How long a player can be missing while connected, such as just after a dropout.
+    private static let grace: TimeInterval = 10
 
     @Published public private(set) var entries: [Entry] = []
+    /// Why the history isn't being kept, if it isn't.
+    @Published public private(set) var problem: String?
 
     private struct Playing {
         let track: UInt32
         let isFromRekordbox: Bool
         var started: Date?
         var heard: TimeInterval = 0
+        var last: Date?
+        var missing: TimeInterval = 0
         var entry: UUID?
     }
 
-    private let file: URL?
+    private var file: URL?
     private var playing: [Int: Playing] = [:]
     private var lastUpdate: Date?
     private var lastSave = Date.distantPast
     private var isDirty = false
-    /// Whether the mixer says what can be heard. If not, playing has to do.
-    private var knowsOnAir = false
+    /// When the mixer last said that something can be heard. If it never does, playing has to do.
+    private var lastOnAir: Date?
 
     /// `file` is where to keep it, or nil to forget it afterwards.
     public init(file: URL?, entries: [Entry] = []) {
         self.file = file
         self.entries = entries
-        if let file, let data = try? Data(contentsOf: file) {
-            if let saved = try? JSONDecoder().decode([Entry].self, from: data) {
-                self.entries = saved
-            } else { // Don't write over something that might still be of use.
-                try? FileManager.default.moveItem(at: file, to: file.appendingPathExtension("unreadable"))
+        guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            self.entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: file))
+        } catch { // Don't write over something that might still be of use.
+            do { try FileManager.default.moveItem(at: file, to: Self.spare(file)) } catch {
+                self.file = nil
+                problem = "The old history can't be read or moved, so new tracks won't be kept: \(error.localizedDescription)"
             }
         }
+    }
+
+    private static func spare(_ file: URL) -> URL {
+        let first = file.appendingPathExtension("unreadable")
+        let others = (2...).lazy.map { first.appendingPathExtension("\($0)") }
+        return FileManager.default.fileExists(atPath: first.path)
+            ? others.first { !FileManager.default.fileExists(atPath: $0.path) }! : first
     }
 
     /// Newest first.
@@ -83,31 +98,42 @@ public final class SetHistory: ObservableObject {
         return sets.reversed().map(DJSet.init)
     }
 
-    /// Call with every status, which arrives once a second.
-    /// During a dropout, the rekordbox computer only knows what the decks did before it.
-    public func update(_ status: BridgeStatus, role: Role?, at now: Date = Date()) {
-        if status.isBridgingGap, role == .rekordbox { return }
-        update(status.players, at: now)
-    }
+    /// Call when connecting. The mixer may be another one, but a track that's
+    /// still playing is the same.
+    public func start() { lastOnAir = nil }
 
-    public func update(_ players: [BridgeStatus.Player], at now: Date = Date()) {
+    /// Call with every status, which arrives once a second.
+    public func update(_ status: BridgeStatus, role: Role?, at now: Date = Date()) {
         // Time that nobody was watching, such as a dropout, doesn't count.
         let passed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 2) } ?? 0
         lastUpdate = now
-        if players.contains(where: \.isOnAir) { knowsOnAir = true }
-        playing = playing.filter { number, _ in players.contains { $0.number == number } }
+        // Without a connection there are no players to see, but they may well play on. During a
+        // dropout, only the computer with the decks still sees them. The other one repeats what it knew.
+        if status.up || status.isBridgingGap && role != .rekordbox { update(status.players, passed, now) }
+        if isDirty, now.timeIntervalSince(lastSave) >= 30 { save(at: now) }
+    }
+
+    private func update(_ players: [BridgeStatus.Player], _ passed: TimeInterval, _ now: Date) {
+        if players.contains(where: \.isOnAir) { lastOnAir = now }
+        let knowsOnAir = lastOnAir.map { now.timeIntervalSince($0) <= Self.pause } ?? false
+        for number in playing.keys where !players.contains(where: { $0.number == number }) { playing[number]!.missing += passed }
+        playing = playing.filter { $0.value.missing <= Self.grace }
         for player in players {
             var state = playing[player.number] ?? Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
             if state.track != player.track || state.isFromRekordbox != player.isFromRekordbox {
                 state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
             }
+            state.missing = 0
             if player.isPlaying, player.isOnAir || !knowsOnAir {
+                if let last = state.last, now.timeIntervalSince(last) > Self.pause { // That was another set.
+                    state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
+                }
+                state.last = now
                 if state.started == nil { state.started = now } else { state.heard += passed }
                 hear(player, &state, now)
             }
             playing[player.number] = state
         }
-        if isDirty, now.timeIntervalSince(lastSave) >= 30 { save(at: now) }
     }
 
     private func hear(_ player: BridgeStatus.Player, _ state: inout Playing, _ now: Date) {
@@ -136,7 +162,13 @@ public final class SetHistory: ObservableObject {
     private func save(at now: Date) {
         (isDirty, lastSave) = (false, now)
         guard let file else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(entries).write(to: file, options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(entries).write(to: file, options: .atomic)
+            if problem != nil { problem = nil }
+        } catch {
+            isDirty = true // Tries again in a while.
+            problem = "The history can't be saved: \(error.localizedDescription)"
+        }
     }
 }

@@ -143,6 +143,7 @@ final class Tunnel {
     func handle(_ data: Bytes, from sender: Endpoint) -> Bytes? {
         guard data.starts(with: Self.magic), let number = data.uint32(at: 4),
               accepts(sender, isHello: data[2] == Kind.hello.rawValue) else { return nil }
+        if !isUp { meter.forgetNumbers() }
         lastHeard = clock()
         let body = Bytes(data.dropFirst(Self.headerSize))
         switch Kind(rawValue: data[2]) {
