@@ -74,3 +74,14 @@ struct DeviceList: View {
         }
     }
 }
+
+/// How good the link is.
+struct LinkDetails: View {
+    let link: LinkQuality
+
+    var body: some View {
+        ForEach(link.rows, id: \.title) { row in
+            LabeledContent(row.title) { Text(row.value).monospacedDigit() }
+        }
+    }
+}

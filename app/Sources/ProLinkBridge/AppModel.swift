@@ -22,14 +22,18 @@ final class AppModel: ObservableObject {
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
     @Published private(set) var loginItemError: String?
+    private var foundRoute: Route?
+    private var routeTimer: Timer?
     /// What the running bridge was started with.
     @Published private(set) var usedSettings: BridgeSettings?
 
-    init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = []) {
+    init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
+         route: Route? = nil) {
         self.bridge = bridge
         self.defaults = defaults
         self.peers = peers
         self.ports = ports
+        foundRoute = route
         role = defaults.string(forKey: "role").flatMap(Role.init)
         peerID = defaults.string(forKey: "peerID")
         port = defaults.string(forKey: "port")
@@ -61,9 +65,10 @@ final class AppModel: ObservableObject {
         return []
     }
 
-    var delay: Int? {
-        if case .running(let status) = phase { return status.rtt }
-        return nil
+    /// How the link is doing, while there is one.
+    var link: LinkQuality? {
+        guard case .running(let status) = phase, status.up else { return nil }
+        return LinkQuality(status, route: foundRoute)
     }
 
     var needsReconnect: Bool { phase.isActive && usedSettings != nil && settings != usedSettings }
@@ -72,10 +77,27 @@ final class AppModel: ObservableObject {
         guard let settings else { return }
         usedSettings = settings
         bridge.connect(settings)
+        foundRoute = nil
+        routeTimer?.invalidate()
+        routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.findRoute() }
+    }
+
+    /// Asks Tailscale here, because it may not answer the bridge, which runs as root.
+    private func findRoute() {
+        guard case .running(let status) = phase, status.up, let ip = status.peer else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let route = Tailscale.current()?.route(to: ip)
+            DispatchQueue.main.async {
+                guard route != self.foundRoute else { return }
+                self.objectWillChange.send()
+                self.foundRoute = route
+            }
+        }
     }
 
     func disconnect() {
         bridge.disconnect()
+        routeTimer?.invalidate()
         usedSettings = nil
     }
 

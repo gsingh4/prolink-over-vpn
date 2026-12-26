@@ -28,7 +28,7 @@ enum Gallery {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             try save(StatusGallery(), appearance, folder.appendingPathComponent("status-\(name).png"))
-            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox]))
+            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, loss: 0, speed: 163_000, devices: [deck, rekordbox]))
             let settings = SettingsWindow(model: sampleModel(linked)).window!
             try save(settings, appearance, folder.appendingPathComponent("settings-\(name).png"))
         }
@@ -39,7 +39,7 @@ enum Gallery {
         defaults.removePersistentDomain(forName: "prolink-gallery")
         let model = AppModel(bridge: Bridge(phase: phase) { _, _ in }, defaults: defaults,
                              peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
-                             ports: [EthernetPort(id: "en7", name: "USB LAN")])
+                             ports: [EthernetPort(id: "en7", name: "USB LAN")], route: .direct)
         model.role = .decks
         model.peerID = "studio"
         return model

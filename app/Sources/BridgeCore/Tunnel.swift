@@ -101,6 +101,7 @@ final class Tunnel {
     private(set) var peerVersion: String?
     private(set) var sent = 0
     private(set) var received = 0
+    private(set) var meter = LinkMeter()
     private var lastHeard: TimeInterval?
     private var sequence: UInt32 = 0
     private var partial: [UInt32: [UInt8: Bytes]] = [:]
@@ -133,6 +134,7 @@ final class Tunnel {
                  Bytes(frame[start ..< min(start + Self.chunk, frame.count)]))
         }
         sent += frame.count
+        meter.sent(bytes: frame.count, now: clock())
     }
 
     /// The whole frame, if this datagram completes one.
@@ -150,6 +152,7 @@ final class Tunnel {
         case .frame:
             guard let frame = reassemble(fragment: data[3], number: number, body), !frame.isEmpty else { return nil }
             received += frame.count
+            meter.received(number, bytes: frame.count, now: clock())
             return frame
         case nil:
             break

@@ -127,6 +127,15 @@ final class LookupTests: XCTestCase {
         XCTAssertThrowsError(try Tailscale.find("nope", in: tailscale.peers))
     }
 
+    func testRouteToTheOtherComputer() throws {
+        let nodes = [("1", #""Active":true,"CurAddr":"1.2.3.4:41641","Relay":"iad""#), ("2", #""Active":true,"CurAddr":"","Relay":"iad""#),
+                     ("3", #""Active":false,"CurAddr":"","Relay":"iad""#), ("4", #""Online":true"#)]
+            .map { #""\#($0)":{"DNSName":"pc\#($0).","OS":"macOS","TailscaleIPs":["100.64.0.\#($0)"],\#($1)}"# }
+        let json = #"{"BackendState":"Running","Peer":{\#(nodes.joined(separator: ","))}}"#
+        let tailscale = try XCTUnwrap(Tailscale.parse(Data(json.utf8)))
+        XCTAssertEqual((1 ... 5).map { tailscale.route(to: "100.64.0.\($0)") }, [.direct, .relayed, nil, nil, nil])
+    }
+
     func testTailscaleThatIsStillStarting() {
         XCTAssertEqual(Tailscale.parse(Data(#"{"BackendState":"NoState","Peer":null}"#.utf8)),
                        Tailscale(isRunning: false, peers: []))
