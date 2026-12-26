@@ -583,6 +583,26 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(bridge.phase, .off)
     }
 
+    /// The request is on its way by then, so the bridge starts, but it's told to stop.
+    func testCancellingJustAfterTheHelperAnswered() {
+        let slow = SlowHelper(delay: 0), requested = DispatchSemaphore(value: 0), stopped = expectation(description: "bridge told to stop")
+        var request = Data()
+        slow.onStart = { connection in
+            request = connection.availableData
+            requested.signal()
+            while !connection.availableData.isEmpty {}
+            stopped.fulfill()
+        }
+        let bridge = Bridge(helper: slow.connect) { _, _ in XCTFail("asked for a password") }
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        XCTAssertEqual(requested.wait(timeout: .now() + 5), .success) // The app can't notice, as this holds up the main thread.
+        XCTAssertEqual(request, Data("[\"rekordbox\"]\n".utf8))
+        XCTAssertEqual(bridge.phase, .starting)
+        bridge.disconnect()
+        wait(for: [stopped], timeout: 5)
+        XCTAssertEqual(bridge.phase, .off)
+    }
+
     func testHelperRefusesOtherRequests() throws {
         let (server, connect) = try serve()
         for arguments in [["rehearse"], ["decks", "--to", "x", "--record", "/etc/x"], ["rekordbox", "--status-socket", "/tmp/x"]] {
