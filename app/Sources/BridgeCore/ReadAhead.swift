@@ -23,9 +23,8 @@ final class ReadAhead {
     static let mostRequests = 16.0, fewestRequests = 2.0
     /// How long a track is still fetched after a deck last read it.
     static let interest: TimeInterval = 10
-    /// How long to watch for a reply to a deck. Lookups can take minutes, because
-    /// macOS may ask someone for permission first, and missing one isn't safe.
-    static let readPatience: TimeInterval = 30, lookupPatience: TimeInterval = 600
+    /// How long to watch for rekordbox's reply to a deck's read.
+    static let readPatience: TimeInterval = 30
 
     var toDeck: (Bytes) -> Void = { _ in }
     var toRekordbox: (Bytes) -> Void = { _ in }
@@ -44,7 +43,7 @@ final class ReadAhead {
     private var requests: [UInt32: Request] = [:]
     /// Reads from decks that wait for one of our requests.
     private var held: [Read] = []
-    /// Reads and lookups from decks that rekordbox will answer.
+    /// Reads from decks that rekordbox will answer.
     private var forwarded: [Caller: Forwarded] = [:]
     private var fragments = FragmentBuffer()
     private var transaction = UInt32.random(in: 0 ... .max)
@@ -63,9 +62,6 @@ final class ReadAhead {
         switch call.kind {
         case .mount: // rekordbox may have restarted, and could reuse the same handles.
             for id in files.keys where id.server == route.serverIP { forget(id) }
-            toRekordbox(frame)
-        case .lookup where udp.destinationPort == NFS.port:
-            forwarded[caller] = Forwarded(read: nil, since: now)
             toRekordbox(frame)
         case .read(let handle, let offset, let count, let header) where udp.destinationPort == NFS.port:
             let read = Read(caller: caller, route: route, file: FileID(server: route.serverIP, handle: handle),
@@ -98,7 +94,7 @@ final class ReadAhead {
                 giveUp(on: request.file)
             }
         }
-        forwarded = forwarded.filter { now - $0.value.since < ($0.value.read == nil ? Self.lookupPatience : Self.readPatience) }
+        forwarded = forwarded.filter { now - $0.value.since < Self.readPatience }
         fragments.expire(now: now)
         fetchMore(now: now)
     }
@@ -219,16 +215,16 @@ final class ReadAhead {
 
     /// Learns from rekordbox's own replies to a deck.
     private func learn(from datagram: Datagram, now: TimeInterval) {
-        guard let transaction = datagram.payload.uint32(at: 0),
-              let call = forwarded.removeValue(forKey: Caller(deck: datagram.destination, port: datagram.destinationPort,
-                                                              transaction: transaction)) else { return }
-        if let read = call.read {
+        guard let transaction = datagram.payload.uint32(at: 0) else { return }
+        let caller = Caller(deck: datagram.destination, port: datagram.destinationPort, transaction: transaction)
+        if let read = forwarded.removeValue(forKey: caller)?.read {
             held.removeAll { $0.caller == read.caller }
             guard let reply = NFS.ReadReply(datagram.payload) else { return }
             store(reply, in: read.file, at: read.offset)
             answerHeld()
             fetchMore(now: now)
         } else if let found = NFS.LookupReply(datagram.payload) {
+            // However late, and whether or not the call was noticed: the deck goes by it, so this has to as well.
             let id = FileID(server: datagram.source, handle: found.handle)
             guard let file = files[id], let known = file.identity else { return }
             if known != found.identity { return forget(id) }
@@ -334,8 +330,7 @@ final class ReadAhead {
     }
 
     private struct Forwarded {
-        /// Nil for a lookup.
-        let read: Read?
+        let read: Read
         let since: TimeInterval
     }
 
@@ -460,7 +455,8 @@ enum NFS {
         init?(_ payload: Bytes) {
             guard let start = results(payload), let handle = payload.bytes(at: start, count: handleSize),
                   let attributes = payload.bytes(at: start + handleSize, count: attributesSize),
-                  let identity = Identity(attributes) else { return nil }
+                  let identity = Identity(attributes),
+                  payload.count == start + handleSize + attributesSize else { return nil } // Longer ones answer something else.
             (self.handle, self.identity) = (handle, identity)
         }
     }
@@ -526,7 +522,11 @@ struct FragmentBuffer {
             guard offset == whole.count else { return (pass, nil) }
             whole += part
         }
-        guard whole.count >= 8, let from = whole.uint16(at: 0), let to = whole.uint16(at: 2) else { return (pass, nil) }
+        guard 8 ... 0xFFFF ~= whole.count, let from = whole.uint16(at: 0), let to = whole.uint16(at: 2) else { return (pass, nil) }
+        // Parts of two packets with the same ID could fit together. Nobody asks for that data again once it's kept.
+        guard entry.parts.count == 1 || whole.uint16(at: 6) == 0 || UDPPacket.checksum(whole, source, destination) == 0 else {
+            return (pass, nil)
+        }
         return (pass, Datagram(source: source, destination: destination, sourcePort: from, destinationPort: to,
                                payload: Bytes(whole.dropFirst(8))))
     }
@@ -537,6 +537,12 @@ struct FragmentBuffer {
 }
 
 extension UDPPacket {
+    /// Over a whole UDP packet. If that already has its checksum, this is 0 when it's right.
+    static func checksum(_ packet: Bytes, _ source: IPv4, _ destination: IPv4) -> UInt16 {
+        checksum((source.bytes + destination.bytes + [0, 17] + Bytes(UInt16(packet.count)) + packet)
+            .padded(to: 12 + (packet.count + 1) & ~1))
+    }
+
     /// Like `build`, for a packet that may not fit in one frame. It has a real
     /// checksum, so that a deck notices if it mixes up two packets' fragments.
     static func fragments(from sourceMAC: MAC, _ source: IPv4, _ sourcePort: UInt16,
@@ -544,8 +550,7 @@ extension UDPPacket {
                           _ payload: Bytes, id: UInt16) -> [Bytes] {
         let length = Bytes(UInt16(8 + payload.count))
         var packet = Bytes(sourcePort) + Bytes(destinationPort) + length + [0, 0] + payload
-        let sum = checksum((source.bytes + destination.bytes + [0, 17] + length + packet)
-            .padded(to: 12 + (packet.count + 1) & ~1))
+        let sum = checksum(packet, source, destination)
         packet.overwrite(at: 6, with: Bytes(sum == 0 ? 0xFFFF : sum))
         let most = 1480
         return stride(from: 0, to: packet.count, by: most).map { offset in
