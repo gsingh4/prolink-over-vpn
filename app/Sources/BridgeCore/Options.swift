@@ -25,6 +25,7 @@ public struct Options: Equatable {
       --dhcp          give the decks addresses; use when their switch is not
                       connected to a router (auto: only if no router does it)
       --record FILE   save the traffic to a file, for troubleshooting
+                      (without the answers that --read-ahead gives itself)
       --read-ahead    experimental: fetch tracks before the decks ask for them
     rehearse          try the bridge on this Mac with a simulated CDJ
     """
