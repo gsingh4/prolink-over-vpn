@@ -26,28 +26,38 @@ struct LoadWatch {
 
     private struct Lookup {
         let path: String
+        let server: IPv4
         let since: TimeInterval
+    }
+
+    /// Computers use the same handles for different files.
+    private struct Place: Hashable {
+        let server: IPv4
+        let handle: Bytes
     }
 
     private var waiting: [NFS.Caller: Lookup] = [:]
     /// Paths of folders and files, by handle.
-    private var paths: [Bytes: String] = [:]
+    private var paths: [Place: String] = [:]
     /// Files and folders that were found, but not used yet.
-    private var found: Set<Bytes> = []
+    private var found: Set<Place> = []
     private var last: (failure: Failure, since: TimeInterval)?
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
-        guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload) else { return }
+        guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload), let server = IPv4(frame.bytes(at: 30, count: 4)) else { return }
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
-            (waiting, paths, found) = ([:], [:], [])
+            waiting = waiting.filter { $0.value.server != server }
+            paths = paths.filter { $0.key.server != server }
+            found = found.filter { $0.server != server }
         case .lookup(let parent, let name, _):
+            let parent = Place(server: server, handle: parent)
             carryOn(with: parent)
             let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
             guard waiting[caller] == nil else { return } // Asking again.
-            waiting[caller] = Lookup(path: (paths[parent] ?? "") + "/" + Self.readable(name), since: now)
+            waiting[caller] = Lookup(path: (paths[parent] ?? "") + "/" + Self.readable(name), server: server, since: now)
         case .read(let handle, _, _, _):
-            carryOn(with: handle)
+            carryOn(with: Place(server: server, handle: handle))
         }
     }
 
@@ -58,8 +68,9 @@ struct LoadWatch {
                                                                   transaction: transaction)) else { return }
         if let reply = NFS.LookupReply(udp.payload) {
             if paths.count > 5000 { (paths, found) = ([:], []) } // Decks start from the top for every track.
-            paths[reply.handle] = lookup.path
-            found.insert(reply.handle)
+            let place = Place(server: lookup.server, handle: reply.handle)
+            paths[place] = lookup.path
+            found.insert(place)
             // The deck may have given up by now. If it hasn't, it carries on.
             if now - lookup.since >= Self.patience { last = (Self.blocked(lookup), now) }
         } else if NFS.status(udp.payload) == NFS.notFound {
@@ -72,7 +83,9 @@ struct LoadWatch {
     }
 
     /// Answers that got lost with the link say nothing about the files.
-    mutating func linkDropped() { waiting = [:] }
+    mutating func linkDropped(to isGone: (IPv4) -> Bool = { _ in true }) {
+        if !waiting.isEmpty { waiting = waiting.filter { !isGone($0.value.server) } }
+    }
 
     /// Why a track isn't loading, if one isn't.
     mutating func failure(now: TimeInterval) -> Failure? {
@@ -85,8 +98,8 @@ struct LoadWatch {
 
     /// The deck used something that it had just looked up, so that load is
     /// still going. Its other player reading an older track says nothing.
-    private mutating func carryOn(with handle: Bytes) {
-        if found.remove(handle) != nil { last = nil }
+    private mutating func carryOn(with place: Place) {
+        if found.remove(place) != nil { last = nil }
     }
 
     private static func name(_ lookup: Lookup) -> String {

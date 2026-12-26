@@ -1,7 +1,7 @@
 import XCTest
 @testable import BridgeCore
 
-private let loopback = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
+let loopback = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
 
 extension Tunnel {
     /// Handles one datagram, and returns the frame if that completed one.
@@ -81,6 +81,10 @@ final class TunnelTests: LoopbackTestCase {
         XCTAssertEqual(side.problems().first?.code, .version)
         XCTAssertTrue(side.problems()[0].text.contains("version 1 or 2"))
     }
+}
+
+extension BridgeSide {
+    func fromTunnel(_ frame: Bytes) { fromTunnel(frame, links[0]) }
 }
 
 final class SideTests: XCTestCase {
@@ -349,7 +353,7 @@ final class SessionTests: LoopbackTestCase {
         remote.stop() // Its bridge goes quiet.
         let before = atDecks.written.filter { $0 == rekordbox }.count
         waitUntil { atDecks.written.filter { $0 == rekordbox }.count > before }
-        XCTAssertTrue(decks.state.sync { decks.standIn.isActive })
+        XCTAssertTrue(decks.state.sync { decks.links[0].standIn.isActive })
         atDecks.deliver(StandInTests.whoHas("10.77.83.183"))
         waitUntil { atDecks.written.contains { $0.etherType == EtherType.arp } }
         XCTAssertFalse(atRekordbox.written.contains { $0.etherType == EtherType.arp })

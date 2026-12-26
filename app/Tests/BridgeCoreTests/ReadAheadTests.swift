@@ -182,6 +182,13 @@ final class LinkSimulation {
     }
 }
 
+extension ReadAhead {
+    func progress(of track: UInt32) -> Double? { progress(of: .init(server: LinkSimulation.server.ip, number: track)) }
+    func keep(_ loaded: [UInt32], now: TimeInterval) {
+        keep(loaded.map { .init(server: LinkSimulation.server.ip, number: $0) }, now: now)
+    }
+}
+
 struct SeededRandom: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {

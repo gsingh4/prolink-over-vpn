@@ -26,6 +26,25 @@ final class SummaryTests: XCTestCase {
         XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
     }
 
+    func testTwoComputersInWords() {
+        let names = ["1": "ann-mac", "2": "ben-mac"], deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "3", kind: .deck)
+        func summary(_ first: BridgeStatus.Link, _ second: BridgeStatus.Link) -> Summary {
+            let status = BridgeStatus(up: first.up || second.up, isBridgingGap: first.isBridgingGap || second.isBridgingGap,
+                                      devices: [deck], links: [first, second])
+            return Summary(phase: .running(status), role: .decks, peer: "ann-mac", names: names)
+        }
+        let ann = BridgeStatus.Link(ip: "1", up: true, rtt: 12, loss: 0)
+        XCTAssertEqual(summary(ann, .init(ip: "2", up: true)).detail, "XDJ-XZ can play from ann-mac and ben-mac.")
+        XCTAssertEqual(summary(ann, .init(ip: "2", up: false, hasRekordbox: false)).detail,
+                       "XDJ-XZ can play from ann-mac. Waiting for ben-mac.")
+        XCTAssertEqual(summary(ann, .init(ip: "2", up: true, hasRekordbox: false)).detail,
+                       "XDJ-XZ can play from ann-mac. Open rekordbox on ben-mac.")
+        XCTAssertEqual(summary(ann, .init(ip: "2", up: false, isBridgingGap: true)).detail, "Reconnecting to ben-mac.")
+        XCTAssertEqual(summary(.init(ip: "1", up: false), .init(ip: "2", up: false)).title, "Looking for ann-mac and ben-mac…")
+        let rows = LinkQuality([ann, .init(ip: "2", up: false)], names: names, routes: ["1": .direct]).rows
+        XCTAssertEqual(rows, [.init(title: "ann-mac", value: "12 ms, no loss, direct"), .init(title: "ben-mac", value: "Not connected")])
+    }
+
     func testReadsAPlaylistFromRekordbox() throws {
         let text = "\u{FEFF}#EXTM3U\r\n#EXTINF:210,An Artist - A Title, Part 2\r\n/Users/dj/Music/A Title.mp3\r\n"
             + "\r\n/Volumes/SSD/B.wav\r\n/Volumes/SSD/B.wav\r\nfile:///Music/C%20D.aiff\r\nE.mp3"
@@ -95,6 +114,8 @@ final class SummaryTests: XCTestCase {
                        ["decks", "--to", "1.2.3.4", "--dhcp", "auto", "--interface", "en7", "--status-socket", "/s"])
         XCTAssertEqual(BridgeSettings(role: .decks, peerIP: "1.2.3.4", readsAhead: true).arguments(socket: "/s"),
                        ["decks", "--to", "1.2.3.4", "--dhcp", "auto", "--read-ahead", "--status-socket", "/s"])
+        XCTAssertEqual(BridgeSettings(role: .decks, peerIP: "1.2.3.4", otherIP: "5.6.7.8").arguments(),
+                       ["decks", "--to", "1.2.3.4", "--dhcp", "auto", "--also", "5.6.7.8"])
         XCTAssertFalse(BridgeSettings(role: .rekordbox, readsAhead: true).arguments(socket: "/s").contains("--read-ahead"))
     }
 }

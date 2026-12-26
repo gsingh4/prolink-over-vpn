@@ -38,5 +38,17 @@ struct DeckFilter {
         return DHCP.isQuery(udp) || ProLink.ports.contains(udp.destinationPort)
     }
 
+    func isRemote(_ mac: MAC) -> Bool { remotes.contains(mac) }
+
+    /// Whether one remote computer may send this to another: only what they
+    /// need to notice each other and agree on their numbers, never files.
+    func allowsBetweenRemotes(_ frame: Bytes) -> Bool {
+        guard let destination = frame.destination, let source = frame.source, !source.isMulticast, !hostMACs.contains(source),
+              !decks.contains(source), destination == .broadcast || remotes.contains(destination) else { return false }
+        if frame.etherType == EtherType.arp { return true }
+        guard let udp = UDPPacket(frame) else { return false }
+        return ProLink.ports.contains(udp.destinationPort) && udp.payload.starts(with: ProLink.magic)
+    }
+
     private static func isAllowed(_ type: UInt16) -> Bool { type == EtherType.ipv4 || type == EtherType.arp }
 }

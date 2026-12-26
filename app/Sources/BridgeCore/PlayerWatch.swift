@@ -6,6 +6,12 @@ import Foundation
 /// number, so its title comes from rekordbox's answers when a deck browses or
 /// loads. Use it on a side's `state` queue.
 struct PlayerWatch {
+    /// Each rekordbox numbers its tracks separately.
+    struct TrackID: Hashable {
+        let server: IPv4
+        let number: UInt32
+    }
+
     private struct Seen {
         var status: PlayerStatus
         let time: TimeInterval
@@ -17,10 +23,13 @@ struct PlayerWatch {
     }
 
     private var players: [Int: Seen] = [:]
-    private var tracks: [UInt32: Track] = [:]
+    private var tracks: [TrackID: Track] = [:]
+    /// Which address each device number of a rekordbox belongs to.
+    private var servers: [Int: IPv4] = [:]
+    private var latestServer: IPv4?
     private var streams = DatabaseStreams()
     /// The track that each answer is about, so its artist can be added.
-    private var subjects: [DatabaseStreams.Answer: UInt32] = [:]
+    private var subjects: [DatabaseStreams.Answer: TrackID] = [:]
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
         guard let udp = UDPPacket(frame), let status = PlayerStatus(udp) else { return }
@@ -28,16 +37,20 @@ struct PlayerWatch {
     }
 
     mutating func fromRekordbox(_ frame: Bytes) {
+        if let number = ProLink.number(frame), let udp = UDPPacket(frame) { servers[number] = udp.source }
+        guard let server = IPv4(frame.bytes(at: 26, count: 4)) else { return }
         for item in streams.items(in: frame) {
+            latestServer = server
+            let id = TrackID(server: server, number: item.id)
             // The low byte is what the item is, and the high byte what its second text is.
             switch (item.kind & 0xFF, item.kind >> 8) {
             case (0x04, let second):
-                if tracks.count > 5000 { tracks = tracks.filter { id, _ in players.values.contains { $0.status.track == id } } }
+                if tracks.count > 5000 { tracks = tracks.filter { id, _ in players.values.contains { $0.status.track == id.number } } }
                 if subjects.count > 100 { subjects = [:] }
-                subjects[item.answer] = item.id
+                subjects[item.answer] = id
                 guard !item.text.isEmpty else { break } // Sometimes it leaves out a title it gave before.
-                tracks[item.id, default: Track(title: "")].title = item.text
-                if second == 0x07, !item.secondText.isEmpty { tracks[item.id]?.artist = item.secondText }
+                tracks[id, default: Track(title: "")].title = item.text
+                if second == 0x07, !item.secondText.isEmpty { tracks[id]?.artist = item.secondText }
             case (0x07, 0):
                 if let track = subjects[item.answer], !item.text.isEmpty { tracks[track]?.artist = item.text }
             default:
@@ -46,16 +59,23 @@ struct PlayerWatch {
         }
     }
 
+    /// What a player has loaded, if it's from rekordbox.
+    func track(on player: Int) -> TrackID? {
+        guard let status = players[player]?.status, status.isFromRekordbox, status.track != 0,
+              let server = servers[status.source] ?? latestServer else { return nil }
+        return TrackID(server: server, number: status.track)
+    }
+
     /// Players that have a track, in order.
     func current(now: TimeInterval) -> [BridgeStatus.Player] {
         players.values.filter { now - $0.time <= BridgeSide.deviceTimeout && $0.status.track != 0 }
             .map(\.status).sorted { $0.number < $1.number }
             .map { status in
-                // Other sources number their tracks separately.
-                let track = status.isFromRekordbox ? tracks[status.track] : nil
+                let track = track(on: status.number).flatMap { tracks[$0] }
                 return BridgeStatus.Player(number: status.number, track: status.track, isFromRekordbox: status.isFromRekordbox,
                                            title: track?.title, artist: track?.artist, bpm: status.bpm,
-                                           isPlaying: status.isPlaying, isOnAir: status.isOnAir)
+                                           isPlaying: status.isPlaying, isOnAir: status.isOnAir,
+                                           source: status.source)
             }
     }
 }
@@ -66,6 +86,8 @@ struct PlayerStatus {
     /// Zero if nothing is loaded.
     let track: UInt32
     let isFromRekordbox: Bool
+    /// The device number of whatever has the track.
+    let source: Int
     let isPlaying: Bool
     /// Whether the mixer lets it be heard. Always false with mixers that don't say.
     let isOnAir: Bool
@@ -79,6 +101,7 @@ struct PlayerStatus {
         number = Int(data[0x21])
         self.track = track
         isFromRekordbox = data[0x29] == 4
+        source = Int(data[0x28])
         isPlaying = data[0x89] & 0x40 != 0
         isOnAir = data[0x89] & 0x08 != 0
         self.bpm = bpm == .max || pitch == 0 ? nil : Double(bpm) / 100 * Double(pitch) / 0x100000

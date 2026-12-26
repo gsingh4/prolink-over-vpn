@@ -34,6 +34,15 @@ struct GeneralSettings: View {
                             Text(peer.online ? peer.name : "\(peer.name) (offline)").tag(String?.some(peer.id))
                         }
                     }
+                    Picker(selection: $model.otherPeerID) {
+                        Text("None").tag(String?.none)
+                        ForEach(model.peers.filter { $0.id != model.peerID }) { peer in
+                            Text(peer.online ? peer.name : "\(peer.name) (offline)").tag(String?.some(peer.id))
+                        }
+                    } label: {
+                        Text("Second rekordbox computer")
+                        Text("Experimental. Both can load tracks on the decks.")
+                    }
                     Picker("Ethernet port", selection: $model.port) {
                         Text("Automatic").tag(String?.none)
                         ForEach(model.ports) { port in

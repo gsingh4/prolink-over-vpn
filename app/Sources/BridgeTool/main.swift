@@ -68,8 +68,8 @@ do {
         }
     case .rekordbox, .decks:
         let side: BridgeSide
-        if case .decks(let peer, let interface, let dhcp, let record, let readAhead) = options.action {
-            side = DecksSide(to: peer, interface: interface, dhcp: dhcp, record: record, readAhead: readAhead)
+        if case .decks(let peer, let also, let interface, let dhcp, let record, let readAhead) = options.action {
+            side = DecksSide(to: peer, also: also, interface: interface, dhcp: dhcp, record: record, readAhead: readAhead)
         } else {
             side = RekordboxSide()
         }

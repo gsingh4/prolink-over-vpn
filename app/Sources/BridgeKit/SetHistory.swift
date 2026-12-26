@@ -46,6 +46,7 @@ public final class SetHistory: ObservableObject {
     private struct Playing {
         let track: UInt32
         let isFromRekordbox: Bool
+        let source: Int
         var started: Date?
         var heard: TimeInterval = 0
         var entry: UUID?
@@ -91,9 +92,9 @@ public final class SetHistory: ObservableObject {
         if players.contains(where: \.isOnAir) { knowsOnAir = true }
         playing = playing.filter { number, _ in players.contains { $0.number == number } }
         for player in players {
-            var state = playing[player.number] ?? Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-            if state.track != player.track || state.isFromRekordbox != player.isFromRekordbox {
-                state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
+            var state = playing[player.number] ?? Playing(track: player.track, isFromRekordbox: player.isFromRekordbox, source: player.source)
+            if state.track != player.track || state.isFromRekordbox != player.isFromRekordbox || state.source != player.source {
+                state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox, source: player.source)
             }
             if player.isPlaying, player.isOnAir || !knowsOnAir {
                 if state.started == nil { state.started = now } else { state.heard += passed }

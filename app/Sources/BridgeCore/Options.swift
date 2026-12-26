@@ -4,7 +4,7 @@ public struct Options: Equatable {
         case help
         case rehearse
         case rekordbox
-        case decks(to: String, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool)
+        case decks(to: String, also: String? = nil, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool)
         /// For the app; see Helper.
         case serve(user: UInt32), installHelper(user: UInt32), removeHelper
     }
@@ -16,14 +16,15 @@ public struct Options: Equatable {
     Use rekordbox on a remote computer with your decks, over Tailscale.
 
     usage: prolink-bridge rekordbox
-           prolink-bridge decks --to NAME [--interface enN] [--dhcp [on|auto]] [--record FILE]
-                                [--read-ahead]
+           prolink-bridge decks --to NAME [--also NAME] [--interface enN] [--dhcp [on|auto]]
+                                [--record FILE] [--read-ahead]
            prolink-bridge rehearse
            prolink-bridge remove-helper
 
     rekordbox         run on the computer with rekordbox
     decks             run on the Mac wired to the decks
       --to NAME       Tailscale name or 100.x.y.z address of the rekordbox computer
+      --also NAME     experimental: a second rekordbox computer
       --interface enN Ethernet port the decks are on (default: the connected one)
       --dhcp          give the decks addresses; use when their switch is not
                       connected to a router (auto: only if no router does it)
@@ -38,7 +39,7 @@ public struct Options: Equatable {
     public init(request: [String]) throws {
         try self.init(request)
         switch action {
-        case .rekordbox where statusSocket == nil, .decks(_, _, _, nil, _) where statusSocket == nil: break
+        case .rekordbox where statusSocket == nil, .decks(_, _, _, _, nil, _) where statusSocket == nil: break
         default: throw BridgeError("The helper only starts the bridge.")
         }
     }
@@ -47,7 +48,7 @@ public struct Options: Equatable {
         var rest = arguments[...], values: [String: String] = [:]
         let command = rest.popFirst()
         let allowed: Set<String> = command == "decks"
-            ? ["--to", "--interface", "--dhcp", "--record", "--read-ahead", "--status-socket"]
+            ? ["--to", "--also", "--interface", "--dhcp", "--record", "--read-ahead", "--status-socket"]
             : ["serve", "install-helper"].contains(command) ? ["--user"] : ["--status-socket"]
         while let option = rest.popFirst() {
             if option == "--help" || option == "-h" {
@@ -78,7 +79,7 @@ public struct Options: Equatable {
             guard let peer = values["--to"] else { throw BridgeError("decks needs --to NAME.") }
             let mode = values["--dhcp"].map(DecksSide.DHCPMode.init)
             if case .some(nil) = mode { throw BridgeError("--dhcp can be on or auto.") }
-            action = .decks(to: peer, interface: values["--interface"], dhcp: mode ?? nil, record: values["--record"],
+            action = .decks(to: peer, also: values["--also"], interface: values["--interface"], dhcp: mode ?? nil, record: values["--record"],
                             readAhead: values["--read-ahead"] != nil)
         case "serve", "install-helper":
             guard let user = values["--user"].flatMap(UInt32.init) else { throw BridgeError("--user needs a user ID.") }

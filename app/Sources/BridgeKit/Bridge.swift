@@ -6,14 +6,17 @@ import Foundation
 public struct BridgeSettings: Equatable {
     public var role: Role
     public var peerIP: String?
+    /// A second rekordbox computer.
+    public var otherIP: String?
     /// The Ethernet port the decks are on, or nil for whichever is connected.
     public var port: String?
     /// Whether to fetch tracks before the decks ask for them.
     public var readsAhead: Bool
 
-    public init(role: Role, peerIP: String? = nil, port: String? = nil, readsAhead: Bool = false) {
+    public init(role: Role, peerIP: String? = nil, otherIP: String? = nil, port: String? = nil, readsAhead: Bool = false) {
         self.role = role
         self.peerIP = peerIP
+        self.otherIP = otherIP
         self.port = port
         self.readsAhead = readsAhead
     }
@@ -23,6 +26,7 @@ public struct BridgeSettings: Equatable {
         var arguments = [role.rawValue]
         if role == .decks {
             arguments += ["--to", peerIP ?? "", "--dhcp", "auto"]
+            if let otherIP { arguments += ["--also", otherIP] }
             if let port { arguments += ["--interface", port] }
             if readsAhead { arguments.append("--read-ahead") }
         }

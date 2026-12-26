@@ -24,8 +24,8 @@ enum NFSSample {
         answer(words(transaction, 1, 0, 0, 0, 0, 0) + handle(number) + Bytes(repeating: 0, count: 68), port)
     }
 
-    static func failed(_ transaction: UInt32, _ status: UInt32) -> Bytes {
-        answer(words(transaction, 1, 0, 0, 0, 0, status), 40000)
+    static func failed(_ transaction: UInt32, _ status: UInt32, port: UInt16 = 40000) -> Bytes {
+        answer(words(transaction, 1, 0, 0, 0, 0, status), port)
     }
 
     private static func words(_ words: UInt32...) -> Bytes { words.flatMap { Bytes($0) } }
