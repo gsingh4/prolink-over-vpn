@@ -94,7 +94,7 @@ final class ReadAhead {
                                     Bytes(call.transaction) + known.reply.dropFirst(4), id: packetID).forEach(toDeck)
                 return
             }
-            forwarded[caller] = Forwarded(read: nil, since: now)
+            forwarded[caller] = Forwarded(place: place, since: now)
             toRekordbox(frame)
         case .read(let handle, let offset, let count, let header):
             let read = Read(caller: caller, route: route, file: FileID(server: route.serverIP, handle: handle),
@@ -191,6 +191,7 @@ final class ReadAhead {
         }
         let file = files[id] ?? File()
         files[id] = file
+        file.place = Place(server: server, parent: search.parent, name: name)
         guard now - file.lastRead > 1 else { return } // Not if it's playing.
         file.isBroken = reply.identity.size > capacity // It's being loaded again, so try again.
         guard !file.isBroken else { return }
@@ -325,6 +326,7 @@ final class ReadAhead {
             fetchMore(now: now)
         } else if let found = NFS.LookupReply(datagram.payload) {
             let id = FileID(server: datagram.source, handle: found.handle)
+            forgetReplaced(by: id, at: call.place)
             guard let file = files[id], let known = file.identity else { return }
             if known != found.identity {
                 forget(id)
@@ -387,6 +389,12 @@ final class ReadAhead {
         found = found.filter { $0.key.server != server }
     }
 
+    /// There is another file with this name now. The old one would only hold up the new one, unless a deck still has it.
+    private func forgetReplaced(by id: FileID, at place: Place?) {
+        guard let place else { return }
+        for (old, file) in files where old != id && file.place == place && !file.isOpen { forget(old) }
+    }
+
     private func forget(_ id: FileID) {
         let waiting = held.filter { $0.file == id }
         drop(id)
@@ -425,6 +433,8 @@ final class ReadAhead {
         var lastRead = -TimeInterval.infinity
         /// Whether a deck has read from it since we last found it.
         var isOpen = false
+        /// Where the head start found it.
+        var place: Place?
         /// Whether to leave it to rekordbox.
         var isBroken = false
 
@@ -488,8 +498,8 @@ final class ReadAhead {
     }
 
     private struct Forwarded {
-        /// Nil for a lookup.
-        let read: Read?
+        /// One of these, depending on what the deck asked for.
+        var read: Read?, place: Place?
         let since: TimeInterval
     }
 
