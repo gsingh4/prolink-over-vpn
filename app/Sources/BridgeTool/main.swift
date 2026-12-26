@@ -28,8 +28,13 @@ func stopCleanly(_ cleanUp: @escaping () -> Void) -> [DispatchSourceSignal] {
 
 do {
     var options = try Options(Array(CommandLine.arguments.dropFirst()))
-    if case .serve(let user) = options.action {
-        let request = try Helper.accept(from: user)
+    if case .serve(let user, let app) = options.action {
+        guard let program = Bundle.main.executableURL else { throw BridgeError("Can't find this program.") }
+        let server = try HelperServer(NSXPCListener(machServiceName: Helper.label), user: user, app: app, program: program)
+        withExtendedLifetime(server) { dispatchMain() }
+    }
+    if options.action == .answer { // Started by the helper, for one connection.
+        let request = try Helper.accept()
         feed = StatusFeed(connection: request.connection)
         options = try Options(request: request.arguments)
     }
@@ -44,9 +49,9 @@ do {
     }
     guard geteuid() == 0 else { throw BridgeError("Run this with sudo; it needs access to the network adapter.") }
     switch options.action {
-    case .installHelper(let user):
+    case .installHelper(let user, let app):
         guard let program = Bundle.main.executableURL else { throw BridgeError("Can't find this program.") }
-        try Helper().install(from: program, user: user)
+        try Helper().install(from: program, user: user, app: app)
         exit(0)
     case .removeHelper:
         try Helper().remove()
@@ -58,7 +63,7 @@ do {
 
     let signals: [DispatchSourceSignal]
     switch options.action {
-    case .help, .serve, .installHelper, .removeHelper:
+    case .help, .serve, .answer, .installHelper, .removeHelper:
         exit(0)
     case .rehearse:
         let rehearsal = Rehearsal()
