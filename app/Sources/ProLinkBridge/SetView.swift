@@ -27,8 +27,8 @@ struct PlayerRow: View {
             .foregroundStyle(.secondary).monospacedDigit().fixedSize()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Player \(player.number), \(player.isPlaying ? "playing" : "paused"), \(player.name), \(player.tempo)"
-            + (player.fetchedText.map { ", \($0)" } ?? ""))
+        .accessibilityLabel("Player \(player.number), \(player.isPlaying ? "playing" : "paused"), \(player.name), "
+            + (player.fetchedText.map { "\($0), " } ?? "") + player.tempo)
     }
 }
 

@@ -456,7 +456,7 @@ public final class DecksSide: BridgeSide {
     /// Not while the tunnel is down, when requests would run out of retries.
     override func whileUp(now: TimeInterval) {
         guard let readAhead else { return }
-        readAhead.keep(players.current(now: now).filter(\.isFromRekordbox).map(\.track), now: now)
+        readAhead.keep(players.current(now: now).filter(\.isFromRekordbox).map(\.track))
         readAhead.tick(now: now)
     }
 
