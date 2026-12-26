@@ -15,10 +15,10 @@ final class StandInTests: XCTestCase {
         return frame + [0, 0, 0, 0, 0, 0] + IPv4(ip)!.bytes
     }
 
-    private func status(_ kind: UInt8, device: UInt8) -> Bytes {
+    private func status(_ kind: UInt8, device: UInt8, port: UInt16 = 50002) -> Bytes {
         var payload = (ProLink.magic + [kind] as Bytes).padded(to: 0x38)
         payload[0x21] = device
-        return UDPPacket.build(from: Sample.remote, IPv4("10.77.83.183")!, 50002, to: .broadcast, IPv4("10.77.83.255")!, 50002, payload)
+        return UDPPacket.build(from: Sample.remote, IPv4("10.77.83.183")!, port, to: .broadcast, IPv4("10.77.83.255")!, port, payload)
     }
 
     /// What is repeated from `start` on, every 0.1 s, if the link dropped at 10.
@@ -47,8 +47,8 @@ final class StandInTests: XCTestCase {
     }
 
     func testOnlyRepeatsRegularMessages() {
-        for frame in [status(0x05, device: 1), status(0x1B, device: 17), Sample.unicast(Sample.remote, Sample.deck),
-                      Sample.arp(Sample.remote)] { standIn.heard(frame, now: 10) }
+        for frame in [status(0x05, device: 1), status(0x1B, device: 17), status(0x28, device: 1, port: 50001),
+                      Sample.unicast(Sample.remote, Sample.deck), Sample.arp(Sample.remote)] { standIn.heard(frame, now: 10) }
         XCTAssertEqual(repeated(from: 11.5, to: 20), [])
         XCTAssertFalse(standIn.isActive)
     }

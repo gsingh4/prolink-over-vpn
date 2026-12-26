@@ -12,7 +12,8 @@ struct StandIn {
     static let patience: TimeInterval = 1.5
 
     /// Messages that devices repeat all the time, by port and type: that
-    /// they're there, rekordbox's status, and a player's status.
+    /// they're there, rekordbox's status, and a player's status. Beats, on
+    /// port 50001, aren't repeated: each one says that a beat is right now.
     private static let regular: Set<[UInt8]> = [[0, 0x06], [2, 0x29], [2, 0x0A]]
 
     private struct Key: Hashable {
