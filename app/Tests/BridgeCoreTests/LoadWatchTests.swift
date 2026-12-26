@@ -48,6 +48,20 @@ final class LoadWatchTests: XCTestCase {
         watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 0)
         watch.linkDropped()
         XCTAssertNil(watch.failure(now: 10))
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 11) // The link is back, and it asks again.
+        XCTAssertNil(watch.failure(now: 13))
+        XCTAssertEqual(watch.failure(now: 14), .init(reason: .blocked, name: "Users"))
+    }
+
+    func testAnswersThatAreLateBecauseOfADropoutStillCount() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Volumes"), now: 0)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.found(1, handle: 1), now: 4)
+        XCTAssertNil(watch.failure(now: 4))
+        watch.fromDeck(NFSSample.lookup(2, in: NFSSample.handle(1), "USB"), now: 4)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.failed(2, 2), now: 8)
+        XCTAssertEqual(watch.failure(now: 8), .init(reason: .missingDrive, name: "USB"))
     }
 
     /// Finds each folder in turn, and returns the handle of the last.

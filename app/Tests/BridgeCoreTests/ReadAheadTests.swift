@@ -22,6 +22,9 @@ final class LinkSimulation {
 
     static let server = (mac: Sample.remote, ip: IPv4("10.77.83.183")!)
     static let deck = (mac: Sample.deck, ip: IPv4("10.77.83.129")!)
+    /// Another one, which uses the ports from 41000 on.
+    static let secondDeck = (mac: Sample.router, ip: IPv4("10.77.83.130")!)
+    static func deck(_ port: UInt16) -> (mac: MAC, ip: IPv4) { port < 41000 ? deck : secondDeck }
     /// As the XDJ-XZ sent it: version 2, NFS, read, with its credentials.
     static let header = Sample.hex("0000000000000002000186a30000000200000006"
         + "000000010000001448c350c800000000000000000000000000000000" + "0000000000000000")
@@ -81,7 +84,7 @@ final class LinkSimulation {
     var loaded: [UInt32] = []
 
     private func tick() {
-        readAhead?.keep(loaded, now: now)
+        readAhead?.keep(loaded)
         readAhead?.tick(now: now)
         after(0.1) { [unowned self] in tick() }
     }
@@ -104,7 +107,8 @@ final class LinkSimulation {
         guard let (step, port, _) = waiting[transaction] else { return }
         let call = step.name.map { NFS.lookupCall(transaction, header: Self.lookupHeader, step.handle, $0) }
             ?? NFS.readCall(transaction, header: Self.header, step.handle, offset: step.offset, count: step.count)
-        let frame = UDPPacket.build(from: Self.deck.mac, Self.deck.ip, port, to: Self.server.mac, Self.server.ip, NFS.port, call)
+        let deck = Self.deck(port)
+        let frame = UDPPacket.build(from: deck.mac, deck.ip, port, to: Self.server.mac, Self.server.ip, NFS.port, call)
         if let readAhead { readAhead.fromDeck(frame, now: now) } else { sendToServer(frame) }
         after(0.3 * Double(1 << min(tries, 4))) { [unowned self] in ask(transaction, tries: tries + 1) }
     }
@@ -142,18 +146,21 @@ final class LinkSimulation {
             return XCTFail("not expected")
         }
         packetID &+= 1
-        sendToDeck(UDPPacket.fragments(from: Self.server.mac, Self.server.ip, NFS.port, to: Self.deck.mac,
-                                       Self.deck.ip, udp.sourcePort, reply, id: packetID))
+        sendToDeck(UDPPacket.fragments(from: Self.server.mac, Self.server.ip, NFS.port, to: frame.source!,
+                                       udp.source, udp.sourcePort, reply, id: packetID))
     }
 
-    /// rekordbox tells the deck where a track is.
-    func tellPath(_ path: String, track: UInt32 = 5) {
-        let data = DatabaseSample.item(1, DatabaseStreams.Item.path, track, path)
-        sendToDeck([DatabaseSample.segment(data, at: databaseSequence)])
-        databaseSequence += UInt32(data.count)
+    /// rekordbox tells the deck that uses this port where a track is.
+    func tellPath(_ path: String, track: UInt32 = 5, port: UInt16 = 40000) {
+        let data = DatabaseSample.item(1, DatabaseStreams.Item.path, track, path), deck = Self.deck(port)
+        var frame = DatabaseSample.segment(data, at: databaseSequence[deck.ip, default: 0])
+        frame.overwrite(at: 0, with: deck.mac.bytes)
+        frame.overwrite(at: 30, with: deck.ip.bytes)
+        sendToDeck([frame])
+        databaseSequence[deck.ip, default: 0] += UInt32(data.count)
     }
 
-    private var databaseSequence: UInt32 = 0
+    private var databaseSequence: [IPv4: UInt32] = [:]
 
     private func sendToDeck(_ frames: [Bytes]) {
         for fragment in frames {
@@ -171,6 +178,8 @@ final class LinkSimulation {
         guard let transaction = datagram.payload.uint32(at: 0),
               let (step, port, rest) = waiting[transaction] else { return }
         XCTAssertEqual(datagram.destinationPort, port)
+        XCTAssertEqual(datagram.destination, Self.deck(port).ip)
+        XCTAssertEqual(frame.destination, Self.deck(port).mac)
         if step.name == nil, let reply = NFS.ReadReply(datagram.payload) {
             onReply(step, reply)
         } else if let name = step.name {
@@ -187,9 +196,7 @@ final class LinkSimulation {
 
 extension ReadAhead {
     func progress(of track: UInt32) -> Double? { progress(of: .init(server: LinkSimulation.server.ip, number: track)) }
-    func keep(_ loaded: [UInt32], now: TimeInterval) {
-        keep(loaded.map { .init(server: LinkSimulation.server.ip, number: $0) }, now: now)
-    }
+    func keep(_ loaded: [UInt32]) { keep(loaded.map { .init(server: LinkSimulation.server.ip, number: $0) }) }
 }
 
 struct SeededRandom: RandomNumberGenerator {
@@ -359,12 +366,16 @@ final class ReadAheadTests: XCTestCase {
     }
 
     private func load(_ song: LinkSimulation.Track, _ number: Int, _ session: LinkSimulation, port: UInt16, wait: TimeInterval = 1.2) {
-        session.tellPath("/Music/Söng \(number)", track: UInt32(number))
+        startLoad(song, number, session, port: port, wait: wait)
+        session.run()
+    }
+
+    private func startLoad(_ song: LinkSimulation.Track, _ number: Int, _ session: LinkSimulation, port: UInt16, wait: TimeInterval = 1.2) {
+        session.tellPath("/Music/Söng \(number)", track: UInt32(number), port: port)
         let size = song.content.count
         session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: wait, name: "Music"),
                       Step(handle: Self.folder, offset: 0, count: 0, name: "Söng \(number)")]
             + [0, 8192, size - 100, size / 2 + 500, 8692, 16384].map { Step(handle: song.handle, offset: $0, count: 8192) }, port: port)
-        session.run()
     }
 
     func testFindsTheTrackBeforeTheDeckAsks() {
@@ -376,6 +387,22 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(session.lookupsAtServer - lookups, 2) // Ours, and none of the deck's.
         XCTAssertEqual(readAhead.answered - answered, 6)
         XCTAssertLessThan(session.finished[40001]! - start, 1.2 + 8 * 0.007 + 0.001) // Only the deck's own pauses.
+    }
+
+    /// The simulation checks that each deck gets its own track, sent to its own address.
+    func testTwoDecksLoadDifferentTracksAtOnce() {
+        let songs = (1 ... 4).map { track(UInt8($0), size: 2_000_000, salt: $0 * 5) }
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 41000) // The second deck shows where its paths start, too.
+        let headStarts = readAhead.headStarts, answered = readAhead.answered, start = session.now
+        startLoad(songs[2], 2, session, port: 40001)
+        startLoad(songs[3], 3, session, port: 41001)
+        session.run()
+        XCTAssertEqual(readAhead.headStarts - headStarts, 2)
+        XCTAssertEqual(readAhead.answered - answered, 12)
+        for port in [40001, 41001] as [UInt16] {
+            XCTAssertLessThan(session.finished[port]! - start, 1.2 + 8 * 0.007 + 0.001, "port \(port)")
+        }
     }
 
     func testFoldersWithTheSameName() {
@@ -412,6 +439,43 @@ final class ReadAheadTests: XCTestCase {
         readAhead.toRekordbox = { _ in }
         readAhead.fromDeck(mountCall(), now: session.now)
         XCTAssertNil(readAhead.progress(of: 1))
+    }
+
+    /// For 15 minutes, with only the parts that are here.
+    func testTrackPlaysOnThroughADropout() throws {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let side = DecksSide(to: "", readAhead: true), readAhead = side.readAhead!, cable = FakePort()
+        let toDeck = readAhead.toDeck, toRekordbox = readAhead.toRekordbox
+        let session = library(songs, readAhead)
+        session.upload = 60_000
+        load(songs[1], 1, session, port: 40001)
+        (readAhead.toDeck, readAhead.toRekordbox) = (toDeck, toRekordbox)
+
+        let peer = Endpoint(ip: IPv4("127.0.0.1")!, port: 9)
+        var now = session.now
+        side.port = cable
+        side.tunnel = try Tunnel(bind: Endpoint(ip: peer.ip, port: 0), peer: peer)
+        side.clock = { now }
+        side.tunnel!.clock = side.clock
+        side.state.sync {
+            _ = side.tunnel!.handle(Tunnel.magic + [Tunnel.Kind.helloReply.rawValue, 0, 0, 0, 0, 0], from: peer)
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183"))
+            for second in 1 ... 920 {
+                now += 1
+                side.fromPort(DatabaseSample.status(1, track: 1))
+                side.whileUp(now: now)
+                side.bridgeGap()
+                XCTAssertEqual(side.links[0].standIn.isActive, 2 ... 900 ~= second, "after \(second) s")
+                guard second == 600 else { continue }
+                XCTAssertTrue(0.01 ..< 1 ~= side.status().players.first?.fetched ?? 0)
+                let call = NFS.readCall(77, header: LinkSimulation.header, songs[1].handle, offset: 0, count: 8192)
+                side.fromPort(UDPPacket.build(from: Sample.deck, NFSSample.deckIP, 40001, to: Sample.remote, NFSSample.serverIP, NFS.port, call))
+            }
+        }
+        var buffer = FragmentBuffer()
+        let replies = cable.written.compactMap { buffer.add($0, now: 0, isOurs: { _, _ in false }).complete }
+            .filter { $0.destinationPort == 40001 }.compactMap { NFS.ReadReply($0.payload)?.data }
+        XCTAssertEqual(replies, [Bytes(songs[1].content[..<8192])])
     }
 
     // MARK: - Preparing
@@ -660,6 +724,120 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertNotNil(store.track(writer.key))
     }
 
+    /// Only the disk had to finish, so choosing the list again doesn't fetch it again.
+    func testKeepsATrackThatIsBeingSavedWhenTheListChanges() {
+        for isNewConnection in [false, true] {
+            let songs = album(2, size: 300_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+            let store = newStore(), queue = DispatchQueue(label: "disk")
+            readAhead.store = store
+            store.queue = queue
+            queue.suspend()
+            readAhead.prepare(["/Music/Söng 1"])
+            idle(session, 5)
+            XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 0))
+            if isNewConnection { newConnection(readAhead, session) }
+            readAhead.prepare([])
+            idle(session, ReadAhead.interest + 1)
+            queue.resume()
+            queue.sync {}
+            load(songs[0], 0, session, port: 40001) // For the way to the files.
+            idle(session, 5)
+            let reads = session.readsAtServer
+            readAhead.prepare(["/Music/Söng 1"])
+            idle(session, 5)
+            XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 1))
+            XCTAssertEqual(session.readsAtServer, reads)
+        }
+    }
+
+    func testRemovingTracksIncludesTheOneBeingSaved() throws {
+        let songs = album(2, size: 300_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        let store = newStore(), queue = DispatchQueue(label: "disk")
+        readAhead.store = store
+        store.queue = queue
+        queue.suspend()
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 5)
+        readAhead.prepare([])
+        store.removeAll()
+        idle(session, ReadAhead.interest + 1)
+        queue.resume()
+        queue.sync {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.folder.path))
+    }
+
+    /// A track on a deck goes on loading after its list has gone, and keeps what is only on disk.
+    func testALoadedTrackKeepsWhatWasPrepared() {
+        let songs = [track(1, size: 100_000), track(2, size: 3_000_000, salt: 1)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        session.upload = 100_000
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 8)
+        load(songs[1], 1, session, port: 40001)
+        session.loaded = [1]
+        readAhead.prepare([])
+        let early = readAhead.progress(of: 1)!
+        XCTAssertGreaterThan(early, 0.1)
+        idle(session, ReadAhead.interest + 2)
+        XCTAssertGreaterThan(readAhead.progress(of: 1)!, early)
+        idle(session, 30)
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
+    }
+
+    func testPreparingGoesOnIfRekordboxRestartsDuringALookup() {
+        let songs = album(2, size: 100_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        session.silent = ["Söng 1"]
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 0.3)
+        newConnection(readAhead, session)
+        session.silent = []
+        load(songs[0], 0, session, port: 40001)
+        idle(session, 10)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 1))
+    }
+
+    /// A playlist doesn't say what number a track has in the library.
+    func testPreparingDoesNotChangeWhatTheDecksShow() {
+        let songs = [track(1, size: 100_000), track(2, size: 3_000_000, salt: 1)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        idle(session, 5)
+        XCTAssertEqual(readAhead.progress(of: 0), 1)
+        session.upload = 100_000
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 5)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 0))
+        XCTAssertEqual(readAhead.progress(of: 0), 1)
+        XCTAssertNil(readAhead.progress(of: 1))
+    }
+
+    /// Each load looks it up again, which must not leave it to rekordbox.
+    func testAPreparedTrackThatIsBiggerThanMemoryLoadsAgainAndAgain() {
+        let songs = album(2, size: 900_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        readAhead.capacity = 500_000
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 10)
+        let reads = session.readsAtServer
+        for port in 40001 ... 40003 {
+            load(songs[1], 1, session, port: UInt16(port))
+            idle(session, 12) // Until lookups go to rekordbox again.
+            XCTAssertEqual(readAhead.progress(of: 1), 1)
+        }
+        XCTAssertEqual(session.readsAtServer, reads)
+    }
+
+    func testDiskThatCannotSayHowMuchRoomItHasIsNotFull() {
+        let songs = album(2, size: 100_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        readAhead.store!.freeSpace = { _ in nil }
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 5)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 0, hasDiskError: true))
+    }
+
     func testStopsWhenTheDiskIsFull() {
         let songs = album(4, size: 300_000), readAhead = ReadAhead(), store = newStore()
         readAhead.store = store
@@ -680,6 +858,24 @@ final class ReadAheadTests: XCTestCase {
         load(songs[3], 3, session, port: 40001) // It was open already.
     }
 
+    /// Requests that can't be answered would only run out of retries.
+    func testAsksForNothingWhileRekordboxCannotAnswer() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        session.upload = 100_000
+        load(songs[1], 1, session, port: 40001)
+        session.loaded = [1]
+        readAhead.isReachable = { _ in false }
+        idle(session, 2) // For what is still on its way.
+        let reads = session.readsAtServer
+        idle(session, 5)
+        XCTAssertEqual(session.readsAtServer, reads)
+        XCTAssertLessThan(readAhead.progress(of: 1)!, 1)
+        readAhead.isReachable = { _ in true }
+        idle(session, 30)
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
+    }
+
     func testStopsFetchingATrackThatIsNoLongerLoaded() {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
         let readAhead = ReadAhead(), session = library(songs, readAhead)
@@ -688,6 +884,112 @@ final class ReadAheadTests: XCTestCase {
         session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 60)], port: 40002)
         session.run()
         XCTAssertLessThan(readAhead.progress(of: 1)!, 0.8)
+    }
+
+    func testStopsFetchingOnceATrackIsUnloaded() {
+        let songs = [track(1, size: 100_000), track(2, size: 3_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        session.upload = 60_000
+        session.loaded = [1]
+        load(songs[1], 1, session, port: 40001)
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 20)], port: 40002)
+        session.run()
+        XCTAssertGreaterThan(readAhead.progress(of: 1)!, 0.3) // More than 10 seconds' worth.
+        session.loaded = []
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 60)], port: 40003)
+        session.run()
+        XCTAssertLessThan(readAhead.progress(of: 1)!, 0.8)
+    }
+
+    /// Such as when someone browses on before the deck opens the track.
+    func testFirstLoadGetsAHeadStartEvenIfItIsNotTheLatestPath() {
+        let songs = [track(1, size: 300_000), track(2, size: 300_000, salt: 5)]
+        let readAhead = ReadAhead(), session = simulation(songs, readAhead: readAhead)
+        session.folders = [NFSSample.root: ["Music": Self.folder], Self.folder: ["0": songs[0].handle, "1": songs[1].handle]]
+        for index in 0 ... 1 { session.tellPath("/Music/\(index)", track: UInt32(index)) }
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: 0.5, name: "Music")], port: 40000)
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: 1, name: "Music")], port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertNotNil(readAhead.progress(of: 0))
+    }
+
+    func testPathsFromBeforeARestartAreForgotten() {
+        let readAhead = ReadAhead(), song = track(1, size: 100_000)
+        let session = library([song], readAhead), send = readAhead.toRekordbox
+        session.tellPath("/Music/Söng 0") // So that the next lookup counts as the first.
+        session.read([Step(handle: Self.folder, offset: 0, count: 0, pause: 1, name: "Söng 0")], port: 40001)
+        session.run()
+        session.tellPath("/Music/Other")
+        session.after(0.2) { [unowned session] in
+            readAhead.toRekordbox = { _ in }
+            readAhead.fromDeck(self.mountCall(), now: session.now)
+            readAhead.toRekordbox = send
+        }
+        let lookups = session.lookupsAtServer
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: 1, name: "Music")], port: 40002)
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: 2, name: "Music")], port: 40003)
+        session.run()
+        XCTAssertEqual(session.lookupsAtServer - lookups, 4) // Two for the new path before the restart, then the deck's own.
+        session.read([Step(handle: song.handle, offset: 0, count: 8192)], port: 40004) // It may be another track's by now.
+        session.run()
+        XCTAssertNil(readAhead.progress(of: 0))
+    }
+
+    func testLoadedTracksStayInMemory() {
+        let songs = [track(1, size: 600_000), track(2, size: 300_000, salt: 5), track(3, size: 300_000, salt: 9)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.capacity = 1_000_000
+        session.loaded = [0]
+        for index in 1 ... 2 {
+            load(songs[index], index, session, port: UInt16(40000 + index))
+            session.read([Step(handle: songs[index].handle, offset: 0, count: 8192, pause: 8)], port: 41000)
+            session.run()
+            XCTAssertEqual(readAhead.progress(of: UInt32(index)), 1)
+        }
+        XCTAssertEqual(readAhead.progress(of: 0), 1) // Even though it was read before the others.
+        XCTAssertNil(readAhead.progress(of: 1))
+    }
+
+    func testLoadedTracksDoNotPushEachOtherOut() {
+        let songs = [track(1, size: 600_000), track(2, size: 600_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.capacity = 1_000_000
+        session.loaded = [0, 1]
+        load(songs[1], 1, session, port: 40001)
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 10)], port: 40002)
+        session.run()
+        XCTAssertLessThanOrEqual(readAhead.cachedBytes, readAhead.capacity)
+        XCTAssertEqual([0, 1].compactMap { readAhead.progress(of: $0) }, [1]) // One is all here, and rekordbox has the other.
+        let reads = session.readsAtServer
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 60)], port: 40003)
+        session.run()
+        XCTAssertLessThanOrEqual(session.readsAtServer - reads, 1) // The deck's own.
+
+        session.loaded = [1]
+        load(songs[1], 1, session, port: 40004)
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 10)], port: 40005)
+        session.run()
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
+    }
+
+    func testTracksAreNotMistakenForEachOther() {
+        let songs = [track(1, size: 100_000), track(2, size: 300_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 40001)
+        session.tellPath("/Music/Söng 1", track: 8) // The same file can be in a library twice.
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 1)], port: 40002)
+        session.run()
+        XCTAssertNotNil(readAhead.progress(of: 1))
+        XCTAssertNotNil(readAhead.progress(of: 8))
+
+        let other = track(2, size: 400_000, modified: 7, salt: 50) // It gets the other track's handle.
+        session.tracks[other.handle] = other
+        session.folders[Self.folder]?["Söng 3"] = other.handle
+        load(other, 3, session, port: 40003)
+        XCTAssertNotNil(readAhead.progress(of: 3))
+        XCTAssertNil(readAhead.progress(of: 1))
+        XCTAssertNil(readAhead.progress(of: 8))
     }
 
     func testHeadStartSurvivesLossAndAnImpatientDeck() {
@@ -731,6 +1033,230 @@ final class ReadAheadTests: XCTestCase {
         session.read([Step(handle: Self.folder, offset: 0, count: 0, name: "Söng 1")], port: 40004)
         session.run()
         XCTAssertEqual(session.lookupsAtServer - before, 1)
+    }
+
+    /// If rekordbox turns down our reads, the deck's own may still work.
+    func testDeckOpensATrackThatTheHeadStartCouldNotRead() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead), answered = readAhead.answered
+        session.isFailing = true
+        session.after(1) { session.isFailing = false }
+        load(songs[1], 1, session, port: 40001)
+        XCTAssertEqual(readAhead.abandoned, 1)
+        XCTAssertGreaterThan(readAhead.answered - answered, 3)
+    }
+
+    /// The deck's first read is already waiting here when rekordbox turns down ours.
+    func testDeckOpensATrackWhileTheHeadStartIsTurnedDown() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead), answered = readAhead.answered
+        session.isFailing = true
+        session.after(0.12) { session.isFailing = false }
+        load(songs[1], 1, session, port: 40001, wait: 0.095)
+        XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertEqual(readAhead.abandoned, 1)
+        XCTAssertGreaterThan(readAhead.answered - answered, 3)
+    }
+
+    /// A deck read it only just now, so it gets no head start, but its lookup is still answered from memory.
+    func testLoadingAgainSoonAfterGivingUpWorksToo() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 40001)
+        session.isFailing = true
+        session.after(0.5) { session.isFailing = false }
+        session.read(wholeTrack(songs[1]), port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.abandoned, 1)
+        let answered = readAhead.answered
+        load(songs[1], 1, session, port: 40002)
+        XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertEqual(readAhead.answered - answered, 6)
+    }
+
+    func testDeckFindsTheTrackIfOurLookupsAreNotAnswered() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        let send = readAhead.toRekordbox, lookups = session.lookupsAtServer, answered = readAhead.answered
+        var tries = 0
+        readAhead.toRekordbox = { frame in
+            guard let udp = UDPPacket(frame), udp.sourcePort == ReadAhead.ownPort, case .lookup? = NFS.Call(udp.payload)?.kind else {
+                return send(frame)
+            }
+            tries += 1
+        }
+        load(songs[1], 1, session, port: 40001, wait: 5)
+        XCTAssertEqual(tries, 3)
+        XCTAssertEqual(readAhead.headStarts, 1) // The first load.
+        XCTAssertEqual(session.lookupsAtServer - lookups, 1) // The deck's own, for the file.
+        XCTAssertEqual(readAhead.answered - answered, 5) // All but the first read.
+
+        // From here on, it's like any other track.
+        XCTAssertNotNil(readAhead.progress(of: 1))
+        session.upload = 100_000
+        session.loaded = [1]
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 40)], port: 40002)
+        session.run()
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
+    }
+
+    /// Should rekordbox give out paths at other times too, that mustn't go on using the link.
+    func testStopsFetchingATrackThatNoDeckOpens() {
+        let songs = [track(1, size: 100_000), track(2, size: 3_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        session.upload = 100_000
+        let reads = session.readsAtServer, answered = readAhead.answered
+        session.tellPath("/Music/Söng 1")
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: 30, name: "Music")], port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertLessThan(Double(session.readsAtServer - reads), (ReadAhead.interest + 1) * 100_000 / 8192)
+        XCTAssertEqual(readAhead.answered, answered)
+    }
+
+    func testHeadStartWhileAnotherTrackPlays() {
+        let songs = [track(1, size: 2_000_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead), start = session.now
+        session.read(wholeTrack(songs[0]).map { Step(handle: $0.handle, offset: $0.offset, count: $0.count, pause: 0.03) }, port: 40010)
+        load(songs[1], 1, session, port: 40001) // The simulation checks the data that both get.
+        XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertLessThan(session.finished[40001]! - start, 1.2 + 8 * 0.007 + 0.001)
+        XCTAssertLessThan(session.finished[40010]! - start, 245 * 0.03 + 0.5)
+    }
+
+    func testLoadingAgainAfterGivingUpGetsAHeadStart() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 40001)
+        session.isFailing = true // The rest of the track isn't here yet.
+        session.after(0.5) { session.isFailing = false }
+        session.read(wholeTrack(songs[1]), port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.abandoned, 1)
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: ReadAhead.freshness + 1, name: "Music")], port: 40002)
+        session.run()
+        let answered = readAhead.answered
+        load(songs[1], 1, session, port: 40003)
+        XCTAssertEqual(readAhead.headStarts, 3)
+        XCTAssertEqual(readAhead.answered - answered, 6)
+    }
+
+    func testAFileThatChangesIsLookedUpAgain() {
+        let songs = [track(1, size: 2_000_000), track(2, size: 2_000_000, salt: 5)]
+        let session = library(songs, ReadAhead()), changed = track(2, size: 2_000_000, modified: 9, salt: 50)
+        let lookups = session.lookupsAtServer
+        session.after(0.6) { session.tracks[changed.handle] = changed }
+        load(songs[1], 1, session, port: 40001) // The simulation checks that the deck gets the new details.
+        XCTAssertEqual(session.lookupsAtServer - lookups, 4) // Ours, then the deck's.
+    }
+
+    /// Such as a new export of the same track, just after trying the old one.
+    func testAReplacedFileIsNoticedByTheNextLoad() {
+        for size in [300_000, 3_000_000] { // All of it is here by then, or only a part.
+            let songs = [track(1, size: 300_000), track(2, size: size, salt: 5)], session = library(songs, ReadAhead())
+            load(songs[1], 1, session, port: 40001)
+            let changed = track(2, size: size, modified: 9, salt: 50)
+            session.tracks[changed.handle] = changed
+            load(changed, 1, session, port: 40002) // The simulation checks that the deck gets only new data.
+            XCTAssertNotNil(session.finished[40002])
+        }
+    }
+
+    /// The head start's reads failed, and by now rekordbox answers the lookup itself.
+    func testALookupThatRekordboxAnswersGivesTheTrackAnotherChance() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        load(songs[1], 1, session, port: 40001)
+        session.isFailing = true
+        session.after(0.5) { session.isFailing = false }
+        session.read(wholeTrack(songs[1]), port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.abandoned, 1)
+        let answered = readAhead.answered, lookups = session.lookupsAtServer
+        session.read([Step(handle: Self.folder, offset: 0, count: 0, name: "Söng 1")] + wholeTrack(songs[1]), port: 40002)
+        session.run()
+        XCTAssertEqual(session.lookupsAtServer - lookups, 1)
+        XCTAssertEqual(readAhead.answered - answered, wholeTrack(songs[1]).count)
+    }
+
+    /// After a restart, rekordbox could give a track's handle to another one.
+    func testANameIsLookedUpAgainWhenItsHandleTurnsUpElsewhere() {
+        let songs = [track(1, size: 300_000), track(2, size: 300_000, salt: 5)], session = library(songs, ReadAhead())
+        load(songs[1], 1, session, port: 40001)
+        let other = track(2, size: 300_000, modified: 9, salt: 50), moved = track(3, size: 300_000, salt: 5)
+        for song in [other, moved] { session.tracks[song.handle] = song }
+        session.folders[Self.folder] = ["Söng 1": moved.handle, "Söng 2": other.handle]
+        load(other, 2, session, port: 40002)
+        session.read([Step(handle: Self.folder, offset: 0, count: 0, name: "Söng 1")], port: 40003)
+        session.run() // The simulation checks that the deck gets the new handle.
+    }
+
+    /// What the bridge sends for two decks, without anything answering.
+    private final class TwoDecks {
+        static let other = IPv4("10.77.83.130")!
+        let readAhead = ReadAhead()
+        private(set) var sent: [UDPPacket] = []
+        private var sequence: UInt32 = 0, transaction: UInt32 = 0
+
+        init() {
+            readAhead.toRekordbox = { [unowned self] in
+                if let udp = UDPPacket($0), udp.sourcePort == ReadAhead.ownPort { sent.append(udp) }
+            }
+        }
+
+        func tell(_ deck: IPv4, _ path: String) {
+            let data = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, path)
+            var frame = DatabaseSample.segment(data, at: sequence)
+            frame.overwrite(at: 30, with: deck.bytes)
+            sequence += UInt32(data.count)
+            readAhead.fromRekordbox(frame, now: 0)
+        }
+
+        func look(_ deck: IPv4, _ parent: Bytes, _ name: String, stamp: UInt8 = 1) {
+            transaction += 1
+            let call = NFS.lookupCall(transaction, header: Self.header(stamp), parent, name)
+            readAhead.fromDeck(UDPPacket.build(from: Sample.deck, deck, 40000, to: Sample.remote, NFSSample.serverIP, NFS.port, call),
+                               now: 0)
+        }
+
+        static func header(_ stamp: UInt8) -> Bytes {
+            var header = LinkSimulation.lookupHeader
+            header[28] = stamp
+            return header
+        }
+    }
+
+    func testEachDeckUsesItsOwnCredentials() throws {
+        let decks = TwoDecks()
+        decks.tell(NFSSample.deckIP, "/Music/a")
+        decks.look(NFSSample.deckIP, NFSSample.root, "Music", stamp: 1)
+        decks.tell(TwoDecks.other, "/Music/b")
+        XCTAssertFalse(decks.sent.contains { $0.source == TwoDecks.other }) // It hasn't shown us its own yet.
+        decks.look(TwoDecks.other, NFSSample.root, "Music", stamp: 2)
+        let ours = try XCTUnwrap(decks.sent.first { $0.source == TwoDecks.other })
+        let transaction = try XCTUnwrap(ours.payload.uint32(at: 0))
+        XCTAssertEqual(ours.payload, NFS.lookupCall(transaction, header: TwoDecks.header(2), NFSSample.root, "Music"))
+    }
+
+    func testOnlyTheFirstLookupShowsWherePathsStart() {
+        for lookups in [["Other", "Music"], ["Music"]] {
+            let decks = TwoDecks()
+            decks.tell(NFSSample.deckIP, "/Music/a")
+            decks.tell(TwoDecks.other, "/Other/b") // Not what this deck will look up.
+            for name in lookups { decks.look(NFSSample.deckIP, lookups.count == 1 ? NFSSample.root : Self.folder, name) }
+            decks.tell(NFSSample.deckIP, "/Music/c")
+            XCTAssertEqual(decks.sent.count, lookups.count == 1 ? 2 : 0) // For a and c.
+        }
+    }
+
+    func testDoesNotFollowRelativePaths() {
+        let decks = TwoDecks()
+        decks.tell(NFSSample.deckIP, "/Music/a")
+        decks.look(NFSSample.deckIP, NFSSample.root, "Music")
+        for path in ["/../b", "/Music/./b", "/Music/.."] { decks.tell(NFSSample.deckIP, path) }
+        XCTAssertEqual(decks.sent.count, 1) // For the first path.
+        decks.tell(NFSSample.deckIP, "/Music/..b")
+        XCTAssertEqual(decks.sent.count, 2)
     }
 
     func testOtherTrafficGoesStraightThrough() {
@@ -805,7 +1331,7 @@ final class ReadAheadTests: XCTestCase {
                                LinkSimulation.server.ip, port, payload)
     }
 
-    private func mountCall() -> Bytes { call(4, program: 100_005, procedure: 1, to: 1048) }
+    func mountCall() -> Bytes { call(4, program: 100_005, procedure: 1, to: 1048) }
     private func lookupCall(transaction: UInt32) -> Bytes { NFSSample.lookup(transaction, in: NFSSample.root, "Song.wav") }
 
     private func lookupReply(_ track: LinkSimulation.Track, transaction: UInt32) -> Bytes {
@@ -859,7 +1385,9 @@ final class RecordedLoadTests: XCTestCase {
         }
         var database = DatabaseStreams(), buffer = FragmentBuffer(), loads: [Load] = [], paths: [UInt32: String] = [:]
         var calls: [NFS.Caller: (step: LinkSimulation.Step, load: Int?)] = [:]
-        var tracks: [Bytes: LinkSimulation.Track] = [:], folders: [Bytes: [String: Bytes]] = [:]
+        var tracks: [Bytes: LinkSimulation.Track] = [:], folders: [Bytes: [String: Bytes]] = [:], lookupHeader: Bytes?
+        /// A header without the credentials' stamp, which is different in every call.
+        func unstamped(_ header: Bytes) -> Bytes { Bytes(header.prefix(28) + header.dropFirst(32)) }
         for (time, frame) in try Recording.frames() {
             for item in database.items(in: frame) where item.kind == DatabaseStreams.Item.path {
                 paths[item.id] = item.text
@@ -885,9 +1413,13 @@ final class RecordedLoadTests: XCTestCase {
                         let end = ours.count - name.utf16.count % 2 * 2
                         XCTAssertEqual(ours.count, udp.payload.count)
                         XCTAssertEqual(ours.prefix(end), udp.payload.prefix(end), "our lookups look like the deck's")
+                        lookupHeader = header
                         step = .init(handle: parent, offset: 0, count: 0, name: name)
                         if parent == NFSSample.root, let index = loads.indices.last { loads[index].port = udp.sourcePort }
-                    case .read(let handle, let offset, let count, _):
+                    case .read(let handle, let offset, let count, let header):
+                        if let lookupHeader {
+                            XCTAssertEqual(unstamped(NFS.readHeader(lookupHeader)), unstamped(header), "lookups show how to read")
+                        }
                         step = .init(handle: handle, offset: offset, count: count)
                     }
                     // The deck moves to another port when it starts to play, so go by the track.
@@ -958,6 +1490,7 @@ final class RecordedLoadTests: XCTestCase {
             print(line)
             XCTAssertLessThan(times[2], times[1])
             XCTAssertLessThan(times[2], times[0] / 1.5)
+            XCTAssertLessThan(times[2], 2)
         }
     }
 
