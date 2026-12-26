@@ -51,11 +51,13 @@ final class TrackStore {
         private let url: URL, target: URL, descriptor: Int32, queue: DispatchQueue?
         private var here: [Bool]
         private(set) var count = 0
-        private let lock = NSLock()
+        /// Shared with the store, so that removing all tracks can't miss one that is being saved.
+        private let lock: NSLock
         private var isSaving = false, saved: Bool? // Under `lock`.
 
-        fileprivate init(_ key: Key, in folder: URL, queue: DispatchQueue?) throws {
+        fileprivate init(_ key: Key, in folder: URL, queue: DispatchQueue?, lock: NSLock) throws {
             self.key = key
+            self.lock = lock
             self.queue = queue
             here = Array(repeating: false, count: (key.size + ReadAhead.blockSize - 1) / ReadAhead.blockSize)
             url = folder.appendingPathComponent("\(key.name)-\(UInt32.random(in: 0 ... .max)).\(TrackStore.unfinished)")
@@ -97,11 +99,12 @@ final class TrackStore {
         var isComplete: Bool { count == here.count }
 
         /// False if saving failed, or the tracks were removed meanwhile.
-        var isUsable: Bool { lock.withLock { saved != false } && access(url.path, F_OK) == 0 }
+        var isUsable: Bool { lock.withLock { saved != false && access((saved == true ? target : url).path, F_OK) == 0 } }
 
         /// Call until it's no longer saving. The data has to be on the disk
         /// before the name, or a power cut could leave a track with gaps. That
         /// can take a while, and decks are waiting, so it's done elsewhere.
+        /// Once this was called, the track is kept even if the writer isn't.
         func finish() -> Step {
             let start = lock.withLock { () -> Bool in
                 defer { isSaving = true }
@@ -110,12 +113,12 @@ final class TrackStore {
             if start {
                 let save = { [self] in
                     let result = fsync(descriptor) == 0
-                    lock.withLock { saved = result }
+                    lock.withLock { saved = result && rename(url.path, target.path) == 0 }
                 }
                 if let queue { queue.async(execute: save) } else { save() }
             }
             guard let saved = lock.withLock({ saved }) else { return .saving }
-            return saved && rename(url.path, target.path) == 0 ? .done : .failed
+            return saved ? .done : .failed
         }
     }
 
@@ -142,7 +145,15 @@ final class TrackStore {
     var reserve = 5 << 30
     /// Where to wait for the disk. Nil to do it at once, for tests.
     var queue: DispatchQueue? = DispatchQueue(label: "prolink-bridge.tracks")
+    /// Bytes free on a folder's disk, or nil if it doesn't say.
+    var freeSpace: (URL) -> Int? = { folder in
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let space = try? folder.resourceValues(forKeys: keys) else { return nil }
+        return [space.volumeAvailableCapacityForImportantUsage.map { Int($0) }, space.volumeAvailableCapacity]
+            .compactMap { $0 }.max()
+    }
     private var hasCleanedUp = false
+    private let lock = NSLock()
 
     init(folder: URL = TrackStore.folder) { self.folder = folder }
 
@@ -157,15 +168,14 @@ final class TrackStore {
     func writer(_ key: Key, keeping start: Date) throws -> Writer {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        guard makeRoom(for: key.size, keeping: start) else { throw Failure.noRoom }
         guard FileManager.default.fileExists(atPath: folder.path) else { throw Failure.diskError }
-        let space = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        let free = max(Int(space?.volumeAvailableCapacityForImportantUsage ?? 0), space?.volumeAvailableCapacity ?? 0)
+        guard makeRoom(for: key.size, keeping: start) else { throw Failure.noRoom }
+        guard let free = freeSpace(folder) else { throw Failure.diskError }
         guard free >= key.size + reserve else { throw Failure.noRoom }
-        return try Writer(key, in: folder, queue: queue)
+        return try Writer(key, in: folder, queue: queue, lock: lock)
     }
 
-    func removeAll() { try? FileManager.default.removeItem(at: folder) }
+    func removeAll() { lock.withLock { try? FileManager.default.removeItem(at: folder) } }
 
     private func makeRoom(for size: Int, keeping start: Date) -> Bool {
         let files = (try? FileManager.default.contentsOfDirectory(

@@ -846,6 +846,120 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertNotNil(store.track(writer.key))
     }
 
+    /// Only the disk had to finish, so choosing the list again doesn't fetch it again.
+    func testKeepsATrackThatIsBeingSavedWhenTheListChanges() {
+        for isNewConnection in [false, true] {
+            let songs = album(2, size: 300_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+            let store = newStore(), queue = DispatchQueue(label: "disk")
+            readAhead.store = store
+            store.queue = queue
+            queue.suspend()
+            readAhead.prepare(["/Music/Söng 1"])
+            idle(session, 5)
+            XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 0))
+            if isNewConnection { newConnection(readAhead, session) }
+            readAhead.prepare([])
+            idle(session, ReadAhead.interest + 1)
+            queue.resume()
+            queue.sync {}
+            load(songs[0], 0, session, port: 40001) // For the way to the files.
+            idle(session, 5)
+            let reads = session.readsAtServer
+            readAhead.prepare(["/Music/Söng 1"])
+            idle(session, 5)
+            XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 1))
+            XCTAssertEqual(session.readsAtServer, reads)
+        }
+    }
+
+    func testRemovingTracksIncludesTheOneBeingSaved() throws {
+        let songs = album(2, size: 300_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        let store = newStore(), queue = DispatchQueue(label: "disk")
+        readAhead.store = store
+        store.queue = queue
+        queue.suspend()
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 5)
+        readAhead.prepare([])
+        store.removeAll()
+        idle(session, ReadAhead.interest + 1)
+        queue.resume()
+        queue.sync {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.folder.path))
+    }
+
+    /// A track on a deck goes on loading after its list has gone, and keeps what is only on disk.
+    func testALoadedTrackKeepsWhatWasPrepared() {
+        let songs = [track(1, size: 100_000), track(2, size: 3_000_000, salt: 1)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        session.upload = 100_000
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 8)
+        load(songs[1], 1, session, port: 40001)
+        session.loaded = [1]
+        readAhead.prepare([])
+        let early = readAhead.progress(of: 1)!
+        XCTAssertGreaterThan(early, 0.1)
+        idle(session, ReadAhead.interest + 2)
+        XCTAssertGreaterThan(readAhead.progress(of: 1)!, early)
+        idle(session, 30)
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
+    }
+
+    func testPreparingGoesOnIfRekordboxRestartsDuringALookup() {
+        let songs = album(2, size: 100_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        session.silent = ["Söng 1"]
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 0.3)
+        newConnection(readAhead, session)
+        session.silent = []
+        load(songs[0], 0, session, port: 40001)
+        idle(session, 10)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 1))
+    }
+
+    /// A playlist doesn't say what number a track has in the library.
+    func testPreparingDoesNotChangeWhatTheDecksShow() {
+        let songs = [track(1, size: 100_000), track(2, size: 3_000_000, salt: 1)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        idle(session, 5)
+        XCTAssertEqual(readAhead.progress(of: 0), 1)
+        session.upload = 100_000
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 5)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 0))
+        XCTAssertEqual(readAhead.progress(of: 0), 1)
+        XCTAssertNil(readAhead.progress(of: 1))
+    }
+
+    /// Each load looks it up again, which must not leave it to rekordbox.
+    func testAPreparedTrackThatIsBiggerThanMemoryLoadsAgainAndAgain() {
+        let songs = album(2, size: 900_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        readAhead.capacity = 500_000
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 10)
+        let reads = session.readsAtServer
+        for port in 40001 ... 40003 {
+            load(songs[1], 1, session, port: UInt16(port))
+            idle(session, 12) // Until lookups go to rekordbox again.
+            XCTAssertEqual(readAhead.progress(of: 1), 1)
+        }
+        XCTAssertEqual(session.readsAtServer, reads)
+    }
+
+    func testDiskThatCannotSayHowMuchRoomItHasIsNotFull() {
+        let songs = album(2, size: 100_000), readAhead = ReadAhead(), session = library(songs, readAhead)
+        readAhead.store = newStore()
+        readAhead.store!.freeSpace = { _ in nil }
+        readAhead.prepare(["/Music/Söng 1"])
+        idle(session, 5)
+        XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 0, hasDiskError: true))
+    }
+
     func testStopsWhenTheDiskIsFull() {
         let songs = album(4, size: 300_000), readAhead = ReadAhead(), store = newStore()
         readAhead.store = store
