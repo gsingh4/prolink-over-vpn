@@ -72,6 +72,30 @@ final class TunnelTests: LoopbackTestCase {
         XCTAssertEqual(remote.peer, decks.socket.local)
     }
 
+    /// What the app reads, all the way from the deck's request.
+    func testStatusIncludesFailedLoads() throws {
+        for readAhead in [false, true] {
+            let side = DecksSide(to: "", readAhead: readAhead)
+            var now: TimeInterval = 100
+            side.clock = { now }
+            side.fromPort(Sample.announcement(Sample.deck))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+            side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
+            side.fromTunnel(NFSSample.found(1, handle: 1))
+            side.fromPort(NFSSample.lookup(2, in: NFSSample.handle(1), "Music SSD"))
+            side.fromTunnel(NFSSample.failed(2, 2))
+            XCTAssertEqual(side.status().problems, []) // Not connected, which matters more.
+            side.tunnel = decks
+            let line = BridgeMessage.status(side.status()).line
+            XCTAssertTrue(String(decoding: line, as: UTF8.self).contains(#""name":"Music SSD""#))
+            guard case .status(let status)? = BridgeMessage(line: line.dropLast()) else { return XCTFail("no status") }
+            XCTAssertEqual(status.problems.map(\.code), [.missingDrive])
+            now += BridgeSide.deviceTimeout + 1
+            side.fromPort(Sample.announcement(Sample.deck))
+            XCTAssertEqual(side.status().problems.map(\.code), [.noRekordbox, .missingDrive]) // The app shows the first.
+        }
+    }
+
     func testOldCopyOnTheOtherComputerIsReported() {
         let side = DecksSide(to: "")
         side.tunnel = decks

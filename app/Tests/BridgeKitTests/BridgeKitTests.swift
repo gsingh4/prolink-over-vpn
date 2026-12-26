@@ -24,6 +24,12 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(summary(status).title, "Connect Music SSD")
         XCTAssertTrue(summary(status).detail.contains("studio-mac"))
         XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
+        let missing = summary(BridgeStatus(up: true, problems: [.init(.missingFile, name: "Song.wav")]))
+        XCTAssertEqual(missing.title, "Track not found")
+        XCTAssertTrue(missing.detail.contains("Song.wav"))
+        let blocked = summary(BridgeStatus(up: true, problems: [.init(.blocked, name: "Downloads")]))
+        XCTAssertEqual(blocked.title, "Can't open Downloads")
+        XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
     func testMessagesSurviveTheTrip() {

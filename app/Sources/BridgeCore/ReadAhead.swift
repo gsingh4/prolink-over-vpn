@@ -467,7 +467,8 @@ enum NFS {
         init?(_ payload: Bytes) {
             guard let start = results(payload), let handle = payload.bytes(at: start, count: handleSize),
                   let attributes = payload.bytes(at: start + handleSize, count: attributesSize),
-                  let identity = Identity(attributes) else { return nil }
+                  let identity = Identity(attributes),
+                  payload.count == start + handleSize + attributesSize else { return nil } // Longer ones answer something else.
             (self.handle, self.identity) = (handle, identity)
         }
     }

@@ -14,8 +14,12 @@ enum NFSSample {
         return ask(start + parent + Bytes(UInt32(text.count)) + text.padded(to: (text.count + 3) & ~3), port)
     }
 
-    static func read(_ transaction: UInt32, _ handle: Bytes) -> Bytes {
-        ask(NFS.readCall(transaction, header: LinkSimulation.header, handle, offset: 0, count: 8192), 40000)
+    static func read(_ transaction: UInt32, _ handle: Bytes, port: UInt16 = 40000) -> Bytes {
+        ask(NFS.readCall(transaction, header: LinkSimulation.header, handle, offset: 0, count: 8192), port)
+    }
+
+    static func data(_ transaction: UInt32, count: Int) -> Bytes {
+        answer(NFS.readReply(transaction, attributes: Bytes(repeating: 0, count: 68), Bytes(repeating: 1, count: count)), 40000)
     }
 
     static func mount() -> Bytes { ask(words(9, 0, 2, 100_005, 1, 1, 0, 0, 0, 0), 40000) }
@@ -24,8 +28,8 @@ enum NFSSample {
         answer(words(transaction, 1, 0, 0, 0, 0, 0) + handle(number) + Bytes(repeating: 0, count: 68), port)
     }
 
-    static func failed(_ transaction: UInt32, _ status: UInt32) -> Bytes {
-        answer(words(transaction, 1, 0, 0, 0, 0, status), 40000)
+    static func failed(_ transaction: UInt32, _ status: UInt32, port: UInt16 = 40000) -> Bytes {
+        answer(words(transaction, 1, 0, 0, 0, 0, status), port)
     }
 
     private static func words(_ words: UInt32...) -> Bytes { words.flatMap { Bytes($0) } }
@@ -46,20 +50,20 @@ final class LoadWatchTests: XCTestCase {
 
     /// Finds each folder in turn, and returns the handle of the last.
     @discardableResult
-    private func walk(_ names: String..., at now: TimeInterval = 0) -> Bytes {
+    private func walk(_ names: String..., at now: TimeInterval = 0, port: UInt16 = 40000) -> Bytes {
         names.reduce(NFSSample.root) { parent, name in
             transaction += 1
             number += 1
-            watch.fromDeck(NFSSample.lookup(transaction, in: parent, name), now: now)
-            watch.fromRekordbox(NFSSample.found(transaction, handle: number), now: now + 0.04)
+            watch.fromDeck(NFSSample.lookup(transaction, in: parent, name, port: port), now: now)
+            watch.fromRekordbox(NFSSample.found(transaction, handle: number, port: port), now: now + 0.04)
             return NFSSample.handle(number)
         }
     }
 
-    private func fail(_ parent: Bytes, _ name: String, _ status: UInt32 = 2, at now: TimeInterval = 0) {
+    private func fail(_ parent: Bytes, _ name: String, _ status: UInt32 = 2, at now: TimeInterval = 0, port: UInt16 = 40000) {
         transaction += 1
-        watch.fromDeck(NFSSample.lookup(transaction, in: parent, name), now: now)
-        watch.fromRekordbox(NFSSample.failed(transaction, status), now: now + 0.04)
+        watch.fromDeck(NFSSample.lookup(transaction, in: parent, name, port: port), now: now)
+        watch.fromRekordbox(NFSSample.failed(transaction, status, port: port), now: now + 0.04)
     }
 
     func testTellsDrivesFromFiles() {
@@ -96,6 +100,55 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertNil(watch.failure(now: 2))
     }
 
+    /// Each player in a deck asks from its own port.
+    func testPlayersDoNotHideEachOthersFailures() {
+        fail(walk("Volumes"), "Music SSD")
+        let other = walk("Users", "New.wav", at: 1, port: 40001)
+        XCTAssertEqual(watch.failure(now: 1)?.name, "Music SSD")
+        watch.fromDeck(NFSSample.read(200, other, port: 40001), now: 2)
+        XCTAssertEqual(watch.failure(now: 2)?.name, "Music SSD") // The other player loaded, but not this one.
+        fail(walk("Users", port: 40001), "Gone.wav", at: 3, port: 40001)
+        XCTAssertEqual(watch.failure(now: 4)?.name, "Gone.wav") // The latest.
+        watch.fromDeck(NFSSample.read(201, walk("Users", "Other.wav", at: 5, port: 40001), port: 40001), now: 5)
+        XCTAssertEqual(watch.failure(now: 6)?.name, "Music SSD")
+        let playing = walk("Users", "Song.wav", at: 7)
+        XCTAssertNotNil(watch.failure(now: 7)) // Found, but not loaded yet.
+        watch.fromDeck(NFSSample.read(202, playing), now: 7)
+        XCTAssertNil(watch.failure(now: 7))
+    }
+
+    /// Read-ahead can fetch a track so early that the player's own requests never get this far.
+    func testReadAheadLoadingClearsIt() {
+        fail(walk("Volumes"), "Music SSD")
+        let own = ReadAhead.ownPort
+        watch.fromDeck(NFSSample.read(200, walk("Users", "New.wav", at: 1, port: own), port: own), now: 1)
+        XCTAssertNil(watch.failure(now: 1))
+    }
+
+    func testDistanceIsNotRekordboxBeingSlow() {
+        watch.roundTrip = 1.5
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 0)
+        XCTAssertNil(watch.failure(now: 3.9))
+        XCTAssertEqual(watch.failure(now: 4.1)?.reason, .blocked)
+        watch.fromDeck(NFSSample.lookup(2, in: NFSSample.root, "Users"), now: 100)
+        watch.fromRekordbox(NFSSample.found(2, handle: 1), now: 103.9)
+        XCTAssertNil(watch.failure(now: 104))
+    }
+
+    func testOtherAnswersAreNotForTheLookup() {
+        let volumes = walk("Volumes")
+        watch.fromDeck(NFSSample.lookup(50, in: volumes, "Music SSD"), now: 0)
+        watch.fromRekordbox(NFSSample.data(50, count: 200), now: 0.1)
+        watch.fromRekordbox(NFSSample.failed(50, 2), now: 0.2) // The real one.
+        XCTAssertEqual(watch.failure(now: 1)?.reason, .missingDrive)
+
+        setUp()
+        watch.fromDeck(NFSSample.lookup(60, in: NFSSample.root, "Users"), now: 0)
+        watch.fromDeck(NFSSample.read(60, NFSSample.root), now: 1) // The number is in use for something else.
+        watch.fromRekordbox(NFSSample.failed(60, 5), now: 1.1)
+        XCTAssertNil(watch.failure(now: 10))
+    }
+
     func testForgetsAfterAWhile() {
         fail(walk("Volumes"), "Music SSD")
         XCTAssertNotNil(watch.failure(now: 59))
@@ -110,11 +163,15 @@ final class LoadWatchTests: XCTestCase {
         watch.fromDeck(NFSSample.mount(), now: 1)
         fail(volumes, "Song.wav", at: 1) // The same handle, but not the same folder.
         XCTAssertEqual(watch.failure(now: 2)?.reason, .missingFile)
+        watch.fromDeck(NFSSample.mount(), now: 3)
+        XCTAssertNil(watch.failure(now: 3))
     }
 
     func testNamesAreSafeToShow() {
         fail(walk("Users"), "a\nb\u{1B}[31m/c")
         XCTAssertEqual(watch.failure(now: 1)?.name, "ab[31m:c")
+        fail(walk("Users"), "a\u{202E}vaw.b\u{2066}") // These would turn the text around.
+        XCTAssertEqual(watch.failure(now: 1)?.name, "avaw.b")
     }
 
     func testMalformedFramesNeverCrash() {
@@ -139,9 +196,12 @@ final class LoadWatchTests: XCTestCase {
     /// The deck says how each load in the recording went, without saying why.
     func testAgreesWithTheDeckInTheRecording() throws {
         var loading: Set<UInt8> = [], state: [UInt8: UInt8] = [:], failed = 0, loaded = 0
+        var status: UInt32?, asked: TimeInterval = 0
         for (time, frame) in try Recording.frames() {
             watch.fromDeck(frame, now: time)
             watch.fromRekordbox(frame, now: time)
+            if let udp = UDPPacket(frame), case .lookup? = NFS.Call(udp.payload)?.kind { (status, asked) = (nil, time) }
+            if let udp = UDPPacket(frame), udp.sourcePort == NFS.port { status = NFS.status(udp.payload) }
             guard let udp = UDPPacket(frame), udp.destinationPort == 50002, udp.payload.starts(with: ProLink.magic + [0x0A]),
                   udp.payload.count > 0x7B, let track = udp.payload.uint32(at: 0x2C) else { continue }
             let player = udp.payload[0x21], now = udp.payload[0x7B]
@@ -152,6 +212,9 @@ final class LoadWatchTests: XCTestCase {
                     failed += 1
                     let failure = watch.failure(now: time)
                     XCTAssertNotNil(failure, "player \(player) gave up at \(time)")
+                    // What rekordbox last said, or that it said nothing.
+                    XCTAssertEqual(failure?.reason == .blocked, status != NFS.notFound, "at \(time)")
+                    if status != NFS.notFound { XCTAssertGreaterThan(time - asked, 2) }
                     print("DIDN'T LOAD", failure.map { "\($0.reason): \($0.name)" } ?? "")
                 } else {
                     loaded += 1
@@ -161,5 +224,26 @@ final class LoadWatchTests: XCTestCase {
         }
         print("LOADED", loaded, "FAILED", failed)
         XCTAssertGreaterThan(loaded + failed, 0)
+    }
+
+    /// Following a load depends on this. Some players are said to change the end of a handle.
+    func testHandlesComeBackUnchangedInTheRecording() throws {
+        var given: Set<Bytes> = [], reads = 0, folders = 0
+        for (_, frame) in try Recording.frames() {
+            guard let udp = UDPPacket(frame) else { continue }
+            if udp.sourcePort == NFS.port, let reply = NFS.LookupReply(udp.payload) { given.insert(reply.handle) }
+            switch NFS.Call(udp.payload)?.kind {
+            case .read(let handle, _, _, _)?:
+                reads += 1
+                XCTAssertTrue(given.contains(handle))
+            case .lookup(let parent, _)?:
+                if given.contains(parent) { folders += 1 } else { // The top, which comes from mounting.
+                    XCTAssertFalse(given.contains { $0.prefix(12) == parent.prefix(12) })
+                }
+            default: break
+            }
+        }
+        XCTAssertGreaterThan(reads, 0)
+        XCTAssertGreaterThan(folders, 0)
     }
 }

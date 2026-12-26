@@ -142,9 +142,12 @@ rules allow to reach UDP port 47800 could connect in place of the decks side.
 | `the other computer runs version …` | Copy `prolink_bridge.py` from this Mac to the other computer and restart it there. |
 | `rekordbox hasn't joined` | Restart rekordbox. On Windows, check its firewall permission. |
 | `the drive … isn't connected` | Connect it to the rekordbox computer, then load the track again. |
-| `rekordbox can't find …` | The file was moved or deleted. Relocate it in rekordbox. |
-| `rekordbox can't open …` | On the rekordbox computer, allow access if macOS asks, or turn on Full Disk Access for rekordbox in System Settings > Privacy & Security. |
+| `rekordbox can't find …` | The file was moved or deleted. Relocate it in rekordbox. On Windows, its drive may be disconnected instead. |
+| `rekordbox can't open …` | Allow access if the rekordbox computer asks. On a Mac, you can also turn on Full Disk Access for rekordbox in System Settings > Privacy & Security. |
 | Decks are never found | Check the cable, and turn the decks off and on. |
+
+Only the Mac app and its command explain why a track didn't load. The Python bridge
+doesn't, but the app at the other end of the link still does.
 
 ## Testing
 

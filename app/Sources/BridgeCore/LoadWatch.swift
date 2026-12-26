@@ -19,10 +19,25 @@ struct LoadWatch {
         let name: String
     }
 
-    /// Lookups normally take one round trip. Decks give up after about 4.5 s.
+    /// How long rekordbox can take over a lookup. Decks give up after about 4.5 s.
     static let patience: TimeInterval = 2.5
+    /// How long a request and its answer spend on the way, which isn't rekordbox's fault.
+    var roundTrip: TimeInterval = 0
     /// How long to keep reporting a failure, unless a track loads before that.
     static let memory: TimeInterval = 60
+
+    /// Each player asks from its own port, even if they're in the same device.
+    private struct Player: Hashable {
+        let deck: IPv4
+        let port: UInt16
+    }
+
+    private struct Problem {
+        let failure: Failure
+        let since: TimeInterval
+        /// What an answer led to, if one came, but late.
+        var answer: Bytes?
+    }
 
     private struct Lookup {
         let path: String
@@ -30,60 +45,72 @@ struct LoadWatch {
     }
 
     private var waiting: [NFS.Caller: Lookup] = [:]
-    /// Paths of folders and files, by handle.
+    /// Paths of folders and files, by handle. Decks send handles back unchanged.
     private var paths: [Bytes: String] = [:]
-    /// Files and folders that were found, but not used yet.
-    private var found: Set<Bytes> = []
-    private var last: (failure: Failure, since: TimeInterval)?
+    /// Files and folders that a player found, but hasn't read yet.
+    private var found: [Player: Set<Bytes>] = [:]
+    private var last: [Player: Problem] = [:]
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
         guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload) else { return }
+        let player = Player(deck: udp.source, port: udp.sourcePort)
+        let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
-            (waiting, paths, found) = ([:], [:], [])
+            (waiting, paths, found, last) = ([:], [:], [:], [:])
         case .lookup(let parent, let name):
-            carryOn(with: parent)
-            let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
-            guard waiting[caller] == nil else { return } // Asking again.
-            waiting[caller] = Lookup(path: (paths[parent] ?? "") + "/" + Self.readable(name), since: now)
+            if last[player]?.answer == parent { last[player] = nil } // It was just in time.
+            let path = (paths[parent] ?? "") + "/" + Self.readable(name)
+            guard waiting[caller]?.path != path else { return } // Asking again.
+            waiting[caller] = Lookup(path: path, since: now)
         case .read(let handle, _, _, _):
-            carryOn(with: handle)
+            waiting[caller] = nil // The number is in use for something else now.
+            if found[player]?.remove(handle) != nil { hasLoaded(player) }
         }
     }
 
     mutating func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
         guard let udp = UDPPacket(frame), udp.sourcePort == NFS.port, let transaction = udp.payload.uint32(at: 0),
               let deck = IPv4(frame.bytes(at: 30, count: 4)),
-              let lookup = waiting.removeValue(forKey: NFS.Caller(deck: deck, port: udp.destinationPort,
-                                                                  transaction: transaction)) else { return }
-        if let reply = NFS.LookupReply(udp.payload) {
-            if paths.count > 5000 { (paths, found) = ([:], []) } // Decks start from the top for every track.
+              case let caller = NFS.Caller(deck: deck, port: udp.destinationPort, transaction: transaction),
+              let lookup = waiting[caller] else { return }
+        let player = Player(deck: deck, port: udp.destinationPort), status = NFS.status(udp.payload)
+        if status == 0 {
+            // Anything else that worked is the answer to another request.
+            guard let reply = NFS.LookupReply(udp.payload) else { return }
+            if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
-            found.insert(reply.handle)
+            found[player, default: []].insert(reply.handle)
             // The deck may have given up by now. If it hasn't, it carries on.
-            if now - lookup.since >= Self.patience { last = (Self.blocked(lookup), now) }
-        } else if NFS.status(udp.payload) == NFS.notFound {
+            if isSlow(lookup, now) { last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle) }
+        } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
-            last = (Failure(reason: isDrive ? .missingDrive : .missingFile, name: Self.name(lookup)), now)
+            last[player] = Problem(failure: Failure(reason: isDrive ? .missingDrive : .missingFile, name: Self.name(lookup)), since: now)
         } else {
-            last = (Self.blocked(lookup), now)
+            last[player] = Problem(failure: Self.blocked(lookup), since: now)
         }
+        waiting[caller] = nil
     }
 
-    /// Why a track isn't loading, if one isn't.
+    /// Why a track isn't loading, if one isn't. The latest, if both players have one.
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
-        if let slow = waiting.values.filter({ now - $0.since >= Self.patience }).max(by: { $0.since < $1.since }) {
-            return Self.blocked(slow)
-        }
-        return last.flatMap { now - $0.since < Self.memory ? $0.failure : nil }
+        last = last.filter { now - $0.value.since < Self.memory }
+        if let slow = waiting.values.filter({ isSlow($0, now) }).max(by: { $0.since < $1.since }) { return Self.blocked(slow) }
+        return last.values.max { $0.since < $1.since }?.failure
     }
 
-    /// The deck used something that it had just looked up, so that load is
-    /// still going. Its other player reading an older track says nothing.
-    private mutating func carryOn(with handle: Bytes) {
-        if found.remove(handle) != nil { last = nil }
+    private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool { now - lookup.since >= Self.patience + roundTrip }
+
+    /// The player reads something that it had just looked up. Reading an older
+    /// track says nothing. The bridge's own requests are for one of the deck's
+    /// players, but don't say which.
+    private mutating func hasLoaded(_ player: Player) {
+        let own = ReadAhead.ownPort
+        last = last.filter {
+            $0.key.deck != player.deck || ($0.key.port != player.port && $0.key.port != own && player.port != own)
+        }
     }
 
     private static func name(_ lookup: Lookup) -> String {
