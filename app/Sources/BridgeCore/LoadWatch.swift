@@ -67,7 +67,7 @@ struct LoadWatch {
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
             (waiting, paths, found, last) = ([:], [:], [:], [:])
-        case .lookup(let sent, let name):
+        case .lookup(let sent, let name, _):
             let parent = given(sent)
             if last[player]?.answer == parent { last[player] = nil } // It was just in time.
             let path = (paths[parent] ?? "") + "/" + Self.readable(name)

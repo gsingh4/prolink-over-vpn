@@ -324,7 +324,7 @@ final class LoadWatchTests: XCTestCase {
         for (time, frame) in try Recording.frames() {
             watch.fromDeck(frame, now: time)
             watch.fromRekordbox(frame, now: time)
-            if let udp = UDPPacket(frame), case .lookup(let parent, let text)? = NFS.Call(udp.payload)?.kind {
+            if let udp = UDPPacket(frame), case .lookup(let parent, let text, _)? = NFS.Call(udp.payload)?.kind {
                 (status, asked, folder, name) = (nil, time, parent, text)
             }
             if let udp = UDPPacket(frame), udp.sourcePort == NFS.port {
@@ -372,7 +372,7 @@ final class LoadWatchTests: XCTestCase {
             case .read(let handle, _, _, _)?:
                 reads += 1
                 XCTAssertTrue(given.contains(handle))
-            case .lookup(let parent, _)?:
+            case .lookup(let parent, _, _)?:
                 if given.contains(parent) { folders += 1 } else { // The top, which comes from mounting.
                     XCTAssertFalse(given.contains { $0.prefix(12) == parent.prefix(12) })
                 }

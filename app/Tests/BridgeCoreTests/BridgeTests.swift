@@ -154,6 +154,34 @@ final class SideTests: XCTestCase {
         }
     }
 
+    /// rekordbox never sees a lookup that read-ahead answers, but the load is fine.
+    func testAnswersFromReadAheadAreNotFailedLoads() throws {
+        let side = DecksSide(to: "", readAhead: true), readAhead = try XCTUnwrap(side.readAhead)
+        side.tunnel = try Tunnel(bind: loopback)
+        side.clock = { self.now }
+        var sent: [Bytes] = []
+        readAhead.toRekordbox = { sent.append($0) }
+        func tellPath(_ name: String, at sequence: UInt32) -> Int {
+            let data = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Users/\(name)")
+            side.fromTunnel(DatabaseSample.segment(data, at: sequence))
+            return data.count
+        }
+        side.fromPort(Sample.announcement(Sample.deck))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+        let next = tellPath("a", at: 0)
+        side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Users"))
+        side.fromTunnel(NFSSample.found(1, handle: 1))
+        _ = tellPath("b", at: UInt32(next))
+        let ours = try XCTUnwrap(sent.last.flatMap(UDPPacket.init)), transaction = try XCTUnwrap(ours.payload.uint32(at: 0))
+        XCTAssertEqual(ours.sourcePort, ReadAhead.ownPort)
+        side.fromTunnel(NFSSample.found(transaction, handle: 1, port: ReadAhead.ownPort))
+        sent = []
+        side.fromPort(NFSSample.lookup(2, in: NFSSample.root, "Users"))
+        XCTAssertEqual(sent, [])
+        now += LoadWatch.patience + 1
+        XCTAssertEqual(side.loadProblems(), [])
+    }
+
     func testRekordboxSideExplainsEachStage() {
         let side = RekordboxSide()
         XCTAssertEqual(side.problems().map(\.code), [.noDecks])
