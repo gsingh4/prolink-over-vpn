@@ -330,8 +330,8 @@ final class BridgeTests: XCTestCase {
         let bridge = Bridge(timeout: 10, helper: connect) { _, _ in XCTFail("asked for a password") }
         for _ in 0 ..< 2 { // It keeps listening.
             bridge.connect(BridgeSettings(role: .rekordbox))
-            XCTAssertFalse(bridge.asksPassword)
             wait(bridge) { !$0.isActive }
+            XCTAssertFalse(bridge.asksPassword)
             // As far as it gets without root, which shows that the request and the answer arrived.
             guard case .failed(let message) = bridge.phase else { return XCTFail("\(bridge.phase)") }
             XCTAssertTrue(message.contains("Run this with sudo"), message)
@@ -347,6 +347,7 @@ final class BridgeTests: XCTestCase {
             var asked = false
             let bridge = Bridge(helper: connect) { asked = true; $1(.cancelled) }
             bridge.connect(BridgeSettings(role: .rekordbox))
+            wait(bridge) { !$0.isActive }
             XCTAssertTrue(asked)
             withExtendedLifetime(server) {}
         }
@@ -381,8 +382,72 @@ final class BridgeTests: XCTestCase {
         var arguments: [String] = []
         let bridge = Bridge(helper: { NSXPCConnection(machServiceName: "com.gsingh4.nowhere") }) { arguments = $0; $1(.cancelled) }
         bridge.connect(BridgeSettings(role: .rekordbox))
+        wait(bridge) { !$0.isActive }
         XCTAssertTrue(bridge.asksPassword)
         XCTAssertEqual(arguments.dropLast(), ["rekordbox", "--status-socket"])
+    }
+
+    /// A helper that takes its time, or never answers.
+    private final class SlowHelper: NSObject, NSXPCListenerDelegate, HelperRequests {
+        let listener = NSXPCListener.anonymous()
+        /// Calls back with the app's connection once a "bridge" has started.
+        var onStart: (FileHandle) -> Void = { _ in }
+        private let delay: TimeInterval?
+
+        init(delay: TimeInterval?) {
+            self.delay = delay
+            super.init()
+            listener.delegate = self
+            listener.resume()
+        }
+
+        func connect() -> NSXPCConnection { NSXPCConnection(listenerEndpoint: listener.endpoint) }
+
+        func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+            connection.exportedInterface = NSXPCInterface(with: HelperRequests.self)
+            connection.exportedObject = self
+            connection.resume()
+            return true
+        }
+
+        func start(_ connection: FileHandle, reply: @escaping (Bool) -> Void) {
+            guard let delay else { return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+                reply(true)
+                self.onStart(connection)
+            }
+        }
+    }
+
+    func testAppKeepsWorkingWhileTheHelperIsSlow() throws {
+        let slow = SlowHelper(delay: nil)
+        var asked = 0
+        let bridge = Bridge(helper: slow.connect, helperTimeout: 1) { asked += 1; $1(.cancelled) }
+        let start = Date()
+        var clicked: Date?
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { clicked = Date() } // Anything else the user does.
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        XCTAssertEqual(bridge.phase, .starting)
+        XCTAssertFalse(bridge.asksPassword)
+        XCTAssertEqual(asked, 0)
+        wait(bridge) { !$0.isActive }
+        XCTAssertLessThan(try XCTUnwrap(clicked).timeIntervalSince(start), 0.8)
+        XCTAssertEqual(asked, 1) // It gave up on the helper.
+        XCTAssertTrue(bridge.asksPassword)
+    }
+
+    func testCancellingWhileTheHelperIsSlow() {
+        let slow = SlowHelper(delay: 0.5), stopped = expectation(description: "bridge told to stop")
+        slow.onStart = { connection in
+            while !connection.availableData.isEmpty {} // The request, then the end.
+            stopped.fulfill()
+        }
+        let bridge = Bridge(helper: slow.connect) { _, _ in XCTFail("asked for a password") }
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        bridge.disconnect()
+        XCTAssertEqual(bridge.phase, .off)
+        wait(for: [stopped], timeout: 5)
+        XCTAssertEqual(bridge.phase, .off)
     }
 
     func testHelperRefusesOtherRequests() throws {
