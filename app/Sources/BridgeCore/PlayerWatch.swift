@@ -102,6 +102,9 @@ struct DatabaseStreams {
         let id: UInt32
         let text: String
         let secondText: String
+
+        /// A CDJ-3000 is said to put something else in the upper half.
+        var isPath: Bool { kind & 0xFFFF == Self.path }
     }
 
     private struct Stream {

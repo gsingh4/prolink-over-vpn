@@ -138,7 +138,7 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
 
 **Experimental:** the bridge can load tracks ahead, before the decks ask for
 them. Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7
-times faster. Tracks were also ready to play 1.5 to 1.8 seconds after rekordbox
+times faster. Tracks were also ready to play 1.6 to 1.9 seconds after rekordbox
 said where they are, instead of 3.5 to 5, because the bridge starts fetching a
 track while the deck is still asking for its artwork and waveform. For the
 first load after connecting, the bridge can only start once the deck opens the first
