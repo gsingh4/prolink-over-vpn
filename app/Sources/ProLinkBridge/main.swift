@@ -15,7 +15,10 @@ if arguments.count == 3, arguments[1] == "--render-gallery" {
     }
     let launcher = AdminLauncher(program: program)
     let history = URL.applicationSupportDirectory.appending(path: "com.gsingh4.prolink-bridge/history.json")
-    let delegate = AppDelegate(model: AppModel(bridge: Bridge { launcher($0, done: $1) }, history: SetHistory(file: history)))
+    let bridge = Bridge(helper: { Helper().state(current: program) == .ready ? Helper().socket : nil }) { launcher($0, done: $1) }
+    let model = AppModel(bridge: bridge, history: SetHistory(file: history))
+    model.launcher = launcher
+    let delegate = AppDelegate(model: model)
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     app.run()

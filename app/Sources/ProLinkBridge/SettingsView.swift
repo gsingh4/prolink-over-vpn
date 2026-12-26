@@ -60,9 +60,14 @@ struct GeneralSettings: View {
             }
 
             Section {
+                Toggle(isOn: Binding(get: { model.helperState != .missing }, set: { model.setHelper(installed: $0) })) {
+                    Text("Connect without a password")
+                    Text("Any app you run could then start the bridge, too.")
+                }
+                .disabled(model.phase.isActive || model.isChangingHelper)
                 Toggle("Open at login", isOn: Binding(get: { model.opensAtLogin }, set: { model.opensAtLogin = $0 }))
             } footer: {
-                if let error = model.loginItemError { Text(error).foregroundStyle(.secondary) }
+                if let error = model.helperError ?? model.loginItemError { Text(error).foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
