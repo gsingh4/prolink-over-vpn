@@ -1,0 +1,430 @@
+"""Run with: python3 -m unittest"""
+
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+
+import prolink_bridge as pb
+
+
+def setUpModule():
+    pb.log = lambda message: None
+
+
+DECK = bytes.fromhex("c83dfc010203")
+REMOTE = bytes.fromhex("020000000001")
+ROUTER = bytes.fromhex("aabbcc000001")
+LAPTOP = bytes.fromhex("aabbcc000002")
+HOST = bytes.fromhex("020000000002")
+
+
+def announcement(mac, name="CDJ-3000", ip="10.77.83.50"):
+    payload = (pb.PROLINK_MAGIC + b"\x06\x00" + name.encode().ljust(20, b"\0")
+               + b"\x01\x03\x00\x36\x01\x01" + mac + socket.inet_aton(ip)
+               + b"\x01\x00\x00\x00\x01\x00")
+    return pb.build_udp(mac, pb.BROADCAST, ip, "10.77.83.255", 50000, 50000,
+                        payload)
+
+
+def unicast(src, dst, size=100):
+    return pb.build_udp(src, dst, "10.0.0.1", "10.0.0.2", 2049, 2049,
+                        bytes(range(256)) * (size // 256) + bytes(size % 256))
+
+
+def arp(src, dst=pb.BROADCAST):
+    return dst + src + b"\x08\x06" + bytes(28)
+
+
+def dhcp_reply(mac, options):
+    payload = (b"\x02\x01\x06\0" + bytes(24) + mac.ljust(16, b"\0")
+               + bytes(192) + pb.DHCP_COOKIE + options + b"\xff")
+    return pb.build_udp(ROUTER, pb.BROADCAST, "192.168.1.1", "255.255.255.255",
+                        67, 68, payload)
+
+
+def dhcp_request(mac, kind, wanted=None, server=None):
+    payload = (struct.pack(">BBBBI", 1, 1, 6, 0, 0x1234) + bytes(20)
+               + mac.ljust(16, b"\0") + bytes(192) + pb.DHCP_COOKIE
+               + bytes([53, 1, kind]))
+    if wanted:
+        payload += b"\x32\x04" + socket.inet_aton(wanted)
+    if server:
+        payload += b"\x36\x04" + socket.inet_aton(server)
+    return pb.build_udp(mac, pb.BROADCAST, "0.0.0.0", "255.255.255.255",
+                        68, 67, payload + b"\xff")
+
+
+def options_of(frame):
+    payload = pb.parse_udp(frame)[3]
+    return {c: payload[s + 2:e] for c, s, e in pb.dhcp_options(payload)}
+
+
+class PacketTests(unittest.TestCase):
+    def test_built_packet_parses_and_has_valid_ip_checksum(self):
+        frame = announcement(DECK)
+        self.assertEqual(pb.checksum(frame[14:34]), 0)
+        self.assertEqual(pb.parse_udp(frame)[:3],
+                         ("10.77.83.50", 50000, 50000))
+
+    def test_name_is_read_from_announcement(self):
+        self.assertEqual(pb.prolink_name(announcement(DECK)), "CDJ-3000")
+        self.assertIsNone(pb.prolink_name(unicast(DECK, REMOTE)))
+
+    # What rekordbox for Mac really sent, from a recording: (hex, MAC offset).
+    REKORDBOX = [
+        ("5173707431576d4a4f4c000072656b6f7264626f78000000000000000000000001"
+         "03002c0104000000000000", 0x26),
+        ("5173707431576d4a4f4c020072656b6f7264626f78000000000000000000000001"
+         "0300320a4d53b700000000000011010401", 0x28)]
+
+    def test_missing_mac_is_filled_in(self):
+        for text, offset in self.REKORDBOX:
+            before = bytes.fromhex(text)
+            frame = pb.build_udp(REMOTE, pb.BROADCAST, "10.77.83.183",
+                                 "10.77.83.255", 50000, 50000, before)
+            after = pb.parse_udp(pb.fill_in_mac(frame))[3]
+            self.assertEqual(after, before[:offset] + REMOTE
+                             + before[offset + 6:])
+
+    def test_other_traffic_is_not_rewritten(self):
+        named = pb.fill_in_mac(announcement(DECK))
+        for frame in (named, unicast(REMOTE, DECK), arp(REMOTE)):
+            self.assertEqual(pb.fill_in_mac(frame), frame)
+
+    def test_only_joined_devices_are_named(self):
+        frame = pb.build_udp(REMOTE, pb.BROADCAST, "10.77.83.183",
+                             "10.77.83.255", 50000, 50000,
+                             bytes.fromhex(self.REKORDBOX[0][0]))
+        self.assertIsNone(pb.prolink_name(frame))
+
+    def test_adapter_name_fits_rekordbox(self):
+        self.assertLessEqual(len(pb.MacVirtualNic.name), 7)
+
+    def test_truncated_frames_are_ignored(self):
+        frame = announcement(DECK)
+        for size in range(len(frame)):
+            pb.prolink_name(frame[:size])
+            pb.fill_in_mac(frame[:size])
+            pb.DeckFilter().from_wire(frame[:size])
+            pb.DhcpServer().answer(frame[:size])
+
+    def test_bpf_buffer_is_split_into_frames(self):
+        frames = [b"a" * 61, b"b" * 1514, b"c" * 60]
+        data = b""
+        for f in frames:
+            record = struct.pack("=IIIIH", 0, 0, len(f), len(f), 18) + f
+            data += record + bytes(-len(record) % 4)
+        self.assertEqual(list(pb.split_bpf(data)), frames)
+
+
+class FilterTests(unittest.TestCase):
+    def setUp(self):
+        self.filter = pb.DeckFilter([HOST])
+        self.assertTrue(self.filter.from_tunnel(arp(REMOTE)))
+        self.assertIsNotNone(self.filter.from_wire(announcement(DECK)))
+
+    def test_decks_and_remote_can_talk(self):
+        self.assertIsNotNone(self.filter.from_wire(unicast(DECK, REMOTE)))
+        self.assertTrue(self.filter.from_tunnel(unicast(REMOTE, DECK)))
+        self.assertTrue(self.filter.from_tunnel(announcement(REMOTE)))
+
+    def test_rest_of_lan_is_hidden(self):
+        self.assertIsNone(self.filter.from_wire(arp(LAPTOP)))
+        self.assertIsNone(self.filter.from_wire(unicast(LAPTOP, REMOTE)))
+        self.assertFalse(self.filter.from_tunnel(unicast(REMOTE, LAPTOP)))
+        self.assertFalse(self.filter.from_tunnel(unicast(REMOTE, ROUTER)))
+
+    def test_deck_to_deck_traffic_stays_local(self):
+        self.assertIsNone(self.filter.from_wire(unicast(DECK, LAPTOP)))
+
+    def test_host_is_never_a_deck(self):
+        self.assertIsNone(self.filter.from_wire(announcement(HOST)))
+        self.assertFalse(self.filter.from_tunnel(unicast(REMOTE, HOST)))
+
+    def test_dhcp_reply_loses_router_and_dns_only(self):
+        ip = socket.inet_aton("192.168.1.1")
+        reply = dhcp_reply(REMOTE, b"\x35\x01\x05" + b"\x03\x04" + ip
+                           + b"\x06\x04" + ip + b"\x01\x04\xff\xff\xff\0")
+        out = self.filter.from_wire(reply)
+        self.assertEqual(set(options_of(out)), {53, 1})
+        self.assertEqual(len(out), len(reply))
+
+    def test_other_computers_dhcp_replies_are_hidden(self):
+        self.assertIsNone(self.filter.from_wire(
+            dhcp_reply(LAPTOP, b"\x35\x01\x05")))
+
+
+class RecorderTests(unittest.TestCase):
+    def test_file_has_header_then_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/capture.pcap"
+            recorder = pb.Recorder(path)
+            recorder.add(announcement(DECK))
+            recorder.file.close()
+            with open(path, "rb") as f:
+                data = f.read()
+        self.assertEqual(data[:4], struct.pack("=I", 0xA1B2C3D4))
+        self.assertEqual(data[24 + 16:], announcement(DECK))
+
+
+class ProblemTests(unittest.TestCase):
+    def setUp(self):
+        self.side = pb.DecksSide("unused")
+        self.side.dhcp = pb.DhcpServer()
+        self.side.filter = pb.DeckFilter()
+
+    def see(self, mac, ip, deck=True):
+        if deck:
+            self.side.filter.decks.add(mac)
+        self.side.announce(announcement(mac, ip=ip), "")
+
+    def test_each_stage_is_explained(self):
+        self.assertIn("no decks", self.side.problems()[0])
+        self.see(DECK, "169.254.223.189")
+        self.assertIn("old address (169.254.223.189)", self.side.problems()[0])
+        self.see(DECK, "10.77.83.50")
+        self.assertIn("rekordbox hasn't joined", self.side.problems()[0])
+        self.see(REMOTE, "10.77.83.60", deck=False)
+        self.assertEqual(self.side.problems(), [])
+
+
+class DhcpServerTests(unittest.TestCase):
+    def setUp(self):
+        self.server = pb.DhcpServer()
+
+    def offer(self, mac):
+        reply = self.server.answer(dhcp_request(mac, pb.DISCOVER))
+        self.assertEqual(options_of(reply)[53], bytes([pb.OFFER]))
+        return socket.inet_ntoa(pb.parse_udp(reply)[3][16:20])
+
+    def test_offer_then_ack(self):
+        ip = self.offer(DECK)
+        reply = self.server.answer(
+            dhcp_request(DECK, pb.REQUEST, ip, self.server.ADDRESS))
+        options = options_of(reply)
+        self.assertEqual(options[53], bytes([pb.ACK]))
+        self.assertNotIn(3, options)
+
+    def test_addresses_are_unique_and_survive_restart(self):
+        macs = [bytes([2, 0, 0, 0, 0, i]) for i in range(100)]
+        ips = [self.offer(m) for m in macs]
+        self.assertEqual(len(set(ips)), 100)
+        self.assertEqual(pb.DhcpServer().lease(macs[0]), ips[0])
+
+    def test_old_address_is_refused(self):
+        reply = self.server.answer(
+            dhcp_request(DECK, pb.REQUEST, "192.168.1.5"))
+        self.assertEqual(options_of(reply)[53], bytes([pb.NAK]))
+
+    def test_request_to_another_server_is_ignored(self):
+        self.assertIsNone(self.server.answer(
+            dhcp_request(DECK, pb.REQUEST, "192.168.1.5", "192.168.1.1")))
+
+
+class DhcpClientTests(unittest.TestCase):
+    def test_gets_address_from_server(self):
+        client, server = pb.DhcpClient(REMOTE), pb.DhcpServer()
+        ip, netmask, lease = client.acquire(
+            lambda frame: client.handle(server.answer(frame)))
+        self.assertEqual(ip, server.lease(REMOTE))
+        self.assertEqual((netmask, lease), ("255.255.255.0", 7 * 86400))
+
+    def test_gets_address_from_router_through_filter(self):
+        client, deck_filter = pb.DhcpClient(REMOTE), pb.DeckFilter([HOST])
+        ip = socket.inet_aton("192.168.1.1")
+
+        def router(frame):
+            self.assertTrue(deck_filter.from_tunnel(frame))
+            query = pb.parse_udp(frame)[3]
+            kind = {1: b"\x02", 3: b"\x05"}[options_of(frame)[53][0]]
+            payload = (b"\x02" + query[1:16] + socket.inet_aton("192.168.1.77")
+                       + query[20:240] + b"\x35\x01" + kind + b"\x36\x04" + ip
+                       + b"\x03\x04" + ip + b"\x01\x04\xff\xff\xff\0\xff")
+            client.handle(deck_filter.from_wire(pb.build_udp(
+                ROUTER, REMOTE, "192.168.1.1", "192.168.1.77", 67, 68,
+                payload)))
+
+        self.assertEqual(client.acquire(router),
+                         ("192.168.1.77", "255.255.255.0", 3600))
+
+    def test_ignores_replies_for_others(self):
+        self.assertFalse(pb.DhcpClient(REMOTE).handle(
+            dhcp_reply(LAPTOP, b"\x35\x01\x05")))
+
+
+class TunnelTests(unittest.TestCase):
+    def setUp(self):
+        self.tailnet, pb.TAILNET = (pb.TAILNET,
+                                    pb.ipaddress.ip_network("127.0.0.0/8"))
+        self.at_remote, self.at_decks = [], []
+        self.remote = pb.Tunnel(("127.0.0.1", 0), self.at_remote.append)
+        self.decks = pb.Tunnel(("127.0.0.1", 0), self.at_decks.append,
+                               peer=self.remote.sock.getsockname())
+        self.decks.hello()
+        self.remote.poll()
+        self.decks.poll()
+
+    def tearDown(self):
+        pb.TAILNET = self.tailnet
+        self.remote.sock.close()
+        self.decks.sock.close()
+
+    def test_hello_brings_both_ends_up(self):
+        self.assertTrue(self.remote.up and self.decks.up)
+        self.assertLess(self.decks.rtt, 1000)
+        self.assertEqual(self.decks.peer_version, pb.VERSION)
+
+    def test_old_copy_on_the_other_computer_is_reported(self):
+        side = pb.DecksSide("unused")
+        side.tunnel, side.filter = self.decks, pb.DeckFilter()
+        self.assertNotIn("version", side.problems()[0])
+        self.remote._send(pb.Tunnel.HELLO_REPLY, 0, 0, b"")  # As version 2 did.
+        self.decks.poll()
+        self.assertIn("version 1 or 2", side.problems()[0])
+
+    def test_large_frame_survives_fragmentation_both_ways(self):
+        frame = unicast(DECK, REMOTE, 1472)
+        self.assertEqual(len(frame), 1514)
+        self.decks.send_frame(frame)
+        self.remote.poll(), self.remote.poll()
+        self.remote.send_frame(frame)
+        self.decks.poll(), self.decks.poll()
+        self.assertEqual((self.at_remote, self.at_decks), ([frame], [frame]))
+
+    def test_datagrams_fit_tailscale_mtu(self):
+        self.assertLessEqual(
+            pb.Tunnel.CHUNK + pb.Tunnel.HEADER.size + 28, 1280)
+
+    def test_lost_fragments_do_not_pile_up(self):
+        for i in range(500):
+            self.remote._reassemble(0 << 4 | 2, i, b"x")
+        self.assertLessEqual(len(self.remote.partial), 65)
+
+    def test_second_caller_cannot_take_over(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.sendto(pb.Tunnel.HEADER.pack(b"PB", 1, 0, 0),
+                         self.remote.sock.getsockname())
+            self.remote.poll()
+        self.assertEqual(self.remote.peer, self.decks.sock.getsockname())
+
+
+class FakePort:
+    """One end of an in-memory cable."""
+
+    def __init__(self):
+        self.inbox, self.ready, self.written = [], threading.Condition(), []
+
+    def deliver(self, frame):
+        with self.ready:
+            self.inbox.append(frame)
+            self.ready.notify()
+
+    def read(self):
+        with self.ready:
+            self.ready.wait_for(lambda: self.inbox)
+            frames, self.inbox = self.inbox, []
+            return frames
+
+    def write(self, frame):
+        self.written.append(frame)
+
+
+class EndToEndTests(TunnelTests):
+    """Both ends of the bridge, with only the network adapters faked."""
+
+    def setUp(self):
+        super().setUp()
+        self.rb = pb.RekordboxSide()
+        self.dk = pb.DecksSide("unused")
+        self.dk.dhcp = pb.DhcpServer()
+        self.dk.filter = pb.DeckFilter([HOST])
+        for side, tunnel in ((self.rb, self.remote), (self.dk, self.decks)):
+            side.port, side.tunnel = FakePort(), tunnel
+            tunnel.on_frame = side.from_tunnel
+            side.start_reader()
+        self.running = True
+        self.threads = [threading.Thread(target=self.pump, args=(t,))
+                        for t in (self.remote, self.decks)]
+        for thread in self.threads:
+            thread.start()
+
+    def pump(self, tunnel):
+        while self.running:
+            tunnel.poll()
+
+    def tearDown(self):
+        self.running = False
+        for thread in self.threads:
+            thread.join()
+        super().tearDown()
+
+    def wait(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.01)
+
+    def test_session(self):
+        # The remote computer gets an address through the tunnel.
+        self.rb.port.deliver(dhcp_request(REMOTE, pb.DISCOVER))
+        self.wait(lambda: self.rb.port.written)
+        self.assertEqual(options_of(self.rb.port.written.pop())[53],
+                         bytes([pb.OFFER]))
+        # Decks and rekordbox discover each other.
+        self.dk.port.deliver(announcement(DECK))
+        self.wait(lambda: self.rb.port.written == [announcement(DECK)])
+        self.rb.port.deliver(announcement(REMOTE, "rekordbox"))
+        self.wait(lambda: announcement(REMOTE, "rekordbox")
+                  in self.dk.port.written)
+        # A full-size frame of track data arrives intact.
+        data = unicast(REMOTE, DECK, 1472)
+        self.rb.port.deliver(data)
+        self.wait(lambda: data in self.dk.port.written)
+
+    # The inherited tests poll the sockets by hand, which the pumps now do.
+    test_hello_brings_both_ends_up = None
+    test_old_copy_on_the_other_computer_is_reported = None
+    test_large_frame_survives_fragmentation_both_ways = None
+    test_datagrams_fit_tailscale_mtu = None
+    test_lost_fragments_do_not_pile_up = None
+    test_second_caller_cannot_take_over = None
+
+
+class ParsingTests(unittest.TestCase):
+    IFCONFIG = """\
+en0: flags=8863<UP> mtu 1500
+\tether 02:00:00:00:00:03
+\tinet 192.168.7.42 netmask 0xffffff00 broadcast 192.168.7.255
+\tstatus: active
+en7: flags=8822<BROADCAST> mtu 1500
+\tether 02:00:00:00:00:02
+\tstatus: inactive
+"""
+
+    def test_ifconfig(self):
+        info = pb.parse_ifconfig(self.IFCONFIG)
+        self.assertEqual(info["en0"]["ips"], [("192.168.7.42", 24)])
+        self.assertEqual(info["en7"]["mac"], HOST)
+        self.assertEqual([info[i]["active"] for i in ("en0", "en7")],
+                         [True, False])
+
+    def test_address_clash(self):
+        mine = ("feth", "192.168.1.9", 24)
+        same, other = ("en0", "192.168.1.4", 24), ("en0", "192.168.7.4", 24)
+        self.assertEqual(pb.address_clash(mine, [mine, same]), same)
+        self.assertIsNone(pb.address_clash(mine, [mine, other]))
+
+    def test_find_peer(self):
+        peers = [{"name": n, "ip": "100.64.0.1", "os": "windows",
+                  "online": True} for n in ("pc-2.a.ts.net", "mac.a.ts.net")]
+        self.assertEqual(pb.find_peer("PC-2", peers), peers[0])
+        self.assertEqual(pb.find_peer("mac.a.ts.net", peers), peers[1])
+        with self.assertRaises(pb.BridgeError):
+            pb.find_peer("nope", peers)
+
+
+if __name__ == "__main__":
+    unittest.main()

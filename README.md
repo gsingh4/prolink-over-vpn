@@ -1,0 +1,96 @@
+# Pro DJ Link over Tailscale
+
+Makes a computer running rekordbox somewhere else appear to be plugged into the
+same switch as your decks, so you can load its tracks with LINK EXPORT.
+
+```
+rekordbox computer ── Tailscale ── this Mac ── Ethernet ── switch ── decks
+```
+
+**Why not an exit node?** Exit nodes and subnet routers forward routed IP
+traffic. Decks and rekordbox find each other with LAN broadcasts, which
+Tailscale doesn't carry, and the decks can't run Tailscale. This app carries the
+Ethernet frames itself, inside Tailscale's encrypted connection.
+
+## Set up the rekordbox computer
+
+Both computers need Tailscale. If the rekordbox computer belongs to someone
+else, they share it with you in Tailscale; you don't need to share yours back.
+
+**Windows**
+
+1. Install Python 3 from python.org, including the `py` launcher.
+2. Install OpenVPN Community from openvpn.net/community. Choose *Customize* and
+   make sure the **TAP-Windows6** driver is selected. Only the driver is used.
+3. Copy this folder over and double-click `start-rekordbox-side.bat`.
+4. If Windows asks about rekordbox and the firewall, allow public networks too.
+
+**macOS**
+
+```bash
+sudo /usr/bin/python3 prolink_bridge.py rekordbox
+```
+
+If macOS asks, allow rekordbox to find devices on the local network.
+
+## Set up the decks
+
+Connect this Mac to the decks' switch with an Ethernet cable. Wi-Fi won't work.
+
+If **only the decks and this Mac** are on the switch (recommended):
+
+```bash
+sudo /usr/bin/python3 prolink_bridge.py decks --to NAME --dhcp
+```
+
+Then turn the decks off and on, so they pick up an address.
+
+If the switch is **also connected to a router**, leave out `--dhcp`. The two
+locations must then use different address ranges (not both `192.168.1.x`); the
+rekordbox side warns if they clash.
+
+`NAME` is the rekordbox computer's Tailscale name. A wrong name lists the
+computers that are online.
+
+## Play
+
+1. Start both sides, in either order. Wait for `Connected`.
+2. Open rekordbox in EXPORT mode. Restart it if it was already open.
+3. The decks side should print `rekordbox is on the deck network`.
+4. In rekordbox, turn on LINK for the decks, then browse from a deck.
+
+Ctrl-C stops either side.
+
+Both computers must run the same version, which each prints as it starts. To
+update, copy `prolink_bridge.py` over, stop the old bridge, and start it again.
+
+Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
+36 ms round trip. The Windows side has not been tried.
+
+## Track loading speed
+
+Tracks are read from the remote computer as you load them, so its **upload**
+speed and the round-trip time (printed every 30 seconds) both matter. Prefer
+MP3/AAC to WAV/AIFF, load early, and keep a USB stick ready for a real gig.
+
+## What the remote computer can reach
+
+Only devices that speak Pro DJ Link. The rest of your network stays hidden, and
+its internet traffic doesn't go through you. Any computer your Tailscale access
+rules allow to reach UDP port 47800 could connect in place of the decks side.
+
+## Troubleshooting
+
+| Message | Fix |
+| --- | --- |
+| Never says `Connected` | Check the other side is running and `tailscale ping NAME` works. |
+| `no address from the deck network` | Restart the decks side with `--dhcp`. |
+| `the other computer runs version …` | Copy `prolink_bridge.py` from this Mac to the other computer and restart it there. |
+| `rekordbox hasn't joined` | Restart rekordbox. On Windows, check its firewall permission. |
+| Decks are never found | Check the cable, and turn the decks off and on. |
+
+## Testing
+
+`python3 -m unittest` tests the logic. `sudo /usr/bin/python3 check_this_mac.py`
+rehearses on one Mac, with real virtual adapters and a simulated CDJ, and checks
+that rekordbox uses the bridge.

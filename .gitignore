@@ -1,0 +1,4 @@
+# Traffic recordings can contain music data and network details.
+*.pcap
+__pycache__/
+.DS_Store

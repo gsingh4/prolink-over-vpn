@@ -1,0 +1,1166 @@
+#!/usr/bin/env python3
+"""Pro DJ Link over Tailscale.
+
+Makes a remote computer running rekordbox appear to be plugged into the same
+Ethernet switch as your decks, by carrying Ethernet frames over Tailscale.
+
+    rekordbox computer (macOS/Windows):  prolink_bridge.py rekordbox
+    computer wired to the decks (macOS): prolink_bridge.py decks --to NAME
+
+Standard library only. See README.md for setup.
+"""
+
+import argparse
+import ctypes
+import hashlib
+import ipaddress
+import json
+import os
+import platform
+import queue
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = "3"  # Raise with every change that both computers need.
+PORT = 47800
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+BROADCAST = b"\xff" * 6
+ARP, IPV4 = 0x0806, 0x0800
+PROLINK_PORTS = (50000, 50001, 50002)
+PROLINK_MAGIC = b"Qspt1WmJOL"
+LINK_TIMEOUT = 6.0
+WINDOWS = sys.platform == "win32"
+
+
+class BridgeError(Exception):
+    """A problem the user can fix; shown without a traceback."""
+
+
+def log(message):
+    print(time.strftime("%H:%M:%S"), message, flush=True)
+
+
+def run(*cmd, check=True):
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise BridgeError(f"`{' '.join(cmd)}` failed: {detail}")
+    return result.stdout
+
+
+def mac_text(mac):
+    return ":".join(f"{b:02x}" for b in mac)
+
+
+def stable_mac(seed):
+    """A locally administered MAC that stays the same between runs."""
+    return b"\x02" + hashlib.sha256(seed.encode()).digest()[:5]
+
+
+# --------------------------------------------------------------------------
+# Packets
+# --------------------------------------------------------------------------
+
+def ethertype(frame):
+    return int.from_bytes(frame[12:14], "big") if len(frame) >= 14 else 0
+
+
+def parse_udp(frame):
+    """(source IP, source port, destination port, payload), or None."""
+    if ethertype(frame) != IPV4 or len(frame) < 42:
+        return None
+    header = (frame[14] & 0x0F) * 4
+    fragmented = int.from_bytes(frame[20:22], "big") & 0x3FFF
+    start = 14 + header
+    if frame[23] != 17 or fragmented or len(frame) < start + 8:
+        return None
+    sport, dport, length = struct.unpack(">HHH", frame[start:start + 6])
+    return (socket.inet_ntoa(frame[26:30]), sport, dport,
+            frame[start + 8:start + max(length, 8)])
+
+
+def prolink_name(frame):
+    """Name of the device if this is a Pro DJ Link keep-alive, else None.
+
+    Devices only send these once they have finished joining the network.
+    """
+    udp = parse_udp(frame)
+    if (not udp or udp[2] != 50000
+            or not udp[3].startswith(PROLINK_MAGIC + b"\x06")):
+        return None
+    name = udp[3][0x0C:0x20].split(b"\0")[0].decode("ascii", "replace").strip()
+    return name or "unnamed device"
+
+
+# Where Pro DJ Link messages hold the sender's MAC address, by message type.
+PROLINK_MAC_OFFSET = {0x00: 0x26, 0x02: 0x28, 0x06: 0x26}
+
+
+def fill_in_mac(frame):
+    """Add the MAC address that rekordbox for Mac leaves out.
+
+    It looks the address up in the hardware registry, which doesn't list
+    virtual adapters, and then announces itself as 00:00:00:00:00:00.
+    """
+    udp = parse_udp(frame)
+    if (not udp or udp[2] != 50000 or len(udp[3]) < 11
+            or not udp[3].startswith(PROLINK_MAGIC)):
+        return frame
+    offset = PROLINK_MAC_OFFSET.get(udp[3][10])
+    if offset is None or udp[3][offset:offset + 6] != bytes(6):
+        return frame
+    base = 14 + (frame[14] & 0x0F) * 4 + 8
+    out = bytearray(frame)
+    out[base + offset:base + offset + 6] = frame[6:12]
+    out[base - 2:base] = b"\0\0"  # The old UDP checksum no longer applies.
+    return bytes(out)
+
+
+def checksum(data):
+    total = sum(struct.unpack(f">{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+def build_udp(src_mac, dst_mac, src_ip, dst_ip, sport, dport, payload):
+    ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 28 + len(payload), 0, 0, 64, 17,
+                     0, socket.inet_aton(src_ip), socket.inet_aton(dst_ip))
+    ip = ip[:10] + struct.pack(">H", checksum(ip)) + ip[12:]
+    # A zero UDP checksum means "not computed", which IPv4 allows.
+    udp = struct.pack(">HHHH", sport, dport, 8 + len(payload), 0)
+    return dst_mac + src_mac + struct.pack(">H", IPV4) + ip + udp + payload
+
+
+# --------------------------------------------------------------------------
+# DHCP
+# --------------------------------------------------------------------------
+
+DHCP_COOKIE = b"\x63\x82\x53\x63"
+DISCOVER, OFFER, REQUEST, ACK, NAK = 1, 2, 3, 5, 6
+# Router, DNS, domain, static routes, search list, WPAD. If the rekordbox
+# computer took these from the deck network, its internet traffic (including
+# Tailscale itself) would be routed back into this tunnel.
+STRIPPED_OPTIONS = {3, 6, 15, 33, 119, 121, 249, 252}
+
+
+def dhcp_options(payload):
+    """Yield (code, start, end) for each option in a DHCP payload."""
+    i = 240
+    while i < len(payload) and payload[i] != 255:
+        if payload[i] == 0:
+            i += 1
+            continue
+        if i + 1 >= len(payload):
+            return
+        end = i + 2 + payload[i + 1]
+        yield payload[i], i, end
+        i = end
+
+
+def is_dhcp(udp, sport, dport):
+    return bool(udp and udp[1] == sport and udp[2] == dport
+                and len(udp[3]) >= 240 and udp[3][236:240] == DHCP_COOKIE)
+
+
+def strip_dhcp_routes(frame):
+    """Blank out routing and DNS options in a DHCP reply."""
+    payload = parse_udp(frame)[3]
+    base = 14 + (frame[14] & 0x0F) * 4 + 8
+    out = bytearray(frame)
+    for code, start, end in dhcp_options(payload):
+        if code in STRIPPED_OPTIONS:
+            end = min(end, len(payload))
+            out[base + start:base + end] = bytes(end - start)
+    out[base - 2:base] = b"\0\0"
+    return bytes(out)
+
+
+def dhcp_query(mac, xid, kind, extra=b""):
+    payload = struct.pack(">BBBBIHH", 1, 1, 6, 0, xid, 0, 0x8000) + bytes(16)
+    payload += mac.ljust(16, b"\0") + bytes(192) + DHCP_COOKIE
+    payload += bytes([53, 1, kind]) + extra + b"\xff"
+    return build_udp(mac, BROADCAST, "0.0.0.0", "255.255.255.255", 68, 67,
+                     payload.ljust(300, b"\0"))
+
+
+class DhcpClient:
+    """Gets an address for the Mac's virtual adapter.
+
+    macOS only does this for ports listed in System Settings, and "fake
+    Ethernet" interfaces never are.
+    """
+
+    def __init__(self, mac):
+        self.mac = mac
+        self.xid = None
+        self.replies = queue.Queue()
+
+    def handle(self, frame):
+        """Whether this frame was a DHCP reply for us, and so is dealt with."""
+        udp = parse_udp(frame)
+        if not is_dhcp(udp, 67, 68) or udp[3][28:34] != self.mac:
+            return False
+        if udp[3][4:8] == self.xid:
+            self.replies.put(udp[3])
+        return True
+
+    def _exchange(self, send, kind, expected, extra=b""):
+        """Send a query and return (address, options) from its reply."""
+        send(dhcp_query(self.mac, int.from_bytes(self.xid, "big"), kind, extra))
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                reply = self.replies.get(
+                    timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                return None
+            options = {c: reply[s + 2:e] for c, s, e in dhcp_options(reply)}
+            if options.get(53) == bytes([expected]):
+                return reply[16:20], options
+
+    def acquire(self, send):
+        """(ip, netmask, lease seconds), or None if nobody answered."""
+        self.xid = os.urandom(4)
+        wanted = b"\x37\x03\x01\x1c\x33"  # Ask for netmask, broadcast, lease.
+        offer = self._exchange(send, DISCOVER, OFFER, wanted)
+        if not offer or 54 not in offer[1]:
+            return None
+        ack = self._exchange(send, REQUEST, ACK, b"\x32\x04" + offer[0]
+                             + b"\x36\x04" + offer[1][54] + wanted)
+        if not ack or len(ack[1].get(1, b"")) != 4:
+            return None
+        lease = int.from_bytes(ack[1].get(51, b"\0\0\x0e\x10"), "big")
+        return socket.inet_ntoa(ack[0]), socket.inet_ntoa(ack[1][1]), lease
+
+
+class DhcpServer:
+    """Hands out addresses when the decks sit on a switch with no router."""
+
+    NETWORK = ipaddress.ip_network("10.77.83.0/24")
+    ADDRESS = "10.77.83.1"
+
+    def __init__(self):
+        self.mac = stable_mac("prolink-bridge-dhcp")
+        self.leases = {}
+        self.confirmed = set()
+        self.lock = threading.Lock()
+
+    def lease(self, mac):
+        # Derived from the MAC, so addresses survive a restart of the bridge.
+        with self.lock:
+            if mac not in self.leases:
+                taken = set(self.leases.values())
+                first = int.from_bytes(hashlib.sha256(mac).digest()[:4], "big")
+                for i in range(200):
+                    ip = str(self.NETWORK[20 + (first + i) % 200])
+                    if ip not in taken:
+                        self.leases[mac] = ip
+                        break
+                else:
+                    return None
+            return self.leases[mac]
+
+    def answer(self, frame):
+        """The reply to a DHCP request, or None if no reply is due."""
+        udp = parse_udp(frame)
+        if not is_dhcp(udp, 68, 67):
+            return None
+        query = udp[3]
+        options = {c: query[s + 2:e] for c, s, e in dhcp_options(query)}
+        kind = options.get(53, b"\0")[:1]
+        server = socket.inet_aton(self.ADDRESS)
+        if options.get(54, server) != server:
+            return None
+        mac = query[28:34]
+        ip = self.lease(mac)
+        if ip is None:
+            return None
+        if kind == bytes([DISCOVER]):
+            reply = OFFER
+        elif kind == bytes([REQUEST]):
+            wanted = options.get(50) or query[12:16]
+            reply = ACK if wanted == socket.inet_aton(ip) else NAK
+        else:
+            return None
+
+        if reply == ACK and mac not in self.confirmed:
+            self.confirmed.add(mac)
+            log(f"Gave {ip} to {mac_text(mac)}")
+
+        yiaddr = bytes(4) if reply == NAK else socket.inet_aton(ip)
+        payload = (b"\x02" + query[1:3] + b"\0" + query[4:8] + b"\0\0"
+                   + b"\x80\0" + bytes(4) + yiaddr + bytes(8) + query[28:44]
+                   + bytes(192) + DHCP_COOKIE
+                   + bytes([53, 1, reply, 54, 4]) + server)
+        if reply != NAK:
+            payload += (b"\x33\x04" + struct.pack(">I", 7 * 86400)
+                        + b"\x01\x04" + self.NETWORK.netmask.packed
+                        + b"\x1c\x04" + self.NETWORK.broadcast_address.packed)
+        payload = (payload + b"\xff").ljust(300, b"\0")
+        return build_udp(self.mac, BROADCAST, self.ADDRESS, "255.255.255.255",
+                         67, 68, payload)
+
+
+# --------------------------------------------------------------------------
+# What may cross the bridge
+# --------------------------------------------------------------------------
+
+class DeckFilter:
+    """Lets the remote computer talk to Pro DJ Link gear and nothing else.
+
+    Devices on the wire count as decks once they send a Pro DJ Link packet.
+    This keeps the rest of the LAN private, and stops Tailscale from finding
+    a "shortcut" to its peer through its own tunnel.
+    """
+
+    def __init__(self, host_macs=()):
+        self.host_macs = set(host_macs)
+        self.decks = set()
+        self.remotes = set()
+
+    def from_wire(self, frame):
+        """The frame to send to the remote computer, or None."""
+        dst, src = frame[:6], frame[6:12]
+        if ethertype(frame) not in (IPV4, ARP) or src in self.host_macs:
+            return None
+        udp = parse_udp(frame)
+        if (udp and udp[2] in PROLINK_PORTS and udp[3].startswith(PROLINK_MAGIC)
+                and src not in self.remotes):
+            self.decks.add(src)
+        if dst != BROADCAST and dst not in self.remotes:
+            return None
+        if is_dhcp(udp, 67, 68):
+            mine = udp[3][28:34] in self.remotes
+            return strip_dhcp_routes(frame) if mine else None
+        return frame if src in self.decks else None
+
+    def from_tunnel(self, frame):
+        """Whether to put this frame from the remote computer on the wire."""
+        dst, src = frame[:6], frame[6:12]
+        kind = ethertype(frame)
+        if (kind not in (IPV4, ARP) or src[0] & 1 or src in self.host_macs
+                or src in self.decks):
+            return False
+        self.remotes.add(src)
+        if dst == BROADCAST:
+            udp = parse_udp(frame)
+            return (kind == ARP or is_dhcp(udp, 68, 67)
+                    or bool(udp and udp[2] in PROLINK_PORTS))
+        return dst in self.decks
+
+
+# --------------------------------------------------------------------------
+# Tunnel
+# --------------------------------------------------------------------------
+
+class Tunnel:
+    """Ethernet frames in UDP datagrams between two Tailscale addresses.
+
+    The decks side always calls the rekordbox side: a machine shared into
+    your tailnet by someone else can answer connections but not start them.
+    """
+
+    HEADER = struct.Struct(">2sBBI")  # magic, type, fragment index/count, id
+    MAGIC = b"PB"
+    HELLO, HELLO_REPLY, FRAME = 1, 2, 3
+    CHUNK = 1200  # keeps datagrams under Tailscale's 1280-byte MTU
+
+    def __init__(self, bind, on_frame, peer=None):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        self.sock.settimeout(0.5)
+        try:
+            self.sock.bind(bind)
+        except OSError as e:
+            raise BridgeError(f"Can't listen on {bind[0]}:{bind[1]} ({e}). "
+                              "Is the bridge already running?")
+        self.on_frame = on_frame
+        self.caller = peer is not None
+        self.peer = peer
+        self.last_heard = None
+        self.rtt = None
+        self.peer_version = None
+        self.sent = self.received = 0
+        self.partial = {}
+        self.sequence = 0
+        self.lock = threading.Lock()
+
+    @property
+    def up(self):
+        return (self.last_heard is not None
+                and time.monotonic() - self.last_heard < LINK_TIMEOUT)
+
+    def _send(self, kind, fragment, number, data, to=None):
+        try:
+            self.sock.sendto(
+                self.HEADER.pack(self.MAGIC, kind, fragment, number) + data,
+                to or self.peer)
+        except OSError:
+            pass  # Offline for a moment; the hello timeout reports it.
+
+    def send_frame(self, frame):
+        if not self.up:
+            return
+        with self.lock:
+            self.sequence = number = (self.sequence + 1) & 0xFFFFFFFF
+        chunks = [frame[i:i + self.CHUNK]
+                  for i in range(0, len(frame), self.CHUNK)]
+        if len(chunks) > 15:
+            return
+        for index, chunk in enumerate(chunks):
+            self._send(self.FRAME, index << 4 | len(chunks), number, chunk)
+        self.sent += len(frame)
+
+    def hello(self):
+        now = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        self._send(self.HELLO, 0, now, b"")
+
+    def poll(self):
+        """Handle one incoming datagram, or return after a short wait."""
+        try:
+            data, sender = self.sock.recvfrom(65535)
+        except OSError:  # Timeout, or Windows reporting an unreachable peer.
+            return
+        if len(data) < self.HEADER.size:
+            return
+        magic, kind, fragment, number = self.HEADER.unpack_from(data)
+        if magic != self.MAGIC or not self._accept(sender, kind):
+            return
+        self.last_heard = time.monotonic()
+        if kind == self.HELLO:
+            self._send(self.HELLO_REPLY, 0, number, VERSION.encode())
+        elif kind == self.HELLO_REPLY:
+            now = int(time.monotonic() * 1000) & 0xFFFFFFFF
+            self.rtt = (now - number) & 0xFFFFFFFF
+            self.peer_version = (data[self.HEADER.size:].decode("ascii", "replace")
+                                 or "1 or 2")
+        elif kind == self.FRAME:
+            frame = self._reassemble(fragment, number, data[self.HEADER.size:])
+            if frame:
+                self.received += len(frame)
+                self.on_frame(frame)
+
+    def _accept(self, sender, kind):
+        if self.caller or (self.up and self.peer):
+            return sender == self.peer
+        if kind != self.HELLO or ipaddress.ip_address(sender[0]) not in TAILNET:
+            return False
+        self.peer = sender
+        self.partial.clear()
+        return True
+
+    def _reassemble(self, fragment, number, chunk):
+        index, count = fragment >> 4, fragment & 0x0F
+        if count == 1:
+            return chunk
+        parts = self.partial.setdefault(number, {})
+        parts[index] = chunk
+        if len(parts) == count:
+            del self.partial[number]
+            return b"".join(parts[i] for i in sorted(parts))
+        while len(self.partial) > 64:  # Forget frames that lost a fragment.
+            del self.partial[next(iter(self.partial))]
+        return None
+
+
+# --------------------------------------------------------------------------
+# macOS network interfaces
+# --------------------------------------------------------------------------
+
+class BpfPort:
+    """Reads and writes raw Ethernet frames on a macOS interface."""
+
+    BIOCSBLEN, BIOCPROMISC, BIOCSETIF = 0xC0044266, 0x20004269, 0x8020426C
+    BIOCIMMEDIATE, BIOCSHDRCMPLT, BIOCSSEESENT = (0x80044270, 0x80044275,
+                                                  0x80044277)
+    BUFFER = 1 << 18
+
+    def __init__(self, interface):
+        import fcntl
+        self.interface = interface
+        self.fd = self._open()
+        size = fcntl.ioctl(self.fd, self.BIOCSBLEN,
+                           struct.pack("I", self.BUFFER))
+        self.size = struct.unpack("I", size)[0]
+        fcntl.ioctl(self.fd, self.BIOCSETIF,
+                    struct.pack("16s16x", interface.encode()))
+        on, off = struct.pack("I", 1), struct.pack("I", 0)
+        fcntl.ioctl(self.fd, self.BIOCIMMEDIATE, on)
+        fcntl.ioctl(self.fd, self.BIOCSHDRCMPLT, on)  # Keep our source MACs.
+        fcntl.ioctl(self.fd, self.BIOCSSEESENT, off)  # Don't read our writes.
+        fcntl.ioctl(self.fd, self.BIOCPROMISC)
+
+    @staticmethod
+    def _open():
+        for i in range(256):
+            try:
+                return os.open(f"/dev/bpf{i}", os.O_RDWR)
+            except OSError as e:
+                if e.errno != 16:  # EBUSY: in use, try the next one.
+                    raise BridgeError(f"Can't open /dev/bpf{i}: {e.strerror}")
+        raise BridgeError("All packet capture devices are in use.")
+
+    def read(self):
+        return list(split_bpf(os.read(self.fd, self.size)))
+
+    def write(self, frame):
+        os.write(self.fd, frame)
+
+
+def split_bpf(data):
+    """Split a BPF read buffer into the frames it holds."""
+    offset = 0
+    while offset + 18 <= len(data):
+        captured, original, header = struct.unpack_from("=IIH", data,
+                                                        offset + 8)
+        if captured == original:
+            yield data[offset + header:offset + header + captured]
+        offset += (header + captured + 3) & ~3
+
+
+class MacVirtualNic:
+    """A pair of linked "fake Ethernet" interfaces built into macOS.
+
+    rekordbox uses the first; the bridge reads and writes the second.
+    rekordbox corrupts interface names longer than 7 characters, then thinks
+    the network is down and never finishes joining.
+    """
+
+    name, inner = "feth73", "feth74"
+
+    def __init__(self):
+        self.mac = stable_mac("prolink-bridge-nic " + platform.node())
+        self.close()  # Clear leftovers from a crash.
+        try:
+            run("ifconfig", self.name, "create")
+            run("ifconfig", self.inner, "create")
+            run("ifconfig", self.name, "lladdr", mac_text(self.mac))
+            run("ifconfig", self.name, "peer", self.inner)
+            run("ifconfig", self.inner, "up")
+            run("ifconfig", self.name, "up")
+            self.port = BpfPort(self.inner)
+        except BaseException:
+            self.close()
+            raise
+        self.read = self.port.read
+        self.dhcp = DhcpClient(self.mac)
+
+    def write(self, frame):
+        if not self.dhcp.handle(frame):
+            self.port.write(frame)
+
+    def connect(self, send):
+        threading.Thread(target=self._keep_address, args=(send,),
+                         daemon=True).start()
+
+    def _keep_address(self, send):
+        current = None
+        while True:
+            lease = self.dhcp.acquire(send)
+            if not lease:
+                time.sleep(3)
+                continue
+            ip, netmask, seconds = lease
+            if (ip, netmask) != current:
+                try:
+                    run("ifconfig", self.name, "inet", ip, "netmask", netmask)
+                except BridgeError as e:
+                    log(f"WARNING: {e}")
+                    time.sleep(3)
+                    continue
+                current = ip, netmask
+            time.sleep(max(60, seconds / 2))
+
+    def close(self):
+        for interface in (self.name, self.inner):
+            run("ifconfig", interface, "destroy", check=False)
+
+
+def parse_ifconfig(text):
+    """{interface: {"mac": bytes|None, "ips": [(ip, prefix)], "active": bool}}"""
+    interfaces, current = {}, None
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            current = {"mac": None, "ips": [], "active": False}
+            interfaces[line.split(":")[0]] = current
+            continue
+        words = line.split()
+        if not words or current is None:
+            continue
+        if words[0] == "ether":
+            current["mac"] = bytes.fromhex(words[1].replace(":", ""))
+        elif words[0] == "inet":
+            mask = int(words[words.index("netmask") + 1], 16)
+            current["ips"].append((words[1], bin(mask).count("1")))
+        elif words[:2] == ["status:", "active"]:
+            current["active"] = True
+    return interfaces
+
+
+def mac_ethernet_ports():
+    """{device: label} for wired ports, leaving out Wi-Fi and Thunderbolt."""
+    text = run("networksetup", "-listallhardwareports")
+    ports = re.findall(r"Hardware Port: (.+)\nDevice: (\S+)", text)
+    return {device: label for label, device in ports
+            if not re.search(r"wi-?fi|thunderbolt \d|bridge", label, re.I)}
+
+
+def choose_deck_port(requested):
+    ports = mac_ethernet_ports()
+    if requested and requested not in ports:
+        listing = ", ".join(f"{d} ({n})" for d, n in ports.items()) or "none"
+        raise BridgeError(f"{requested} is not a wired Ethernet port. "
+                          f"Wired ports: {listing}")
+    candidates = [requested] if requested else list(ports)
+    for device in candidates:
+        run("ifconfig", device, "up", check=False)
+    deadline = time.monotonic() + 10
+    while True:
+        state = parse_ifconfig(run("ifconfig", "-a"))
+        active = [d for d in candidates if state.get(d, {}).get("active")]
+        if len(active) == 1:
+            return active[0], ports[active[0]]
+        if len(active) > 1:
+            raise BridgeError("More than one Ethernet port is connected: "
+                              f"{', '.join(active)}. Pick one with --interface.")
+        if time.monotonic() > deadline:
+            raise BridgeError("No Ethernet cable detected. Connect this Mac to "
+                              "the decks' switch with a USB Ethernet adapter.")
+        time.sleep(0.5)
+
+
+# --------------------------------------------------------------------------
+# Windows network interface
+# --------------------------------------------------------------------------
+
+class WindowsVirtualNic:
+    """The TAP-Windows6 virtual network adapter that ships with OpenVPN."""
+
+    NAME = "ProLink"
+    CLASS = "{4D36E972-E325-11CE-BFC1-08002BE10318}"
+    CONTROL = r"SYSTEM\CurrentControlSet\Control"
+    SET_MEDIA_STATUS = 0x22 << 16 | 6 << 2
+    RULE = "ProLink Bridge"
+
+    def __init__(self):
+        guid, self.name = self._find_or_create()
+        self._load_kernel32()
+        self.handle = self.k32.CreateFileW(
+            rf"\\.\Global\{guid}.tap", 0xC0000000, 0, None, 3, 0x40000004, None)
+        if self.handle == ctypes.c_void_p(-1).value:
+            raise BridgeError(f'Can\'t open the "{self.name}" adapter (error '
+                              f"{ctypes.get_last_error()}). Is another VPN or "
+                              "bridge using it?")
+        self.read_event = self.k32.CreateEventW(None, True, False, None)
+        self.write_event = self.k32.CreateEventW(None, True, False, None)
+        self.buffer = ctypes.create_string_buffer(65536)
+        # Let the decks side reach us, from Tailscale addresses only.
+        self._firewall("delete")
+        self._firewall("add", "dir=in", "action=allow", "protocol=UDP",
+                       f"localport={PORT}", f"remoteip={TAILNET}")
+
+    def _firewall(self, verb, *settings):
+        run("netsh", "advfirewall", "firewall", verb, "rule",
+            f"name={self.RULE}", *settings, check=verb == "add")
+
+    @classmethod
+    def _adapters(cls):
+        """[(guid, connection name)] for every TAP-Windows6 adapter."""
+        import winreg
+        found = []
+        root = winreg.HKEY_LOCAL_MACHINE
+        with winreg.OpenKey(root, rf"{cls.CONTROL}\Class\{cls.CLASS}") as key:
+            for i in range(winreg.QueryInfoKey(key)[0]):
+                try:
+                    with winreg.OpenKey(key, winreg.EnumKey(key, i)) as nic:
+                        kind = winreg.QueryValueEx(nic, "ComponentId")[0]
+                        guid = winreg.QueryValueEx(nic, "NetCfgInstanceId")[0]
+                    if not kind.lower().endswith("tap0901"):
+                        continue
+                    path = (rf"{cls.CONTROL}\Network\{cls.CLASS}"
+                            rf"\{guid}\Connection")
+                    with winreg.OpenKey(root, path) as connection:
+                        name = winreg.QueryValueEx(connection, "Name")[0]
+                    found.append((guid, name))
+                except OSError:
+                    continue
+        return found
+
+    @classmethod
+    def _find_or_create(cls):
+        def ours():
+            return [a for a in cls._adapters() if a[1] == cls.NAME]
+
+        if not ours():
+            tapctl = os.path.join(
+                os.environ.get("ProgramFiles", r"C:\Program Files"),
+                "OpenVPN", "bin", "tapctl.exe")
+            if not os.path.exists(tapctl):
+                raise BridgeError(
+                    "The TAP-Windows6 network driver is missing. Install "
+                    "OpenVPN Community from https://openvpn.net/community/ "
+                    "with the TAP-Windows6 driver selected, then try again.")
+            log(f'Creating the "{cls.NAME}" network adapter')
+            run(tapctl, "create", "--hwid", r"root\tap0901",
+                "--name", cls.NAME)
+        adapters = ours()
+        if not adapters:
+            raise BridgeError(f'The "{cls.NAME}" network adapter was not '
+                              "created. Restart Windows and try again.")
+        return adapters[0]
+
+    def _load_kernel32(self):
+        from ctypes import wintypes as w
+
+        class Overlapped(ctypes.Structure):
+            _fields_ = [("Internal", ctypes.c_size_t),
+                        ("InternalHigh", ctypes.c_size_t),
+                        ("Offset", w.DWORD), ("OffsetHigh", w.DWORD),
+                        ("hEvent", w.HANDLE)]
+
+        self.Overlapped = Overlapped
+        k32 = self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        dword_p, over_p = ctypes.POINTER(w.DWORD), ctypes.POINTER(Overlapped)
+        k32.CreateFileW.restype = w.HANDLE
+        k32.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID,
+                                    w.DWORD, w.DWORD, w.HANDLE]
+        k32.CreateEventW.restype = w.HANDLE
+        k32.CreateEventW.argtypes = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR]
+        k32.ReadFile.argtypes = [w.HANDLE, w.LPVOID, w.DWORD, dword_p, over_p]
+        k32.WriteFile.argtypes = [w.HANDLE, w.LPCVOID, w.DWORD, dword_p, over_p]
+        k32.DeviceIoControl.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD,
+                                        w.LPVOID, w.DWORD, dword_p, over_p]
+        k32.GetOverlappedResult.argtypes = [w.HANDLE, over_p, dword_p, w.BOOL]
+        k32.CloseHandle.argtypes = [w.HANDLE]
+
+    def _overlapped(self, event, start):
+        """Start an overlapped call, wait for it, return the byte count."""
+        overlapped = self.Overlapped(hEvent=event)
+        count = ctypes.c_ulong()
+        if not start(ctypes.byref(overlapped)):
+            error = ctypes.get_last_error()
+            if error != 997:  # ERROR_IO_PENDING
+                raise OSError(error, "TAP adapter I/O failed")
+        if not self.k32.GetOverlappedResult(
+                self.handle, ctypes.byref(overlapped), ctypes.byref(count),
+                True):
+            raise OSError(ctypes.get_last_error(), "TAP adapter I/O failed")
+        return count.value
+
+    def read(self):
+        size = self._overlapped(self.read_event, lambda o: self.k32.ReadFile(
+            self.handle, self.buffer, len(self.buffer), None, o))
+        return [self.buffer.raw[:size]] if size else []
+
+    def write(self, frame):
+        self._overlapped(self.write_event, lambda o: self.k32.WriteFile(
+            self.handle, frame, len(frame), None, o))
+
+    def connect(self, send):
+        """Plug in the virtual cable, which makes Windows ask for an address."""
+        status = ctypes.c_ulong(1)
+        self._overlapped(self.write_event, lambda o: self.k32.DeviceIoControl(
+            self.handle, self.SET_MEDIA_STATUS, ctypes.byref(status), 4,
+            ctypes.byref(status), 4, None, o))
+        run("netsh", "interface", "ipv4", "set", "address",
+            f"name={self.name}", "source=dhcp", check=False)
+
+    def close(self):
+        self._firewall("delete")
+        # The handle closes with the process, which unplugs the adapter.
+
+
+def local_addresses():
+    """[(interface, ip, prefix)] for every IPv4 address on this computer."""
+    if not WINDOWS:
+        return [(name, ip, prefix)
+                for name, info in parse_ifconfig(run("ifconfig", "-a")).items()
+                for ip, prefix in info["ips"]]
+    text = run("powershell", "-NoProfile", "-Command",
+               "ConvertTo-Json @(Get-NetIPAddress -AddressFamily IPv4 | "
+               "Select-Object InterfaceAlias, IPAddress, PrefixLength)")
+    return [(a["InterfaceAlias"], a["IPAddress"], a["PrefixLength"])
+            for a in json.loads(text or "[]")]
+
+
+# --------------------------------------------------------------------------
+# Tailscale
+# --------------------------------------------------------------------------
+
+def own_tailscale_ip():
+    # Connecting a UDP socket sends nothing; it only picks the local address
+    # that would be used to reach Tailscale's own service address.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("100.100.100.100", 53))
+            ip = s.getsockname()[0]
+        except OSError:
+            ip = None
+    if not ip or ipaddress.ip_address(ip) not in TAILNET:
+        raise BridgeError("Tailscale isn't connected. Open it, sign in, and "
+                          "try again.")
+    return ip
+
+
+def tailscale_peers():
+    program = shutil.which("tailscale") or next(
+        (p for p in ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale",
+                     "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+         if os.path.exists(p)), None)
+    if not program:
+        raise BridgeError("Can't find the tailscale command. Pass the other "
+                          "computer's 100.x.y.z address to --to instead.")
+    command = [program, "status", "--json"]
+    if os.environ.get("SUDO_USER"):  # The Mac app only answers its own user.
+        command = ["sudo", "-u", os.environ["SUDO_USER"]] + command
+    status = json.loads(run(*command))
+    return [{"name": (p.get("DNSName") or p.get("HostName", "")).rstrip("."),
+             "ip": next((ip for ip in p.get("TailscaleIPs") or []
+                         if ":" not in ip), None),
+             "os": p.get("OS", ""), "online": p.get("Online", False)}
+            for p in (status.get("Peer") or {}).values()]
+
+
+def find_peer(wanted, peers):
+    """The peer whose full or short name matches."""
+    wanted = wanted.lower().rstrip(".")
+    matches = [p for p in peers if p["ip"] and wanted in
+               (p["name"].lower(), p["name"].lower().split(".")[0])]
+    if len(matches) == 1:
+        return matches[0]
+    lines = [f"  {p['name']}  ({p['os']})" for p in peers
+             if p["online"] and p["os"] in ("macOS", "windows")]
+    problem = "More than one computer is" if matches else "No computer is"
+    raise BridgeError(f'{problem} called "{wanted}" on Tailscale. Online '
+                      "computers:\n" + ("\n".join(lines) or "  none"))
+
+
+def resolve_peer(wanted):
+    try:
+        ip = str(ipaddress.IPv4Address(wanted))
+    except ValueError:
+        peer = find_peer(wanted, tailscale_peers())
+        if not peer["online"]:
+            log(f"{peer['name']} is offline on Tailscale; waiting for it")
+        ip = peer["ip"]
+    if ipaddress.ip_address(ip) not in TAILNET:
+        raise BridgeError(f"{ip} is not a Tailscale address.")
+    return ip
+
+
+# --------------------------------------------------------------------------
+# The two ends
+# --------------------------------------------------------------------------
+
+class Recorder:
+    """Saves frames to a file that tcpdump and Wireshark can read."""
+
+    def __init__(self, path):
+        self.lock = threading.Lock()
+        self.file = open(path, "wb")
+        self.file.write(struct.pack("=IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0,
+                                    65535, 1))
+        self.file.flush()
+
+    def add(self, frame):
+        now = time.time()
+        with self.lock:
+            self.file.write(struct.pack("=IIII", int(now), int(now % 1 * 1e6),
+                                        len(frame), len(frame)) + frame)
+            self.file.flush()
+
+
+class Bridge:
+    """Shared run loop: a reader thread plus the tunnel."""
+
+    def __init__(self):
+        self.devices = {}  # MAC: (name, ip) of everything speaking Pro DJ Link
+        self.port = None
+        self.tunnel = None
+        self.failure = None
+
+    def start_reader(self):
+        threading.Thread(target=self._read_forever, daemon=True).start()
+
+    def _read_forever(self):
+        try:
+            while True:
+                for frame in self.port.read():
+                    self.from_port(frame)
+        except Exception as e:
+            self.failure = e
+
+    def write_port(self, frame):
+        try:
+            self.port.write(frame)
+        except OSError:
+            pass  # Cable unplugged; Ethernet is allowed to drop frames.
+
+    def announce(self, frame, message):
+        """Report a device when it first appears or changes address."""
+        name = prolink_name(frame)
+        if not name:
+            return
+        device = name, parse_udp(frame)[0]
+        if self.devices.get(frame[6:12]) != device:
+            self.devices[frame[6:12]] = device
+            log(message.format(name=name, ip=device[1]))
+
+    def problems(self):
+        """Advice to repeat with each status report."""
+        return []
+
+    def loop(self, on_first_connect=lambda: None):
+        was_up = connected_once = False
+        next_hello, next_report = 0, time.monotonic() + 30
+        while True:
+            now = time.monotonic()
+            if self.failure:
+                raise BridgeError(f"The network adapter stopped working: "
+                                  f"{self.failure}")
+            if self.tunnel.caller and now >= next_hello:
+                self.tunnel.hello()
+                next_hello = now + 1
+            self.tunnel.poll()
+            if self.tunnel.up != was_up:
+                was_up = not was_up
+                log(f"Connected to {self.tunnel.peer[0]}" if was_up
+                    else "Lost the connection; retrying")
+                if was_up and not connected_once:
+                    connected_once = True
+                    on_first_connect()
+            if now >= next_report:
+                next_report = now + 30
+                if was_up:
+                    rtt = self.tunnel.rtt
+                    log((f"Round trip {rtt} ms, " if rtt is not None else "")
+                        + f"sent {self.tunnel.sent // 1024} KB, "
+                        f"received {self.tunnel.received // 1024} KB")
+                    for problem in self.problems():
+                        log(f"WARNING: {problem}")
+
+
+class RekordboxSide(Bridge):
+    def run(self):
+        ip = own_tailscale_ip()
+        self.tunnel = Tunnel((ip, PORT), self.from_tunnel)
+        self.port = WindowsVirtualNic() if WINDOWS else MacVirtualNic()
+        try:
+            log(f"Ready. Waiting for the decks side to connect to {ip}")
+            self.loop(on_first_connect=self.connected)
+        finally:
+            self.port.close()
+
+    def from_port(self, frame):
+        # Multicast and IPv6 never reach the decks, so don't upload them.
+        if ethertype(frame) in (IPV4, ARP) and (
+                frame[:6] == BROADCAST or not frame[0] & 1):
+            frame = fill_in_mac(frame)
+            self.announce(frame, "{name} on this computer has joined the decks")
+            self.tunnel.send_frame(frame)
+
+    def from_tunnel(self, frame):
+        self.announce(frame, "Found {name} at {ip}")
+        self.write_port(frame)
+
+    def connected(self):
+        self.port.connect(self.tunnel.send_frame)
+        self.start_reader()  # Windows refuses reads until it's connected.
+        threading.Thread(target=self.report_address, daemon=True).start()
+
+    def report_address(self):
+        """Say which address we got, and warn if it can't work."""
+        mine = None
+        for _ in range(30):
+            time.sleep(2)
+            addresses = local_addresses()
+            mine = next((a for a in addresses if a[0] == self.port.name), None)
+            if mine and not mine[1].startswith("169.254."):
+                break
+        if not mine or mine[1].startswith("169.254."):
+            log("WARNING: no address from the deck network. If the decks' "
+                "switch has no router, restart the decks side with --dhcp")
+            return
+        log(f"This computer is {mine[1]} on the deck network")
+        clash = address_clash(mine, addresses)
+        if clash:
+            log(f"WARNING: {clash[0]} here uses the same address range "
+                f"({clash[1]}/{clash[2]}), so rekordbox may not reach the "
+                "decks. Unplug the router from the decks' switch and restart "
+                "the decks side with --dhcp")
+
+
+def address_clash(mine, addresses):
+    network = ipaddress.ip_interface(f"{mine[1]}/{mine[2]}").network
+    return next((a for a in addresses if a[0] != mine[0] and network.overlaps(
+        ipaddress.ip_interface(f"{a[1]}/{a[2]}").network)), None)
+
+
+class DecksSide(Bridge):
+    def __init__(self, to, interface=None, dhcp=False, record=None):
+        super().__init__()
+        self.record_to, self.recorder = record, None
+        self.to, self.interface = to, interface
+        self.dhcp = DhcpServer() if dhcp else None
+        self.filter = None
+        self.other_dhcp = threading.Event()
+        self.probe_id = int.from_bytes(os.urandom(4), "big")
+
+    def run(self):
+        if WINDOWS or sys.platform != "darwin":
+            raise BridgeError("The decks side only runs on macOS.")
+        ip, peer = own_tailscale_ip(), resolve_peer(self.to)
+        device, label = choose_deck_port(self.interface)
+        log(f"Using {label} ({device}) for the decks")
+        self.filter = DeckFilter(
+            i["mac"] for i in parse_ifconfig(run("ifconfig", "-a")).values()
+            if i["mac"])
+        self.tunnel = Tunnel((ip, 0), self.from_tunnel, peer=(peer, PORT))
+        if self.record_to:
+            self.recorder = Recorder(self.record_to)
+            log(f"Recording deck traffic to {self.record_to}")
+        self.port = BpfPort(device)
+        self.start_reader()
+        self.check_dhcp()
+        log(f"Connecting to {peer}")
+        self.loop()
+
+    def check_dhcp(self):
+        """Look for a DHCP server on the wire, so there is exactly one."""
+        server, self.dhcp = self.dhcp, None
+        log("Checking the deck network")
+        for _ in range(4):
+            self.write_port(dhcp_query(stable_mac("prolink-bridge-probe"),
+                                       self.probe_id, DISCOVER))
+            if self.other_dhcp.wait(1.5):
+                break
+        if self.other_dhcp.is_set():
+            if server:
+                raise BridgeError("A router is already handing out addresses "
+                                  "on the deck network. Run without --dhcp.")
+        elif server:
+            self.dhcp = server
+            log(f"Handing out {DhcpServer.NETWORK} addresses. Turn the decks "
+                "off and on so they pick one up")
+        else:
+            log("WARNING: nothing hands out addresses on the deck network. If "
+                "the switch has no router, stop and rerun with --dhcp")
+
+    def problems(self):
+        theirs = self.tunnel.peer_version if self.tunnel else None
+        if theirs and theirs != VERSION:
+            return [f"the other computer runs version {theirs} of the bridge, "
+                    f"but this one runs version {VERSION}. Copy this "
+                    "prolink_bridge.py there and restart it"]
+        decks = [d for mac, d in list(self.devices.items())
+                 if mac in self.filter.decks]
+        found = [f"{name} still has its old address ({ip}), so rekordbox can't "
+                 "see it. Leave this running and turn it off and on"
+                 for name, ip in decks
+                 if self.dhcp and ipaddress.ip_address(ip)
+                 not in DhcpServer.NETWORK]
+        if not decks:
+            found.append("no decks found. Check the cable and that they're on")
+        if not found and len(self.devices) == len(decks):
+            found.append("rekordbox hasn't joined. On the other computer, "
+                         "open it in EXPORT mode, or restart it")
+        return found
+
+    def from_port(self, frame):
+        if self.recorder:
+            self.recorder.add(frame)
+        udp = parse_udp(frame)
+        if (is_dhcp(udp, 67, 68)
+                and udp[3][4:8] == self.probe_id.to_bytes(4, "big")):
+            self.other_dhcp.set()
+            return
+        if self.dhcp and frame[6:12] not in self.filter.host_macs:
+            reply = self.dhcp.answer(frame)
+            if reply:
+                self.write_port(reply)
+                return
+        frame = self.filter.from_wire(frame)
+        if frame:
+            self.announce(frame, "Found {name} at {ip}")
+            self.tunnel.send_frame(frame)
+
+    def from_tunnel(self, frame):
+        if self.recorder:
+            self.recorder.add(frame)
+        if not self.filter.from_tunnel(frame):
+            return
+        if self.dhcp and is_dhcp(parse_udp(frame), 68, 67):
+            reply = self.dhcp.answer(frame)
+            if reply:
+                self.tunnel.send_frame(reply)
+            return
+        self.announce(frame, "{name} is on the deck network at {ip}")
+        self.write_port(frame)
+
+
+# --------------------------------------------------------------------------
+# Command line
+# --------------------------------------------------------------------------
+
+def is_admin():
+    if WINDOWS:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    return os.geteuid() == 0
+
+
+def stay_awake():
+    if WINDOWS:
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Use rekordbox on a remote computer with your decks, over "
+                    "Tailscale.")
+    roles = parser.add_subparsers(dest="role", required=True)
+    roles.add_parser("rekordbox", help="run on the computer with rekordbox")
+    decks = roles.add_parser("decks", help="run on the Mac wired to the decks")
+    decks.add_argument("--to", required=True, metavar="NAME",
+                       help="Tailscale name or 100.x.y.z address of the "
+                            "rekordbox computer")
+    decks.add_argument("--interface", metavar="enN",
+                       help="Ethernet port the decks are on (default: the "
+                            "connected one)")
+    decks.add_argument("--dhcp", action="store_true",
+                       help="give the decks addresses; use when their switch "
+                            "is not connected to a router")
+    decks.add_argument("--record", metavar="FILE",
+                       help="save the traffic to a file, for troubleshooting")
+    args = parser.parse_args()
+
+    try:
+        if not is_admin():
+            raise BridgeError("Run this as administrator." if WINDOWS else
+                              "Run this with sudo; it needs access to the "
+                              "network adapter.")
+        log(f"ProLink bridge version {VERSION}")
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        stay_awake()
+        if args.role == "rekordbox":
+            RekordboxSide().run()
+        else:
+            DecksSide(args.to, args.interface, args.dhcp,
+                      args.record).run()
+    except BridgeError as e:
+        sys.exit(f"Error: {e}")
+    except KeyboardInterrupt:
+        print("\nStopped")
+
+
+if __name__ == "__main__":
+    main()
