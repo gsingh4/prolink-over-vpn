@@ -231,6 +231,8 @@ rules allow to reach UDP port 47800 could connect in place of the decks side.
 
 ## Testing
 
+To try everything with real decks, follow [docs/test-checklist.md](docs/test-checklist.md).
+
 `swift test --package-path app` tests the app and the Swift bridge, including
 that it can talk to the Python one. `python3 -m unittest` tests the Python one.
 
