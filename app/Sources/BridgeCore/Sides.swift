@@ -447,9 +447,15 @@ public final class DecksSide: BridgeSide {
     private var recorder: Recorder?
     let readAhead: ReadAhead?
     /// Which link leads to each remote device.
-    private var owners: [MAC: Link] = [:]
+    private var owners: [MAC: Owner] = [:]
     private var servers: [IPv4: Link] = [:]
     private var refused: Set<MAC> = []
+
+    private struct Owner {
+        let link: Link
+        let seen: TimeInterval
+    }
+
     /// For tests, which have no router.
     var routerAnswers: () -> Bool = { false }
     var routerCheckInterval: TimeInterval = 30
@@ -565,14 +571,23 @@ public final class DecksSide: BridgeSide {
 
     /// To the computer it's for, or to all of them.
     private func send(_ frame: Bytes) {
-        let owner = frame.destination.flatMap { owners[$0] }
+        let owner = frame.destination.flatMap { owners[$0]?.link }
         for link in links where owner == nil || owner === link { link.tunnel.send(frame) }
     }
 
     override func fromTunnel(_ frame: Bytes, _ link: Link) {
         recorder?.add(frame)
         guard let source = frame.source else { return }
-        if let owner = owners[source], owner !== link {
+        let now = clock()
+        if let owner = owners[source], owner.link !== link {
+            if owner.link.isBridgingGap { // It only dropped out, so keep its place, also just after it's back.
+                owners[source] = Owner(link: owner.link, seen: now)
+            } else if now - owner.seen > Self.deviceTimeout {
+                owners[source] = nil
+                refused.remove(source)
+            }
+        }
+        if let owner = owners[source], owner.link !== link {
             if refused.insert(source).inserted {
                 Log.write("WARNING: both rekordbox computers have the same name, so only one can be used. Rename one in "
                     + "System Settings > General > Sharing and restart its bridge")
@@ -581,11 +596,11 @@ public final class DecksSide: BridgeSide {
         }
         // Each rekordbox has to see the other, or both would take the same number.
         if links.count > 1, filter.allowsBetweenRemotes(frame) {
-            let owner = frame.destination.flatMap { owners[$0] }
+            let owner = frame.destination.flatMap { owners[$0]?.link }
             for other in links where other !== link && (owner == nil || owner === other) { other.tunnel.send(frame) }
         }
         let isAllowed = filter.allowsFromTunnel(frame)
-        if filter.isRemote(source) { owners[source] = link }
+        if filter.isRemote(source) { owners[source] = Owner(link: link, seen: now) }
         guard isAllowed else { return }
         if let dhcp, DHCP.isQuery(UDPPacket(frame)) {
             if let reply = dhcp.answer(frame) { link.tunnel.send(reply) }
@@ -644,7 +659,7 @@ public final class DecksSide: BridgeSide {
     override func hasRekordbox(_ link: Link) -> Bool {
         let now = clock()
         return devices.contains { mac, seen in
-            seen.device.kind == .rekordbox && now - seen.seen <= Self.deviceTimeout && owners[mac] === link
+            seen.device.kind == .rekordbox && now - seen.seen <= Self.deviceTimeout && owners[mac]?.link === link
         }
     }
 
