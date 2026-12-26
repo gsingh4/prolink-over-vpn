@@ -453,6 +453,20 @@ final class ReadAheadTests: XCTestCase {
         }
     }
 
+    /// Then nothing says whether they belong together. The deck still gets them, and can decide for itself.
+    func testPartsWithoutAChecksumAreOnlyPassedOn() {
+        var frames = UDPPacket.fragments(from: Sample.remote, IPv4("10.0.0.1")!, 2049, to: Sample.deck, IPv4("10.0.0.2")!,
+                                         40000, Bytes(repeating: 7, count: 8292), id: 3)
+        frames[0].overwrite(at: 40, with: [0, 0])
+        var buffer = FragmentBuffer()
+        for frame in frames {
+            let result = buffer.add(frame, now: 0) { $1 == ReadAhead.ownPort }
+            XCTAssertEqual(result.pass, [frame])
+            XCTAssertNil(result.complete)
+        }
+        XCTAssertEqual(buffer.count, 0)
+    }
+
     /// The last fragment can start just below 64 KB, and end above it.
     func testIgnoresAPacketThatIsTooBig() {
         let whole = Bytes(repeating: 7, count: 65528 + 1000), most = 1480
