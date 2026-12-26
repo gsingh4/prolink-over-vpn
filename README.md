@@ -118,8 +118,9 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
 
 - **Delay:** the round trip to the other computer.
 - **Loss:** the share of network packets that got lost on the way to this Mac in the
-  last half minute, or up to two minutes when little is being sent. The other
-  computer measures its own direction.
+  last half minute, or up to two minutes when little is being sent. A large packet
+  travels in two parts, and counts as lost if either is missing. The other computer
+  measures its own direction.
 - **Speed:** what is being sent or received now. In the log, the fastest second.
 - **Route:** direct, or relayed by Tailscale, which may be slower. It often
   starts relayed and becomes direct after a few seconds. Activity in the app
