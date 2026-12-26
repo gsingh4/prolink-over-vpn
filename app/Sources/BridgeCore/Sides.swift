@@ -55,6 +55,8 @@ public class BridgeSide {
     func fromPort(_ frame: Bytes) {} // On `state`.
     func fromTunnel(_ frame: Bytes) {} // On `state`.
     func connected() {} // On `state`, the first time the tunnel comes up.
+    func whileUp(now: TimeInterval) {} // On `state`, at least twice a second while the tunnel is up.
+    func extraReport() -> String? { nil } // On `state`, for the log every 30 seconds.
     /// What is stopping this from working, most important first. On `state`.
     func problems() -> [BridgeStatus.Problem] { [] }
 
@@ -162,6 +164,7 @@ public class BridgeSide {
                 connected()
             }
         }
+        if wasUp { whileUp(now: now) }
         if now >= nextStatus {
             nextStatus = now + 1
             report()
@@ -171,6 +174,7 @@ public class BridgeSide {
             guard wasUp else { return }
             Log.write((tunnel.roundTrip.map { "Round trip \($0) ms, " } ?? "")
                 + "sent \(tunnel.sent / 1024) KB, received \(tunnel.received / 1024) KB")
+            if let extra = extraReport() { Log.write(extra) }
             for problem in problems() { Log.write("WARNING: \(problem.text)") }
         }
     }
@@ -269,16 +273,24 @@ public final class DecksSide: BridgeSide {
     var filter = DeckFilter()
     var dhcp: DHCPServer?
     private var recorder: Recorder?
+    private let readAhead: ReadAhead?
     /// For tests, which have no router.
     var routerAnswers: () -> Bool = { false }
     var routerCheckInterval: TimeInterval = 30
 
-    public init(to peer: String, interface: String? = nil, dhcp: DHCPMode? = nil, record: String? = nil) {
+    public init(to peer: String, interface: String? = nil, dhcp: DHCPMode? = nil, record: String? = nil,
+                readAhead: Bool = false) {
         peerName = peer
         self.interface = interface
         mode = dhcp
         recordPath = record
+        self.readAhead = readAhead ? ReadAhead() : nil
         super.init()
+        self.readAhead?.toDeck = { [weak self] in self?.writePort($0) }
+        self.readAhead?.toRekordbox = { [weak self] frame in
+            if UDPPacket(frame)?.sourcePort == ReadAhead.ownPort { self?.recorder?.add(frame) } // The rest already is.
+            self?.tunnel?.send(frame)
+        }
         routerAnswers = { [weak self] in self?.probeForRouter() ?? true }
     }
 
@@ -294,6 +306,7 @@ public final class DecksSide: BridgeSide {
             recorder = try Recorder(path: recordPath)
             Log.write("Recording deck traffic to \(recordPath)")
         }
+        if readAhead != nil { Log.write("Fetching tracks ahead of the decks (experimental)") }
         port = try BPFPort(device.id)
         startReader()
         try checkDHCP()
@@ -354,7 +367,7 @@ public final class DecksSide: BridgeSide {
         }
         guard let frame = filter.fromWire(frame) else { return }
         announce(frame, .deck) { "Found \($0) at \($1)" }
-        tunnel?.send(frame)
+        if let readAhead { readAhead.fromDeck(frame, now: clock()) } else { tunnel?.send(frame) }
     }
 
     override func fromTunnel(_ frame: Bytes) {
@@ -365,8 +378,12 @@ public final class DecksSide: BridgeSide {
             return
         }
         announce(frame, .rekordbox) { "\($0) is on the deck network at \($1)" }
-        writePort(frame)
+        if let readAhead { readAhead.fromRekordbox(frame, now: clock()) } else { writePort(frame) }
     }
+
+    /// Not while the tunnel is down, when requests would run out of retries.
+    override func whileUp(now: TimeInterval) { readAhead?.tick(now: now) }
+    override func extraReport() -> String? { readAhead?.report() }
 
     override func problems() -> [BridgeStatus.Problem] {
         if let theirs = tunnel?.peerVersion, theirs != Tunnel.version {

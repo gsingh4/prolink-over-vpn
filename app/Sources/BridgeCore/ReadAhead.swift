@@ -24,7 +24,12 @@ final class ReadAhead {
     var toRekordbox: (Bytes) -> Void = { _ in }
     var capacity = 512 << 20
     private(set) var cachedBytes = 0
-    private(set) var answered = 0
+    /// Reads from decks, and how many of those were answered from here.
+    private(set) var reads = 0, answered = 0
+    /// Our own requests: the most at once, how many had to be repeated, and
+    /// the tracks left to rekordbox because it didn't answer.
+    private(set) var mostAtOnce = 0, repeated = 0, abandoned = 0
+    private var reportedReads = 0
     var requestCount: Int { requests.count }
 
     private var files: [FileID: File] = [:]
@@ -89,9 +94,18 @@ final class ReadAhead {
         fetchMore(now: now)
     }
 
+    /// How it's going, or nil if no deck has read anything since last time.
+    func report() -> String? {
+        guard reads != reportedReads else { return nil }
+        reportedReads = reads
+        return "Read-ahead answered \(answered) of \(reads) reads, holds \(cachedBytes >> 20) MB, asked for up to "
+            + "\(mostAtOnce) pieces at once, repeated \(repeated), gave up on \(abandoned) tracks"
+    }
+
     // MARK: - Reads
 
     private func serve(_ read: Read, header: Bytes, now: TimeInterval) {
+        reads += 1
         let file = files[read.file] ?? File()
         files[read.file] = file
         file.route = read.route
@@ -163,11 +177,12 @@ final class ReadAhead {
     /// Repeats keep their transaction, so that a late reply still counts.
     private func ask(_ id: FileID, _ block: Int, again: UInt32? = nil, attempt: Int = 0, now: TimeInterval) {
         guard let file = files[id], let route = file.route else { return }
-        if again == nil { self.transaction &+= 1 }
+        if again == nil { self.transaction &+= 1 } else { repeated += 1 }
         let transaction = again ?? self.transaction
         file.requested.insert(block)
         requests[transaction] = Request(file: id, block: block, attempt: attempt, sent: now,
                                         deadline: now + 0.5 * Double(1 << attempt))
+        mostAtOnce = max(mostAtOnce, requests.count)
         toRekordbox(UDPPacket.build(
             from: route.deck, route.deckIP, Self.ownPort, to: route.server, route.serverIP, NFS.port,
             NFS.readCall(transaction, header: file.header, id.handle, offset: block * Self.blockSize, count: Self.blockSize)))
@@ -245,6 +260,7 @@ final class ReadAhead {
 
     /// Leaves a file to rekordbox from now on.
     private func giveUp(on id: FileID) {
+        abandoned += 1
         files[id]?.isBroken = true
         let waiting = held.filter { $0.file == id }
         drop(id)

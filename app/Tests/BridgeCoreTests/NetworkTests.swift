@@ -148,12 +148,15 @@ final class LookupTests: XCTestCase {
     func testOptions() throws {
         XCTAssertEqual(try Options(["rekordbox", "--status-socket", "/s"]).statusSocket, "/s")
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--dhcp", "--interface", "en7"]).action,
-                       .decks(to: "pc", interface: "en7", dhcp: .on, record: nil))
+                       .decks(to: "pc", interface: "en7", dhcp: .on, record: nil, readAhead: false))
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--dhcp", "auto", "--record", "f"]).action,
-                       .decks(to: "pc", interface: nil, dhcp: .auto, record: "f"))
+                       .decks(to: "pc", interface: nil, dhcp: .auto, record: "f", readAhead: false))
+        XCTAssertEqual(try Options(["decks", "--read-ahead", "--to", "pc"]).action,
+                       .decks(to: "pc", interface: nil, dhcp: nil, record: nil, readAhead: true))
         XCTAssertEqual(try Options(["decks", "--help"]).action, .help)
         for bad in [[], ["decks"], ["decks", "--to"], ["decks", "--to", "pc", "--dhcp", "maybe"],
-                    ["rekordbox", "--to", "pc"], ["nope"]] {
+                    ["rekordbox", "--to", "pc"], ["rekordbox", "--read-ahead"],
+                    ["decks", "--to", "pc", "--read-ahead", "yes"], ["nope"]] {
             XCTAssertThrowsError(try Options(bad), "\(bad)")
         }
     }
