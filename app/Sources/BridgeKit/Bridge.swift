@@ -224,7 +224,7 @@ public final class Bridge: ObservableObject {
         switch message {
         case .status(let status):
             if phase != .running(status) { phase = .running(status) }
-            follow(!status.up ? [] : status.links.isEmpty ? [status.peer].compactMap { $0 } : status.links.filter(\.up).map(\.ip))
+            follow(status.links.filter(\.up).map(\.ip))
             onStatus(status)
             sendPlaylist()
         case .log(let time, let text):

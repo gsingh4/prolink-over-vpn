@@ -41,11 +41,14 @@ public struct BridgeStatus: Codable, Equatable {
         public let text: String
         /// The device, drive, file or folder that has it, if any.
         public let name: String
+        /// The Tailscale address of the rekordbox computer to fix it on, if it's known to be that one.
+        public let computer: String?
 
-        public init(_ code: ProblemCode, _ text: String = "", name: String = "") {
+        public init(_ code: ProblemCode, _ text: String = "", name: String = "", computer: String? = nil) {
             self.code = code
             self.text = text
             self.name = name
+            self.computer = computer
         }
     }
 
@@ -118,62 +121,56 @@ public struct BridgeStatus: Codable, Equatable {
         public var isDone: Bool { ready + missing.count >= total }
     }
 
-    /// One of several rekordbox computers.
+    /// The way to one other computer.
     public struct Link: Codable, Equatable {
+        /// The other computer's Tailscale address. Empty on the rekordbox side until the decks side calls.
         public let ip: String
         public let up: Bool
+        /// Whether it just dropped, and the bridge covers for the other computer.
         public let isBridgingGap: Bool
+        /// Whether rekordbox has joined from there. Only the decks side can tell.
         public let hasRekordbox: Bool
+        /// Round trip in milliseconds.
         public let rtt: Int?
+        /// The share of frames lost on the way here lately, from 0 to 1.
         public let loss: Double?
+        /// Bytes per second at the moment.
+        public let speed: Int?
 
-        public init(ip: String, up: Bool, isBridgingGap: Bool = false, hasRekordbox: Bool = true, rtt: Int? = nil, loss: Double? = nil) {
+        public init(ip: String, up: Bool, isBridgingGap: Bool = false, hasRekordbox: Bool = true, rtt: Int? = nil, loss: Double? = nil,
+                    speed: Int? = nil) {
             self.ip = ip
             self.up = up
             self.isBridgingGap = isBridgingGap
             self.hasRekordbox = hasRekordbox
             self.rtt = rtt
             self.loss = loss
+            self.speed = speed
         }
     }
 
-    /// Whether this computer is connected to another. With several rekordbox
-    /// computers, one is enough, and `links` has the details.
-    public var up: Bool
+    /// One for each computer at the other end, connected or not. Empty until the bridge has started.
+    public var links: [Link]
     /// Whether the bridge can't start until its problem is fixed.
     public var waiting: Bool
-    /// Whether the link just dropped, and the bridge covers for the other computer.
-    public var isBridgingGap: Bool
-    /// Round trip to the other computer, in milliseconds.
-    public var rtt: Int?
-    /// The share of frames lost on the way here lately, from 0 to 1.
-    public var loss: Double?
-    /// Bytes per second at the moment.
-    public var speed: Int?
-    /// The other computer's Tailscale address.
-    public var peer: String?
     public var devices: [Device]
     public var players: [Player]
     public var preparation: Preparation?
-    /// Empty unless there are several rekordbox computers.
-    public var links: [Link]
     /// Most important first.
     public var problems: [Problem]
 
-    public init(up: Bool, waiting: Bool = false, isBridgingGap: Bool = false, rtt: Int? = nil, loss: Double? = nil,
-                speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
-                preparation: Preparation? = nil, links: [Link] = [], problems: [Problem] = []) {
-        self.up = up
+    /// Whether this computer is connected to another. One is enough.
+    public var up: Bool { links.contains(where: \.up) }
+    /// Whether the bridge covers for a computer that just dropped out. Others may still be connected.
+    public var isBridgingGap: Bool { links.contains(where: \.isBridgingGap) }
+
+    public init(links: [Link] = [], waiting: Bool = false, devices: [Device] = [], players: [Player] = [],
+                preparation: Preparation? = nil, problems: [Problem] = []) {
+        self.links = links
         self.waiting = waiting
-        self.isBridgingGap = isBridgingGap
-        self.rtt = rtt
-        self.loss = loss
-        self.speed = speed
-        self.peer = peer
         self.devices = devices
         self.players = players
         self.preparation = preparation
-        self.links = links
         self.problems = problems
     }
 }

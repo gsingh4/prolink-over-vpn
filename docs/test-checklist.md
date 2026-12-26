@@ -122,5 +122,7 @@ Skip this if there's no second one.
 - [ ] Only the track you moved ends up under **Not found**, once both computers have been
       asked. Load another one from that playlist: it says **Fully loaded** at once. Then
       move the file back.
+- [ ] Eject a drive on the second computer and load a track from it. The menu says to connect
+      the drive to that computer, and doesn't name the first one. Then connect it again.
 - [ ] Quit the bridge on one of them. The track from the other keeps playing. The one from
       the computer you quit may stop.

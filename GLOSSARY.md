@@ -11,3 +11,6 @@ _Avoid_: Session
 **Choices**:
 What the user has picked in Settings for the next connection. Changing them doesn't affect the current one.
 _Avoid_: Current settings
+
+**Link**:
+The way to one other computer during a connection, whether or not it answers. The decks side has one for each rekordbox computer, so usually one. The rekordbox side always has one.

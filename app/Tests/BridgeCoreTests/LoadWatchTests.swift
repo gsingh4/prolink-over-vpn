@@ -1,6 +1,11 @@
 import XCTest
 @testable import BridgeCore
 
+/// For tests with one rekordbox.
+extension LoadWatch.Failure {
+    init(reason: Reason, name: String) { self.init(reason: reason, name: name, server: NFSSample.serverIP) }
+}
+
 /// What a deck and rekordbox say while finding a track.
 enum NFSSample {
     static let deckIP = IPv4("10.77.83.129")!, serverIP = IPv4("10.77.83.183")!

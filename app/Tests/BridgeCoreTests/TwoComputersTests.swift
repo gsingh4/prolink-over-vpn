@@ -257,7 +257,27 @@ final class TwoComputersTests: LoopbackTestCase {
         }
         watch.fromDeck(to(0, NFSSample.lookup(2, in: NFSSample.handle(1), "SSD")), now: 1)
         watch.fromRekordbox(from(0, NFSSample.failed(2, 2)), now: 1)
-        XCTAssertEqual(watch.failure(now: 1), .init(reason: .missingDrive, name: "SSD"))
+        XCTAssertEqual(watch.failure(now: 1), .init(reason: .missingDrive, name: "SSD", server: addresses[0]))
+    }
+
+    func testFailedLoadSaysOnWhichComputer() throws {
+        let side = DecksSide(to: "")
+        side.links = try ["127.0.0.1", "127.0.0.2"].map { // Neither answers.
+            BridgeSide.Link(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9)))
+        }
+        side.fromPort(Sample.announcement(Sample.deck, ip: "\(NFSSample.deckIP)"))
+        for index in 0 ..< 2 {
+            let (link, transaction) = (side.links[index], UInt32(index + 1))
+            func fail() {
+                side.watchDeck(to(index, NFSSample.lookup(transaction, in: NFSSample.root, "Song.wav")))
+                side.watchRekordbox(from(index, NFSSample.failed(transaction, 2)))
+            }
+            fail()
+            XCTAssertEqual(side.loadProblems().map(\.computer), [nil]) // It hasn't said where it is.
+            side.fromTunnel(hello(index), link)
+            fail()
+            XCTAssertEqual(side.loadProblems().map(\.computer), [link.ip])
+        }
     }
 
     /// Learns where paths start on each computer, then prepares a track that only the second one has.
@@ -521,10 +541,10 @@ final class TwoComputersTests: LoopbackTestCase {
             watch.fromDeck(to(index, NFSSample.lookup(UInt32(index), in: NFSSample.root, name)), now: 0)
         }
         watch.linkDropped { $0 == self.addresses[0] }
-        XCTAssertEqual(watch.failure(now: 10), .init(reason: .blocked, name: "Users"))
+        XCTAssertEqual(watch.failure(now: 10), .init(reason: .blocked, name: "Users", server: addresses[1]))
         watch.fromRekordbox(from(1, NFSSample.failed(1, 2)), now: 10)
         watch.fromRekordbox(from(0, NFSSample.found(0, handle: 1)), now: 11) // Late, because of the drop.
-        XCTAssertEqual(watch.failure(now: 11), .init(reason: .missingFile, name: "Users"))
+        XCTAssertEqual(watch.failure(now: 11), .init(reason: .missingFile, name: "Users", server: addresses[1]))
     }
 
     /// Some players are said to change the end of a handle.
@@ -547,7 +567,7 @@ final class TwoComputersTests: LoopbackTestCase {
             watch.fromRekordbox(from(index, NFSSample.failed(1, 2, port: port)), now: Double(index))
         }
         watch.fromDeck(to(0, NFSSample.mount()), now: 2)
-        XCTAssertEqual(watch.failure(now: 2), .init(reason: .missingFile, name: "Gone"))
+        XCTAssertEqual(watch.failure(now: 2), .init(reason: .missingFile, name: "Gone", server: addresses[1]))
         watch.fromDeck(to(1, NFSSample.mount()), now: 2)
         XCTAssertNil(watch.failure(now: 2))
     }
