@@ -420,8 +420,8 @@ final class BridgeTests: XCTestCase {
     /// A helper that takes its time, or never answers.
     private final class SlowHelper: NSObject, NSXPCListenerDelegate, HelperRequests {
         let listener = NSXPCListener.anonymous()
-        /// Calls back with the app's connection once a "bridge" has started.
-        var onStart: (FileHandle) -> Void = { _ in }
+        /// These get the app's connection when it asks, and once a "bridge" has started.
+        var onRequest: (FileHandle) -> Void = { _ in }, onStart: (FileHandle) -> Void = { _ in }
         private let delay: TimeInterval?
 
         init(delay: TimeInterval?) {
@@ -441,6 +441,7 @@ final class BridgeTests: XCTestCase {
         }
 
         func start(_ connection: FileHandle, reply: @escaping (Bool) -> Void) {
+            onRequest(connection)
             guard let delay else { return }
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
                 reply(true)
@@ -477,6 +478,26 @@ final class BridgeTests: XCTestCase {
         bridge.disconnect()
         XCTAssertEqual(bridge.phase, .off)
         wait(for: [stopped], timeout: 5)
+        XCTAssertEqual(bridge.phase, .off)
+    }
+
+    /// So a bridge that starts after that has nothing to do.
+    func testCancellingClosesTheConnectionAtOnce() {
+        let slow = SlowHelper(delay: nil), asked = expectation(description: "asked"), closed = expectation(description: "closed")
+        var received: Data?
+        slow.onRequest = { connection in
+            asked.fulfill()
+            DispatchQueue.global().async {
+                received = connection.availableData
+                closed.fulfill()
+            }
+        }
+        let bridge = Bridge(helper: slow.connect, helperTimeout: 30) { _, _ in XCTFail("asked for a password") }
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        wait(for: [asked], timeout: 5)
+        bridge.disconnect()
+        wait(for: [closed], timeout: 5)
+        XCTAssertEqual(received, Data()) // The end, with no request before it.
         XCTAssertEqual(bridge.phase, .off)
     }
 
