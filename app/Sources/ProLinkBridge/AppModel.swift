@@ -148,7 +148,7 @@ final class AppModel: ObservableObject {
 
     private func findHelper() {
         guard let launcher else { return }
-        let state = Helper().state(current: launcher.program)
+        let state = launcher.helperState
         if state != helperState { helperState = state }
     }
 
@@ -157,13 +157,14 @@ final class AppModel: ObservableObject {
         guard let launcher, !isChangingHelper else { return }
         isChangingHelper = true
         helperError = nil
-        launcher.setHelper(installed: installed) { [weak self] result in
+        let done: (LaunchResult) -> Void = { [weak self] result in
             guard let self else { return }
             self.isChangingHelper = false
             if case .failed(let message) = result { self.helperError = message }
             self.findHelper()
             next(result)
         }
+        if installed { launcher.installHelper(done: done) } else { launcher.removeHelper(done: done) }
     }
 
     func connect() {
@@ -171,7 +172,13 @@ final class AppModel: ObservableObject {
         findHelper()
         // After an update of the app, the helper needs one too. That takes a password once.
         guard helperState == .outdated else { return start() }
-        setHelper(installed: true) { [weak self] in if $0 != .cancelled { self?.start() } }
+        setHelper(installed: true) { [weak self] in
+            switch $0 {
+            case .started: self?.start()
+            case .cancelled: break
+            case .failed(let message): self?.bridge.fail("Can't update what connects without a password. \(message)")
+            }
+        }
     }
 
     private func start() {

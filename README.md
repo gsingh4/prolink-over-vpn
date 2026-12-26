@@ -37,14 +37,13 @@ Xcode installed:
    the bridge needs admin rights to use the network adapter.
 
 To skip the password, turn on **Connect without a password** in Settings. macOS asks
-for it once more, to install a helper that starts the bridge for you. It asks again
-after an app update. The helper only starts the bridge, and only for your user
-account, but any app you run could ask it to. Turn the setting off to remove it, or
-use a terminal if the app is gone:
+for it once more, to install a helper that starts the bridge for you, and again after
+an app update. The helper only starts the bridge, and only for your user account and
+the copy of the app that installed it. If someone else on this Mac turns it on, it
+becomes theirs. Turn the setting off to remove it, or use a terminal if the app is gone:
 
 ```bash
-sudo launchctl bootout system/com.gsingh4.prolink-bridge.helper
-sudo rm /Library/LaunchDaemons/com.gsingh4.prolink-bridge.helper.plist /Library/PrivilegedHelperTools/com.gsingh4.prolink-bridge.helper
+sudo /Library/PrivilegedHelperTools/com.gsingh4.prolink-bridge.helper remove-helper
 ```
 
 The menu then says what to do next, until it says **Linked**. Disconnecting or
@@ -130,7 +129,11 @@ decks, pick the other one as **Second rekordbox computer** in Settings, or add
 - The two computers only see that the other's rekordbox is there. They can't reach
   each other's files through the bridge.
 - They need different names in System Settings > General > Sharing.
-- Only the Mac wired to the decks needs this version of the bridge.
+- The Mac wired to the decks needs this version of the bridge. The others can connect
+  with an older one, but it takes the other computer for a deck. That shows in its app,
+  and the other computer stays visible for a minute if the link drops.
+- To prepare a playlist from both, load a track from each on a deck first. A track only
+  counts as missing once both have been asked.
 
 It works in tests with simulated decks, but hasn't been tried with real ones.
 

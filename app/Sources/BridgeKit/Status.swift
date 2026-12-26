@@ -61,6 +61,10 @@ public struct Summary: Equatable {
         case .running(let status):
             if let problem = status.problems.first {
                 self.init(problem: problem, role: role, other: names[problem.name] ?? other)
+            } else if status.isBridgingGap, status.up,
+                      let gone = Self.names(of: status.links.filter(\.isBridgingGap), names),
+                      let here = Self.names(of: status.links.filter { $0.up && $0.hasRekordbox }, names) {
+                self.init(.attention, "\(gone) dropped out", "Reconnecting. \(Self.decks(in: status)) can still play from \(here).")
             } else if status.isBridgingGap {
                 let gone = Self.names(of: status.links.filter(\.isBridgingGap), names) ?? other
                 self.init(.attention, "Connection dropped", status.players.contains { $0.fetched == 1 }

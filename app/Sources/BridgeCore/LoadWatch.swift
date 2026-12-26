@@ -53,7 +53,7 @@ struct LoadWatch {
         case .lookup(let parent, let name, _):
             let parent = Place(server: server, handle: parent)
             carryOn(with: parent)
-            let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
+            let caller = NFS.Caller(server: server, deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
             guard waiting[caller] == nil else { return } // Asking again.
             waiting[caller] = Lookup(path: (paths[parent] ?? "") + "/" + Self.readable(name), server: server, since: now)
         case .read(let handle, _, _, _):
@@ -64,8 +64,8 @@ struct LoadWatch {
     mutating func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
         guard let udp = UDPPacket(frame), udp.sourcePort == NFS.port, let transaction = udp.payload.uint32(at: 0),
               let deck = IPv4(frame.bytes(at: 30, count: 4)),
-              let lookup = waiting.removeValue(forKey: NFS.Caller(deck: deck, port: udp.destinationPort,
-                                                                  transaction: transaction)) else { return }
+              let lookup = waiting.removeValue(forKey: NFS.Caller(server: udp.source, deck: deck,
+                                                                  port: udp.destinationPort, transaction: transaction)) else { return }
         if let reply = NFS.LookupReply(udp.payload) {
             if paths.count > 5000 { (paths, found) = ([:], []) } // Decks start from the top for every track.
             let place = Place(server: lookup.server, handle: reply.handle)

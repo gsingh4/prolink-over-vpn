@@ -26,7 +26,8 @@ struct PlayerWatch {
     private var tracks: [TrackID: Track] = [:]
     /// Which address each device number of a rekordbox belongs to.
     private var servers: [Int: IPv4] = [:]
-    private var latestServer: IPv4?
+    /// Every rekordbox we've heard from.
+    private var known: Set<IPv4> = []
     private var streams = DatabaseStreams()
     /// The track that each answer is about, so its artist can be added.
     private var subjects: [DatabaseStreams.Answer: TrackID] = [:]
@@ -37,10 +38,13 @@ struct PlayerWatch {
     }
 
     mutating func fromRekordbox(_ frame: Bytes) {
-        if let number = ProLink.number(frame), let udp = UDPPacket(frame) { servers[number] = udp.source }
+        if let number = ProLink.number(frame), let udp = UDPPacket(frame) {
+            if let old = servers.updateValue(udp.source, forKey: number), old != udp.source { known.remove(old) }
+            known.insert(udp.source)
+        }
         guard let server = IPv4(frame.bytes(at: 26, count: 4)) else { return }
         for item in streams.items(in: frame) {
-            latestServer = server
+            known.insert(server)
             let id = TrackID(server: server, number: item.id)
             // The low byte is what the item is, and the high byte what its second text is.
             switch (item.kind & 0xFF, item.kind >> 8) {
@@ -59,10 +63,11 @@ struct PlayerWatch {
         }
     }
 
-    /// What a player has loaded, if it's from rekordbox.
+    /// What a player has loaded, if it's from rekordbox. With several of them, it
+    /// takes a keep-alive to know which one, for up to 2 seconds.
     func track(on player: Int) -> TrackID? {
         guard let status = players[player]?.status, status.isFromRekordbox, status.track != 0,
-              let server = servers[status.source] ?? latestServer else { return nil }
+              let server = servers[status.source] ?? (known.count == 1 ? known.first : nil) else { return nil }
         return TrackID(server: server, number: status.track)
     }
 

@@ -120,7 +120,7 @@ final class SideTests: XCTestCase {
             let deck: (Bytes) -> Void = { isDecks ? side.fromPort($0) : side.fromTunnel($0) }
             let rekordbox: (Bytes) -> Void = { isDecks ? side.fromTunnel($0) : side.fromPort($0) }
             deck(Sample.announcement(Sample.deck))
-            rekordbox(Sample.announcement(Sample.remote, "rekordbox"))
+            rekordbox(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
             XCTAssertEqual(side.loadProblems(), [])
             deck(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
             rekordbox(NFSSample.found(1, handle: 1))
@@ -147,7 +147,7 @@ final class SideTests: XCTestCase {
             return data.count
         }
         side.fromPort(Sample.announcement(Sample.deck))
-        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
         let next = tellPath("a", at: 0)
         side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Users"))
         side.fromTunnel(NFSSample.found(1, handle: 1))
@@ -169,7 +169,7 @@ final class SideTests: XCTestCase {
         var sent: [Bytes] = []
         readAhead.toRekordbox = { sent.append($0) }
         side.fromPort(Sample.announcement(Sample.deck))
-        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
         side.fromTunnel(DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Song.wav"), at: 0))
         side.fromPort(DatabaseSample.status(1, track: 5))
         side.fromPort(DatabaseSample.status(2, track: 5, slot: 3)) // The same number, but on a USB stick.

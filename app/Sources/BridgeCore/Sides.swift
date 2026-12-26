@@ -250,18 +250,23 @@ public class BridgeSide {
         }
     }
 
-    /// Says in the log how Tailscale reaches the other computer.
+    /// Says in the log how Tailscale reaches the other computers.
     private func watchRoute() {
         Thread.detachNewThread { [weak self] in
-            var known: Route?
+            var known: [IPv4: Route] = [:]
             while true {
                 Thread.sleep(forTimeInterval: 15) // It often starts relayed, then finds a direct way.
                 guard let self, !self.isStopping else { return }
-                guard let ip = self.state.sync(execute: { self.tunnel?.isUp == true ? self.tunnel?.peer?.ip : nil }),
-                      let route = Tailscale.current()?.route(to: "\(ip)"), route != known else { continue }
-                known = route
-                Log.write(route == .direct ? "Tailscale connects the two computers directly"
-                    : "Tailscale relays the traffic, so tracks may load more slowly")
+                let (count, peers) = self.state.sync {
+                    (self.links.count, self.links.map(\.tunnel).filter(\.isUp).compactMap { $0.peer?.ip })
+                }
+                guard !peers.isEmpty, let tailscale = Tailscale.current() else { continue }
+                for ip in peers {
+                    guard let route = tailscale.route(to: "\(ip)"), route != known[ip] else { continue }
+                    known[ip] = route
+                    Log.write((count > 1 ? "\(ip): " : "") + (route == .direct ? "Tailscale connects the two computers directly"
+                        : "Tailscale relays the traffic, so tracks may load more slowly"))
+                }
             }
         }
     }
@@ -424,9 +429,15 @@ public final class DecksSide: BridgeSide {
     private var recorder: Recorder?
     let readAhead: ReadAhead?
     /// Which link leads to each remote device.
-    private var owners: [MAC: Link] = [:]
+    private var owners: [MAC: Owner] = [:]
     private var servers: [IPv4: Link] = [:]
     private var refused: Set<MAC> = []
+
+    private struct Owner {
+        let link: Link
+        let seen: TimeInterval
+    }
+
     /// For tests, which have no router.
     var routerAnswers: () -> Bool = { false }
     var routerCheckInterval: TimeInterval = 30
@@ -450,14 +461,12 @@ public final class DecksSide: BridgeSide {
             self?.send(frame)
         }
         self.readAhead?.isReachable = { [weak self] in self?.isReachable($0) ?? false }
+        self.readAhead?.computers = { [weak self] in max(self?.links.count ?? 1, 1) }
         routerAnswers = { [weak self] in self?.probeForRouter() ?? true }
     }
 
     override func start() throws {
-        let ip = try whenReady(Tailscale.ownAddress), peers = try peerNames.map(Tailscale.resolve)
-        guard Set(peers.map(\.value)).count == peers.count else {
-            throw BridgeError("--to and --also are the same computer.")
-        }
+        let ip = try whenReady(Tailscale.ownAddress), peers = try Self.resolve(peerNames)
         let device = try whenReady {
             try EthernetPort.forDecks(requested: interface, patience: feed == nil ? 10 : 1)
         }
@@ -473,6 +482,14 @@ public final class DecksSide: BridgeSide {
         startReader()
         try checkDHCP()
         Log.write("Connecting to \(peers.map(\.description).joined(separator: " and "))")
+    }
+
+    static func resolve(_ names: [String]) throws -> [IPv4] {
+        let peers = try names.map(Tailscale.resolve)
+        guard Set(peers.map(\.value)).count == peers.count else {
+            throw BridgeError("--to and --also are the same computer.")
+        }
+        return peers
     }
 
     /// Looks for a DHCP server on the wire, so there is exactly one.
@@ -536,14 +553,23 @@ public final class DecksSide: BridgeSide {
 
     /// To the computer it's for, or to all of them.
     private func send(_ frame: Bytes) {
-        let owner = frame.destination.flatMap { owners[$0] }
+        let owner = frame.destination.flatMap { owners[$0]?.link }
         for link in links where owner == nil || owner === link { link.tunnel.send(frame) }
     }
 
     override func fromTunnel(_ frame: Bytes, _ link: Link) {
         recorder?.add(frame)
         guard let source = frame.source else { return }
-        if let owner = owners[source], owner !== link {
+        let now = clock()
+        if let owner = owners[source], owner.link !== link {
+            if owner.link.isBridgingGap { // It only dropped out, so keep its place, also just after it's back.
+                owners[source] = Owner(link: owner.link, seen: now)
+            } else if now - owner.seen > Self.deviceTimeout {
+                owners[source] = nil
+                refused.remove(source)
+            }
+        }
+        if let owner = owners[source], owner.link !== link {
             if refused.insert(source).inserted {
                 Log.write("WARNING: both rekordbox computers have the same name, so only one can be used. Rename one in "
                     + "System Settings > General > Sharing and restart its bridge")
@@ -552,11 +578,11 @@ public final class DecksSide: BridgeSide {
         }
         // Each rekordbox has to see the other, or both would take the same number.
         if links.count > 1, filter.allowsBetweenRemotes(frame) {
-            let owner = frame.destination.flatMap { owners[$0] }
+            let owner = frame.destination.flatMap { owners[$0]?.link }
             for other in links where other !== link && (owner == nil || owner === other) { other.tunnel.send(frame) }
         }
         let isAllowed = filter.allowsFromTunnel(frame)
-        if filter.isRemote(source) { owners[source] = link }
+        if filter.isRemote(source) { owners[source] = Owner(link: link, seen: now) }
         guard isAllowed else { return }
         if let dhcp, DHCP.isQuery(UDPPacket(frame)) {
             if let reply = dhcp.answer(frame) { link.tunnel.send(reply) }
@@ -609,7 +635,7 @@ public final class DecksSide: BridgeSide {
     override func hasRekordbox(_ link: Link) -> Bool {
         let now = clock()
         return devices.contains { mac, seen in
-            seen.device.kind == .rekordbox && now - seen.seen <= Self.deviceTimeout && owners[mac] === link
+            seen.device.kind == .rekordbox && now - seen.seen <= Self.deviceTimeout && owners[mac]?.link === link
         }
     }
 

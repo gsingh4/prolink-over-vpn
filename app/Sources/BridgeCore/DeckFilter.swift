@@ -6,6 +6,7 @@
 struct DeckFilter {
     let hostMACs: Set<MAC>
     private var decks: Set<MAC> = []
+    private var deckAddresses: Set<IPv4> = []
     private var remotes: Set<MAC> = []
 
     init(hostMACs: Set<MAC> = []) { self.hostMACs = hostMACs }
@@ -18,6 +19,7 @@ struct DeckFilter {
         if let udp, ProLink.ports.contains(udp.destinationPort), udp.payload.starts(with: ProLink.magic),
            !remotes.contains(source) {
             decks.insert(source)
+            deckAddresses.insert(udp.source)
         }
         guard destination == .broadcast || remotes.contains(destination) else { return nil }
         if let udp, DHCP.isReply(udp) {
@@ -45,7 +47,9 @@ struct DeckFilter {
     func allowsBetweenRemotes(_ frame: Bytes) -> Bool {
         guard let destination = frame.destination, let source = frame.source, !source.isMulticast, !hostMACs.contains(source),
               !decks.contains(source), destination == .broadcast || remotes.contains(destination) else { return false }
-        if frame.etherType == EtherType.arp { return true }
+        if frame.etherType == EtherType.arp { // Not to take over a deck's address there.
+            return IPv4(frame.bytes(at: 28, count: 4)).map { !deckAddresses.contains($0) } ?? false
+        }
         guard let udp = UDPPacket(frame) else { return false }
         return ProLink.ports.contains(udp.destinationPort) && udp.payload.starts(with: ProLink.magic)
     }

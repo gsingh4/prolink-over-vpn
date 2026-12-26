@@ -39,7 +39,11 @@ final class SummaryTests: XCTestCase {
                        "XDJ-XZ can play from ann-mac. Waiting for ben-mac.")
         XCTAssertEqual(summary(ann, .init(ip: "2", up: true, hasRekordbox: false)).detail,
                        "XDJ-XZ can play from ann-mac. Open rekordbox on ben-mac.")
-        XCTAssertEqual(summary(ann, .init(ip: "2", up: false, isBridgingGap: true)).detail, "Reconnecting to ben-mac.")
+        XCTAssertEqual(summary(ann, .init(ip: "2", up: false, isBridgingGap: true)),
+                       Summary(.attention, "ben-mac dropped out", "Reconnecting. XDJ-XZ can still play from ann-mac."))
+        let both = summary(.init(ip: "1", up: false, isBridgingGap: true), .init(ip: "2", up: false, isBridgingGap: true))
+        XCTAssertEqual(both.title, "Connection dropped")
+        XCTAssertEqual(both.detail, "Reconnecting to ann-mac and ben-mac.")
         XCTAssertEqual(summary(.init(ip: "1", up: false), .init(ip: "2", up: false)).title, "Looking for ann-mac and ben-mac…")
         let rows = LinkQuality([ann, .init(ip: "2", up: false)], names: names, routes: ["1": .direct]).rows
         XCTAssertEqual(rows, [.init(title: "ann-mac", value: "12 ms, no loss, direct"), .init(title: "ben-mac", value: "Not connected")])
@@ -63,6 +67,11 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: nil).detail, "Connect to start.")
         XCTAssertTrue(summary(nil, ahead: false).detail.hasPrefix("Turn on Load tracks ahead"))
         XCTAssertEqual(summary(.init(total: 4, ready: 0, isWaiting: true)).detail, "Load any track from rekordbox on a deck to start.")
+        XCTAssertEqual(summary(.init(total: 4, ready: 1, isDisconnected: true)).detail, "Waiting for the other computer.")
+        let two = BridgeStatus(up: true, preparation: .init(total: 4, ready: 1, isWaiting: true),
+                               links: [.init(ip: "1", up: true), .init(ip: "2", up: true)])
+        XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: two).detail,
+                       "Load a track from each rekordbox computer on a deck, so both can be searched.")
         let half = summary(.init(total: 4, ready: 1, missing: ["/2"]))
         XCTAssertEqual(half.title, "1 of 4 tracks ready")
         XCTAssertEqual(half.progress, 0.5)
@@ -297,59 +306,107 @@ final class BridgeTests: XCTestCase {
 
     // MARK: - Helper
 
-    /// Stands in for launchd: runs the real program with each connection as its standard input.
-    private func serve(at path: String, user: uid_t = getuid()) throws -> Int32 {
-        let program = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("prolink-bridge")
-        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
-        XCTAssertEqual(UnixSocket.withAddress(path) { Darwin.bind(listener, $0, $1) }, 0)
-        XCTAssertEqual(listen(listener, 1), 0)
-        Thread.detachNewThread {
-            let connection = accept(listener, nil, nil), process = Process()
-            guard connection >= 0 else { return }
-            let handle = FileHandle(fileDescriptor: connection, closeOnDealloc: true)
-            process.executableURL = program
-            process.arguments = ["serve", "--user", "\(user)"]
-            (process.standardInput, process.standardOutput, process.standardError) = (handle, handle, handle)
-            try? process.run()
-            process.waitUntilExit()
-        }
-        return listener
+    private var program: URL {
+        Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("prolink-bridge")
+    }
+
+    /// The real helper, but in this process and without root.
+    private func serve(user: uid_t = getuid(), app: String? = nil) throws -> (server: HelperServer, connect: () -> NSXPCConnection) {
+        let listener = NSXPCListener.anonymous()
+        let server = try HelperServer(listener, user: user, app: app ?? ownRequirement(), program: program)
+        return (server, { NSXPCConnection(listenerEndpoint: listener.endpoint) })
+    }
+
+    /// What recognizes the program that runs these tests.
+    private func ownRequirement() throws -> String {
+        var code: SecCode?, file: SecStaticCode?, requirement: SecRequirement?, text: CFString?
+        SecCodeCopySelf([], &code)
+        SecCodeCopyStaticCode(try XCTUnwrap(code), [], &file)
+        SecCodeCopyDesignatedRequirement(try XCTUnwrap(file), [], &requirement)
+        SecRequirementCopyString(try XCTUnwrap(requirement), [], &text)
+        return try XCTUnwrap(text) as String
     }
 
     func testHelperStartsTheBridgeWithoutAPassword() throws {
-        let path = NSTemporaryDirectory() + "helper-\(UInt32.random(in: 0 ... .max)).sock"
-        let listener = try serve(at: path)
-        defer { close(listener); unlink(path) }
-        let bridge = Bridge(timeout: 10, helper: { path }) { _, _ in XCTFail("asked for a password") }
-        bridge.connect(BridgeSettings(role: .rekordbox))
-        XCTAssertFalse(bridge.asksPassword)
-        wait(bridge) { !$0.isActive }
-        // As far as it gets without root, which shows that the request and the answer arrived.
-        guard case .failed(let message) = bridge.phase else { return XCTFail("\(bridge.phase)") }
-        XCTAssertTrue(message.contains("Run this with sudo"), message)
+        let (server, connect) = try serve()
+        let bridge = Bridge(timeout: 10, helper: connect) { _, _ in XCTFail("asked for a password") }
+        for _ in 0 ..< 2 { // It keeps listening.
+            bridge.connect(BridgeSettings(role: .rekordbox))
+            XCTAssertFalse(bridge.asksPassword)
+            wait(bridge) { !$0.isActive }
+            // As far as it gets without root, which shows that the request and the answer arrived.
+            guard case .failed(let message) = bridge.phase else { return XCTFail("\(bridge.phase)") }
+            XCTAssertTrue(message.contains("Run this with sudo"), message)
+        }
+        withExtendedLifetime(server) {}
+    }
+
+    func testHelperOnlyListensToItsAppAndUser() throws {
+        let other = "cdhash H\"\(String(repeating: "0", count: 40))\""
+        for (user, app) in [(getuid(), other), (getuid() + 1, nil)] {
+            let (server, connect) = try serve(user: user, app: app)
+            XCTAssertThrowsError(try StatusSocket(helper: connect(), arguments: ["rekordbox"]))
+            var asked = false
+            let bridge = Bridge(helper: connect) { asked = true; $1(.cancelled) }
+            bridge.connect(BridgeSettings(role: .rekordbox))
+            XCTAssertTrue(asked)
+            withExtendedLifetime(server) {}
+        }
+        XCTAssertThrowsError(try serve(app: "nonsense("))
+    }
+
+    func testNeedsAnAppThatOthersCannotLoadCodeInto() {
+        XCTAssertThrowsError(try CodeIdentity.current(tool: program)) // Tests don't have the hardened runtime.
+        var result: LaunchResult?
+        AdminLauncher(program: program).installHelper { result = $0 }
+        guard case .failed(let message)? = result else { return XCTFail("\(String(describing: result))") }
+        XCTAssertTrue(message.contains("build.sh"), message)
+    }
+
+    /// What the installer runs as root, but here without root.
+    func testInstallerOnlyRunsTheProgramItChecked() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("prolink '\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func run(_ requirement: String) throws -> String {
+            let arguments = ["-c", AdminLauncher.checked(in: folder.path), "sh", program.path, requirement, "--help"]
+            return String(decoding: try Command.output("/bin/sh", arguments), as: UTF8.self)
+        }
+        let signature = try Command.output("/bin/sh", ["-c", "codesign -d -r- \"$1\" 2>/dev/null", "sh", program.path])
+        let requirement = String(decoding: signature, as: UTF8.self).components(separatedBy: "designated => ").last!
+        XCTAssertTrue(try run(requirement.trimmingCharacters(in: .whitespacesAndNewlines)).contains("usage: prolink-bridge"))
+        XCTAssertThrowsError(try run("cdhash H\"\(String(repeating: "0", count: 40))\""))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
     }
 
     func testAsksForAPasswordIfTheHelperIsGone() {
         var arguments: [String] = []
-        let bridge = Bridge(helper: { "/nowhere.sock" }) { arguments = $0; $1(.cancelled) }
+        let bridge = Bridge(helper: { NSXPCConnection(machServiceName: "com.gsingh4.nowhere") }) { arguments = $0; $1(.cancelled) }
         bridge.connect(BridgeSettings(role: .rekordbox))
         XCTAssertTrue(bridge.asksPassword)
         XCTAssertEqual(arguments.dropLast(), ["rekordbox", "--status-socket"])
     }
 
-    func testHelperRefusesOtherUsersAndOtherRequests() throws {
-        for (user, arguments, problem) in [(getuid() + 1, ["rekordbox"], nil), (getuid(), ["rehearse"], "only starts the bridge"),
-                                           (getuid(), ["decks", "--to", "x", "--record", "/etc/x"], "only starts the bridge")] {
-            let path = NSTemporaryDirectory() + "helper-\(UInt32.random(in: 0 ... .max)).sock"
-            let listener = try serve(at: path, user: user), closed = expectation(description: "closed")
-            defer { close(listener); unlink(path) }
+    func testHelperRefusesOtherRequests() throws {
+        let (server, connect) = try serve()
+        for arguments in [["rehearse"], ["decks", "--to", "x", "--record", "/etc/x"], ["rekordbox", "--status-socket", "/tmp/x"]] {
+            let closed = expectation(description: "closed")
             var messages: [BridgeMessage] = []
-            let socket = try StatusSocket(helper: path, arguments: arguments)
+            let socket = try StatusSocket(helper: connect(), arguments: arguments)
             socket.start(onMessage: { messages.append($0) }, onClose: { closed.fulfill() })
             wait(for: [closed], timeout: 10)
-            guard let problem else { XCTAssertEqual(messages.count, 0); continue }
             guard case .error(let text)? = messages.first else { XCTFail("\(messages)"); continue }
-            XCTAssertTrue(text.contains(problem), text)
+            XCTAssertTrue(text.contains("only starts the bridge"), text)
         }
+        withExtendedLifetime(server) {}
+    }
+
+    func testShowsWhyItCannotConnect() {
+        let bridge = Bridge { _, _ in }
+        bridge.fail("No.")
+        XCTAssertEqual(bridge.phase, .failed("No."))
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        bridge.fail("Too late.")
+        XCTAssertEqual(bridge.phase, .starting)
     }
 }
