@@ -6,7 +6,7 @@ public struct Options: Equatable {
         case rekordbox
         case decks(to: String, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool)
         /// For the app; see Helper.
-        case serve(user: UInt32), installHelper(user: UInt32), removeHelper
+        case serve(user: UInt32, app: String), answer, installHelper(user: UInt32, app: String), removeHelper
     }
 
     public var action: Action
@@ -34,8 +34,8 @@ public struct Options: Equatable {
     remove-helper     remove what lets the app connect without a password
     """
 
-    /// What the app may ask of the helper. That runs as root for whoever can
-    /// open its socket, so it doesn't take paths, or anything but a bridge.
+    /// What the app may ask of the helper. That runs as root, so it doesn't
+    /// take paths, or anything but a bridge.
     public init(request: [String]) throws {
         try self.init(request)
         switch action {
@@ -49,7 +49,7 @@ public struct Options: Equatable {
         let command = rest.popFirst()
         let allowed: Set<String> = command == "decks"
             ? ["--to", "--interface", "--dhcp", "--record", "--read-ahead", "--status-socket"]
-            : ["serve", "install-helper"].contains(command) ? ["--user"] : ["--status-socket"]
+            : ["serve", "install-helper"].contains(command) ? ["--user", "--app"] : ["--status-socket"]
         while let option = rest.popFirst() {
             if option == "--help" || option == "-h" {
                 action = .help
@@ -83,7 +83,10 @@ public struct Options: Equatable {
                             readAhead: values["--read-ahead"] != nil)
         case "serve", "install-helper":
             guard let user = values["--user"].flatMap(UInt32.init) else { throw BridgeError("--user needs a user ID.") }
-            action = command == "serve" ? .serve(user: user) : .installHelper(user: user)
+            guard let app = values["--app"] else { throw BridgeError("--app needs a code signing requirement.") }
+            action = command == "serve" ? .serve(user: user, app: app) : .installHelper(user: user, app: app)
+        case "answer":
+            action = .answer
         case "remove-helper":
             action = .removeHelper
         default:

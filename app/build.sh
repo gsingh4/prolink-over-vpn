@@ -18,8 +18,10 @@ trap 'rm -rf "$work"' EXIT
 "$built/ProLinkBridge" --render-icon "$work/AppIcon.iconset"
 iconutil -c icns "$work/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
+# The helper trusts this app by its signature. The hardened runtime keeps other
+# programs from loading their code into it.
 for item in "$app/Contents/MacOS/prolink-bridge" "$app"; do # Inside first.
-    codesign --force --sign "${SIGN_IDENTITY:--}" ${SIGN_IDENTITY:+--options runtime --timestamp} "$item"
+    codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" ${SIGN_IDENTITY:+--timestamp} "$item"
 done
 codesign --verify --strict --deep "$app"
 ditto -c -k --keepParent "$app" "dist/ProLink Bridge.zip"
