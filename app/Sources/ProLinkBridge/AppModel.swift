@@ -19,6 +19,7 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var port: String? { didSet { defaults.set(port, forKey: "port") } }
+    @Published var readsAhead: Bool { didSet { defaults.set(readsAhead, forKey: "readsAhead") } }
     @Published private(set) var peers: [Peer] = []
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
@@ -33,6 +34,7 @@ final class AppModel: ObservableObject {
         self.bridge = bridge
         self.history = history
         self.defaults = defaults
+        readsAhead = defaults.bool(forKey: "readsAhead")
         self.peers = peers
         self.ports = ports
         foundRoute = route
@@ -53,7 +55,7 @@ final class AppModel: ObservableObject {
         switch role {
         case .none: return nil
         case .rekordbox: return BridgeSettings(role: .rekordbox)
-        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, port: port) }
+        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, port: port, readsAhead: readsAhead) }
         }
     }
 

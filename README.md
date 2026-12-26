@@ -136,22 +136,25 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
   starts relayed and becomes direct after a few seconds. Activity in the app
   doesn't list this, but the terminal does when it changes.
 
-**Experimental:** `--read-ahead` fetches tracks before the decks ask for them.
-Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7 times
-faster. Tracks were also ready to play 1.5 to 1.8 seconds after rekordbox said
-where they are, instead of 3.5 to 5, because the bridge starts fetching a track
-while the deck is still asking for its artwork and waveform. The first load after
-connecting doesn't get that head start. It has not been tried with real decks yet.
-Only the Mac wired to the decks needs it, and only the Swift bridge has it:
+**Experimental:** the bridge can load tracks ahead, before the decks ask for
+them. Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7
+times faster. Tracks were also ready to play 1.5 to 1.8 seconds after rekordbox
+said where they are, instead of 3.5 to 5, because the bridge starts fetching a
+track while the deck is still asking for its artwork and waveform. The first load
+after connecting gets little of that head start. It has not been tried with real
+decks yet.
+
+Turn on **Load tracks ahead** in Settings on the Mac wired to the decks. The Set tab
+then shows how much of each loaded track has arrived. If tracks fail to load, turn
+it off and reconnect. In a terminal, use `--read-ahead`:
 
 ```bash
 ./app/build.sh
 sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" decks --to NAME --dhcp --read-ahead
 ```
 
-Every 30 seconds it prints how many reads it answered, and how many tracks it
-found before the decks opened them. If tracks fail to load,
-stop it and start again without the option.
+Every 30 seconds the log says how many reads it answered, and how many tracks it
+found before the decks opened them. Only the Swift bridge has this.
 
 ## What the remote computer can reach
 

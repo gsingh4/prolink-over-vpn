@@ -75,7 +75,11 @@ final class LinkSimulation {
 
     private var pending = 0
 
+    /// Tracks that are loaded on a player.
+    var loaded: [UInt32] = []
+
     private func tick() {
+        readAhead?.keep(loaded, now: now)
         readAhead?.tick(now: now)
         after(0.1) { [unowned self] in tick() }
     }
@@ -140,8 +144,8 @@ final class LinkSimulation {
     }
 
     /// rekordbox tells the deck where a track is.
-    func tellPath(_ path: String) {
-        let data = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, path)
+    func tellPath(_ path: String, track: UInt32 = 5) {
+        let data = DatabaseSample.item(1, DatabaseStreams.Item.path, track, path)
         sendToDeck([DatabaseSample.segment(data, at: databaseSequence)])
         databaseSequence += UInt32(data.count)
     }
@@ -345,7 +349,7 @@ final class ReadAheadTests: XCTestCase {
     }
 
     private func load(_ song: LinkSimulation.Track, _ number: Int, _ session: LinkSimulation, port: UInt16, wait: TimeInterval = 1.2) {
-        session.tellPath("/Music/Söng \(number)")
+        session.tellPath("/Music/Söng \(number)", track: UInt32(number))
         let size = song.content.count
         session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: wait, name: "Music"),
                       Step(handle: Self.folder, offset: 0, count: 0, name: "Söng \(number)")]
@@ -356,10 +360,9 @@ final class ReadAheadTests: XCTestCase {
     func testFindsTheTrackBeforeTheDeckAsks() {
         let songs = [track(1, size: 2_000_000), track(2, size: 2_000_000, salt: 5)]
         let readAhead = ReadAhead(), session = library(songs, readAhead)
-        XCTAssertEqual(readAhead.headStarts, 0)
         let start = session.now, lookups = session.lookupsAtServer, answered = readAhead.answered
         load(songs[1], 1, session, port: 40001)
-        XCTAssertEqual(readAhead.headStarts, 1)
+        XCTAssertEqual(readAhead.headStarts, 2)
         XCTAssertEqual(session.lookupsAtServer - lookups, 2) // Ours, and none of the deck's.
         XCTAssertEqual(readAhead.answered - answered, 6)
         XCTAssertLessThan(session.finished[40001]! - start, 1.2 + 8 * 0.007 + 0.001) // Only the deck's own pauses.
@@ -377,7 +380,38 @@ final class ReadAheadTests: XCTestCase {
             } + wholeTrack(song), port: UInt16(40000 + index))
             session.run()
         }
-        XCTAssertEqual(readAhead.headStarts, 1)
+        XCTAssertEqual(readAhead.headStarts, 2)
+    }
+
+    func testKnowsHowMuchOfEachTrackIsHere() {
+        let songs = [track(1, size: 500_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead) // The first load counts, too.
+        XCTAssertNotNil(readAhead.progress(of: 0))
+        XCTAssertNil(readAhead.progress(of: 1))
+        session.upload = 100_000 // So it takes longer than a deck's silence would allow.
+        session.loaded = [0, 1]
+        load(songs[1], 1, session, port: 40001)
+        let early = readAhead.progress(of: 1)!
+        XCTAssertGreaterThan(early, 0)
+        XCTAssertLessThan(early, 0.5)
+        // The deck stops reading, but has the track loaded.
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 30)], port: 40002)
+        session.run()
+        XCTAssertEqual(readAhead.progress(of: 0), 1)
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
+        readAhead.toRekordbox = { _ in }
+        readAhead.fromDeck(mountCall(), now: session.now)
+        XCTAssertNil(readAhead.progress(of: 1))
+    }
+
+    func testStopsFetchingATrackThatIsNoLongerLoaded() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        session.upload = 60_000
+        load(songs[1], 1, session, port: 40001)
+        session.read([Step(handle: songs[1].handle, offset: 0, count: 8192, pause: 60)], port: 40002)
+        session.run()
+        XCTAssertLessThan(readAhead.progress(of: 1)!, 0.8)
     }
 
     func testHeadStartSurvivesLossAndAnImpatientDeck() {
@@ -398,7 +432,7 @@ final class ReadAheadTests: XCTestCase {
         session.run()
         XCTAssertNotNil(session.finished[40001]) // The deck heard that it's missing.
         XCTAssertEqual(session.lookupsAtServer - lookups, 3)
-        XCTAssertEqual(readAhead.headStarts, 0)
+        XCTAssertEqual(readAhead.headStarts, 1) // The first load.
     }
 
     func testLookupsAreNotAnsweredFromOldMemory() {
@@ -412,7 +446,7 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(session.lookupsAtServer - lookups, 1)
 
         load(songs[1], 1, session, port: 40003)
-        XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertEqual(readAhead.headStarts, 3)
         let send = readAhead.toRekordbox
         readAhead.toRekordbox = { _ in }
         readAhead.fromDeck(mountCall(), now: session.now) // rekordbox may have restarted.

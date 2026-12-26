@@ -158,6 +158,28 @@ final class SideTests: XCTestCase {
         XCTAssertEqual(side.loadProblems(), [])
     }
 
+    func testDecksSideTellsHowMuchOfATrackIsHere() throws {
+        let side = DecksSide(to: "", readAhead: true), readAhead = try XCTUnwrap(side.readAhead)
+        side.tunnel = try Tunnel(bind: loopback)
+        side.clock = { self.now }
+        var sent: [Bytes] = []
+        readAhead.toRekordbox = { sent.append($0) }
+        side.fromPort(Sample.announcement(Sample.deck))
+        side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+        side.fromTunnel(DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Song.wav"), at: 0))
+        side.fromPort(DatabaseSample.status(1, track: 5))
+        side.fromPort(DatabaseSample.status(2, track: 5, slot: 3)) // The same number, but on a USB stick.
+        XCTAssertEqual(side.loadedPlayers().map(\.fetched), [nil, nil])
+        side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Song.wav"))
+        let transaction = try XCTUnwrap(sent.lazy.compactMap(UDPPacket.init).first { $0.sourcePort == ReadAhead.ownPort }?
+            .payload.uint32(at: 0))
+        let attributes = Bytes(repeating: 0, count: 20) + Bytes(UInt32(20000)) + Bytes(repeating: 0, count: 44)
+        let reply = [transaction, 1, 0, 0, 0, 0, 0].flatMap { Bytes($0) } + NFSSample.handle(1) + attributes
+        side.fromTunnel(UDPPacket.build(from: Sample.remote, NFSSample.serverIP, NFS.port, to: Sample.deck, NFSSample.deckIP,
+                                        ReadAhead.ownPort, reply))
+        XCTAssertEqual(side.loadedPlayers().map(\.fetched), [0, nil])
+    }
+
     func testRekordboxSideExplainsEachStage() {
         let side = RekordboxSide()
         XCTAssertEqual(side.problems().map(\.code), [.noDecks])

@@ -52,7 +52,9 @@ final class ReadAhead {
     /// Where paths start on each server, once a deck has shown us.
     private var roots: [IPv4: Root] = [:]
     /// The latest path that rekordbox gave out.
-    private var latestPath: [IPv4: [String]] = [:]
+    private var latest: [IPv4: Location] = [:]
+    /// Files of the tracks we've found, by the track's number in its library.
+    private var tracks: [UInt32: FileID] = [:]
     /// Tracks we're finding, by the transaction of the lookup under way.
     private var searches: [UInt32: Search] = [:]
     /// The paths we've looked for lately.
@@ -77,12 +79,14 @@ final class ReadAhead {
             for id in files.keys where id.server == route.serverIP { forget(id) }
             roots[route.serverIP] = nil
             searched = [:]
+            tracks = tracks.filter { $0.value.server != route.serverIP }
             searches = searches.filter { $0.value.route.serverIP != route.serverIP }
             found = found.filter { $0.key.server != route.serverIP }
             toRekordbox(frame)
         case .lookup(let parent, let name, let header):
-            if roots[route.serverIP] == nil, latestPath[route.serverIP]?.first == name { // Only the first: names can repeat.
-                roots[route.serverIP] = Root(handle: parent, header: header)
+            if roots[route.serverIP] == nil, let latest = latest[route.serverIP], latest.names.first == name {
+                roots[route.serverIP] = Root(handle: parent, header: header) // Only the first: names can repeat.
+                find(latest, now: now)
             }
             if let known = found[Place(server: route.serverIP, parent: parent, name: name)], now - known.since < Self.freshness {
                 packetID &+= 1
@@ -101,7 +105,7 @@ final class ReadAhead {
 
     func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
         for item in database.items(in: frame) where item.kind == DatabaseStreams.Item.path {
-            if let route = Route(reply: frame) { find(item.text, route, now: now) }
+            if let route = Route(reply: frame) { find(Location(track: item.id, path: item.text, route: route), now: now) }
         }
         let result = fragments.add(frame, now: now, isOurs: { $0 == NFS.port && $1 == Self.ownPort })
         result.pass.forEach(toDeck)
@@ -146,14 +150,30 @@ final class ReadAhead {
 
     // MARK: - Head start
 
-    private func find(_ path: String, _ route: Route, now: TimeInterval) {
-        let names = path.split(separator: "/").map(String.init)
-        guard path.hasPrefix("/"), (1 ... 64).contains(names.count), names.allSatisfy({ $0.utf16.count <= 255 }) else { return }
-        latestPath[route.serverIP] = names
+    private func find(_ location: Location, now: TimeInterval) {
+        let names = location.names, server = location.route.serverIP
+        guard location.path.hasPrefix("/"), (1 ... 64).contains(names.count),
+              names.allSatisfy({ $0.utf16.count <= 255 }) else { return }
+        latest[server] = location
         // Decks ask for the path a few times for each load.
-        guard let root = roots[route.serverIP], searched[path] == nil else { return }
-        searched[path] = now
-        look(Search(names: names[...], parent: root.handle, header: root.header, route: route), now: now)
+        guard let root = roots[server], searched[location.path] == nil else { return }
+        searched[location.path] = now
+        look(Search(track: location.track, names: names[...], parent: root.handle, header: root.header,
+                    route: location.route), now: now)
+    }
+
+    /// How much of a track is here, from 0 to 1, or nil if it isn't being fetched.
+    func progress(of track: UInt32) -> Double? {
+        guard let id = tracks[track], let file = files[id], !file.isBroken, let count = file.count, count > 0 else { return nil }
+        return Double(file.blocks.count) / Double(count)
+    }
+
+    /// Keeps fetching these tracks, and keeps what is here, even if no deck is
+    /// reading them. Call it regularly for whatever is loaded on a deck.
+    func keep(_ loaded: [UInt32], now: TimeInterval) {
+        for track in loaded {
+            if let file = tracks[track].flatMap({ files[$0] }), file.route != nil { file.lastRead = now }
+        }
     }
 
     private func look(_ search: Search, again: UInt32? = nil, now: TimeInterval) {
@@ -181,6 +201,7 @@ final class ReadAhead {
         if let known = files[id]?.identity, known != reply.identity { forget(id) }
         let file = files[id] ?? File()
         files[id] = file
+        tracks[search.track] = id
         guard !file.isBroken, now - file.lastRead > 1 else { return } // Not if it's playing.
         (file.identity, file.attributes, file.route) = (reply.identity, reply.attributes, search.route)
         (file.header, file.cursor, file.lastRead) = (NFS.readHeader(search.header), 0, now)
@@ -395,6 +416,9 @@ final class ReadAhead {
         /// Whether to leave it to rekordbox.
         var isBroken = false
 
+        /// How many blocks it has, once we know its size.
+        var count: Int? { identity.map { ($0.size + ReadAhead.blockSize - 1) / ReadAhead.blockSize } }
+
         /// What decks read when they open a track: the start, then for an MP3
         /// also the end and the middle.
         static func opening(size: Int) -> [Int] {
@@ -404,8 +428,8 @@ final class ReadAhead {
 
         /// The first block to fetch after the cursor, or before it if the rest is here.
         func nextMissing() -> Int? {
-            guard let size = identity?.size, size > 0, !isBroken else { return nil }
-            let count = (size + ReadAhead.blockSize - 1) / ReadAhead.blockSize, start = min(cursor, count)
+            guard let count, count > 0, !isBroken else { return nil }
+            let start = min(cursor, count)
             guard blocks.count + requested.count < count else { return nil }
             func isMissing(_ block: Int) -> Bool { blocks[block] == nil && !requested.contains(block) }
             first.removeAll { !isMissing($0) }
@@ -418,7 +442,16 @@ final class ReadAhead {
         let handle: Bytes, header: Bytes
     }
 
+    /// Where a track's file is, as rekordbox tells the decks.
+    private struct Location {
+        let track: UInt32
+        let path: String
+        let route: Route
+        var names: [String] { path.split(separator: "/").map(String.init) }
+    }
+
     private struct Search {
+        let track: UInt32
         /// What is left to look up, one inside the other.
         var names: ArraySlice<String>
         var parent: Bytes

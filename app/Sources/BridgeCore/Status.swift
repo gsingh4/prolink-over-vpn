@@ -62,9 +62,11 @@ public struct BridgeStatus: Codable, Equatable {
         public let isPlaying: Bool
         /// Whether the mixer says it can be heard. Not every mixer does.
         public let isOnAir: Bool
+        /// How much of it has been fetched ahead, from 0 to 1. Nil without read-ahead.
+        public var fetched: Double?
 
         public init(number: Int, track: UInt32, isFromRekordbox: Bool = true, title: String?, artist: String? = nil,
-                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false) {
+                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false, fetched: Double? = nil) {
             self.number = number
             self.track = track
             self.isFromRekordbox = isFromRekordbox
@@ -73,6 +75,7 @@ public struct BridgeStatus: Codable, Equatable {
             self.bpm = bpm
             self.isPlaying = isPlaying
             self.isOnAir = isOnAir
+            self.fetched = fetched
         }
 
         /// The artist and title.
