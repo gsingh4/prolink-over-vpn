@@ -59,6 +59,10 @@ public struct Summary: Equatable {
         case .running(let status):
             if let problem = status.problems.first {
                 self.init(problem: problem, role: role, other: other)
+            } else if status.isBridgingGap {
+                self.init(.attention, "Connection dropped", status.players.contains { $0.fetched == 1 }
+                    ? "Reconnecting to \(other). Fully loaded tracks should keep playing."
+                    : "Reconnecting to \(other).")
             } else if !status.up {
                 self.init(.working, role == .decks ? "Looking for \(other)…" : "Waiting for the decks…",
                           "Connect ProLink Bridge on the other computer too.")

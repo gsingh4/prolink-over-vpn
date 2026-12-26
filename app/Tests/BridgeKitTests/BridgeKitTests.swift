@@ -26,6 +26,16 @@ final class SummaryTests: XCTestCase {
         XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
     }
 
+    func testDropoutInWords() {
+        let full = BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: 1)
+        let summaries = [[], [full]].map {
+            Summary(phase: .running(BridgeStatus(up: false, isBridgingGap: true, players: $0)), role: .decks, peer: "studio-mac")
+        }
+        XCTAssertEqual(summaries.map(\.title), ["Connection dropped", "Connection dropped"])
+        XCTAssertEqual(summaries.map(\.detail), ["Reconnecting to studio-mac.",
+                                                 "Reconnecting to studio-mac. Fully loaded tracks should keep playing."])
+    }
+
     func testHowMuchIsHereInWords() {
         let words = [nil, 0, 0.629, 0.9999, 1].map { BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: $0).fetchedText }
         XCTAssertEqual(words, [nil, "0% here", "62% here", "99% here", "Fully loaded"])

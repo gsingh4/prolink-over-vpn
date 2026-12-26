@@ -108,6 +108,15 @@ update, copy `prolink_bridge.py` over, stop the old bridge, and start it again.
 Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
 36 ms round trip. The Windows side has not been tried.
 
+## When the link drops
+
+Decks and rekordbox normally forget each other after a few quiet seconds, which
+stops the music. If the link goes quiet, each Mac now repeats the last regular
+messages from the other end, so the devices there still look connected. That lasts
+a minute, or 15 minutes on the decks side if part of a loaded track has been
+fetched ahead. Browsing and new tracks have to wait for the link. This has not been
+tried with real decks yet, and the Python bridge doesn't do it.
+
 ## Now playing and set history
 
 The app's menu shows the track on each deck, and the Set tab in Settings adds the

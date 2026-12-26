@@ -31,6 +31,7 @@ enum Gallery {
         .running(BridgeStatus(up: true, problems: [.init(.noDecks)])),
         .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.noRekordbox)])),
         .running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox])),
+        .running(BridgeStatus(up: false, isBridgingGap: true, players: players)),
         .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.oldAddress, name: "XDJ-XZ")])),
         .running(BridgeStatus(up: true, problems: [.init(.version)])),
         .failed("The bridge didn't start. Try again."),

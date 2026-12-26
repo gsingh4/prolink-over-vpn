@@ -44,6 +44,12 @@ final class LoadWatchTests: XCTestCase {
 
     override func setUp() { (watch, transaction, number) = (LoadWatch(), 0, 0) }
 
+    func testADropoutIsNotAFailedLoad() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 0)
+        watch.linkDropped()
+        XCTAssertNil(watch.failure(now: 10))
+    }
+
     /// Finds each folder in turn, and returns the handle of the last.
     @discardableResult
     private func walk(_ names: String..., at now: TimeInterval = 0) -> Bytes {

@@ -328,6 +328,33 @@ final class SessionTests: LoopbackTestCase {
         XCTAssertEqual(ahead.readsAtRekordbox, 1) // Then the bridge asks instead.
     }
 
+    /// The deck goes on seeing rekordbox, and playing what is here.
+    func testRidesOutADropout() throws {
+        let remote = RekordboxSide(), decks = DecksSide(to: "")
+        let atRekordbox = FakePort(), atDecks = FakePort(), tunnel = try Tunnel(bind: loopback)
+        remote.tunnel = tunnel
+        decks.tunnel = try Tunnel(bind: loopback, peer: tunnel.socket.local)
+        (remote.port, decks.port) = (atRekordbox, atDecks)
+        for side in [remote, decks] {
+            side.startReader()
+            Thread.detachNewThread { try? side.loop() }
+        }
+        defer { [remote, decks].forEach { $0.stop() } }
+        waitUntil { [remote, decks].allSatisfy { side in side.state.sync { side.tunnel!.isUp } } }
+        let rekordbox = Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183"), deck = Sample.announcement(Sample.deck)
+        atDecks.deliver(deck)
+        atRekordbox.deliver(rekordbox)
+        waitUntil { atDecks.written.contains(rekordbox) && atRekordbox.written.contains(deck) }
+
+        remote.stop() // Its bridge goes quiet.
+        let before = atDecks.written.filter { $0 == rekordbox }.count
+        waitUntil { atDecks.written.filter { $0 == rekordbox }.count > before }
+        XCTAssertTrue(decks.state.sync { decks.standIn.isActive })
+        atDecks.deliver(StandInTests.whoHas("10.77.83.183"))
+        waitUntil { atDecks.written.contains { $0.etherType == EtherType.arp } }
+        XCTAssertFalse(atRekordbox.written.contains { $0.etherType == EtherType.arp })
+    }
+
     func testLoopEndsWhenAdapterFails() throws {
         let side = DecksSide(to: ""), cable = FakePort()
         side.tunnel = try Tunnel(bind: loopback, peer: loopback)

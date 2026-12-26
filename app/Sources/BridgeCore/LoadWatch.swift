@@ -71,6 +71,9 @@ struct LoadWatch {
         }
     }
 
+    /// Answers that got lost with the link say nothing about the files.
+    mutating func linkDropped() { waiting = [:] }
+
     /// Why a track isn't loading, if one isn't.
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }

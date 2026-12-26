@@ -114,6 +114,8 @@ final class Tunnel {
     }
 
     var isUp: Bool { lastHeard.map { clock() - $0 < Self.timeout } ?? false }
+    /// How long since the other side said anything.
+    var silence: TimeInterval { lastHeard.map { clock() - $0 } ?? .infinity }
     var partialCount: Int { partial.count }
     private var milliseconds: UInt32 { UInt32(truncatingIfNeeded: Int(clock() * 1000)) }
 
