@@ -49,10 +49,11 @@ final class ReadAhead {
     private var forwarded: [NFS.Caller: Forwarded] = [:]
     private var fragments = FragmentBuffer()
     private var database = DatabaseStreams()
-    /// Where paths start on each server, once a deck has shown us.
-    private var roots: [IPv4: Root] = [:]
-    /// The latest path that rekordbox gave out.
-    private var latestPath: [IPv4: [String]] = [:]
+    /// Where paths start, once a deck has shown us. Each deck has to, because
+    /// our requests go out in its name, with its credentials.
+    private var roots: [Pair: Root] = [:]
+    /// The latest path that rekordbox gave each deck.
+    private var told: [Pair: Told] = [:]
     /// Tracks we're finding, by the transaction of the lookup under way.
     private var searches: [UInt32: Search] = [:]
     /// The paths we've looked for lately.
@@ -75,14 +76,15 @@ final class ReadAhead {
         switch call.kind {
         case .mount: // rekordbox may have restarted, and could reuse the same handles.
             for id in files.keys where id.server == route.serverIP { forget(id) }
-            roots[route.serverIP] = nil
-            searched = [:]
+            roots = roots.filter { $0.key.server != route.serverIP }
+            told = told.filter { $0.key.server != route.serverIP }
             searches = searches.filter { $0.value.route.serverIP != route.serverIP }
-            found = found.filter { $0.key.server != route.serverIP }
+            forgetLookups(on: route.serverIP)
             toRekordbox(frame)
         case .lookup(let parent, let name, let header):
-            if roots[route.serverIP] == nil, latestPath[route.serverIP]?.first == name { // Only the first: names can repeat.
-                roots[route.serverIP] = Root(handle: parent, header: header)
+            if let path = told[route.pair], !path.isUsed { // A deck starts with the first folder. Later names can repeat.
+                told[route.pair]?.isUsed = true
+                if roots[route.pair] == nil, path.names.first == name { roots[route.pair] = Root(handle: parent, header: header) }
             }
             if let known = found[Place(server: route.serverIP, parent: parent, name: name)], now - known.since < Self.freshness {
                 packetID &+= 1
@@ -148,10 +150,11 @@ final class ReadAhead {
 
     private func find(_ path: String, _ route: Route, now: TimeInterval) {
         let names = path.split(separator: "/").map(String.init)
-        guard path.hasPrefix("/"), (1 ... 64).contains(names.count), names.allSatisfy({ $0.utf16.count <= 255 }) else { return }
-        latestPath[route.serverIP] = names
+        guard path.hasPrefix("/"), (1 ... 64).contains(names.count),
+              names.allSatisfy({ $0.utf16.count <= 255 && $0 != "." && $0 != ".." }) else { return }
         // Decks ask for the path a few times for each load.
-        guard let root = roots[route.serverIP], searched[path] == nil else { return }
+        if told[route.pair]?.names != names { told[route.pair] = Told(names: names) }
+        guard let root = roots[route.pair], searched[path] == nil else { return }
         searched[path] = now
         look(Search(names: names[...], parent: root.handle, header: root.header, route: route), now: now)
     }
@@ -181,7 +184,10 @@ final class ReadAhead {
         if let known = files[id]?.identity, known != reply.identity { forget(id) }
         let file = files[id] ?? File()
         files[id] = file
-        guard !file.isBroken, now - file.lastRead > 1 else { return } // Not if it's playing.
+        guard now - file.lastRead > 1 else { return } // Not if it's playing.
+        file.isBroken = reply.identity.size > capacity // It's being loaded again, so try again.
+        guard !file.isBroken else { return }
+        file.isOpen = false
         (file.identity, file.attributes, file.route) = (reply.identity, reply.attributes, search.route)
         (file.header, file.cursor, file.lastRead) = (NFS.readHeader(search.header), 0, now)
         file.first = File.opening(size: reply.identity.size)
@@ -195,6 +201,7 @@ final class ReadAhead {
         reads += 1
         let file = files[read.file] ?? File()
         files[read.file] = file
+        file.isOpen = true
         file.route = read.route
         file.header = header
         file.cursor = read.offset / Self.blockSize
@@ -310,7 +317,10 @@ final class ReadAhead {
             fetchMore(now: now)
         } else if let found = NFS.LookupReply(datagram.payload) {
             let id = FileID(server: datagram.source, handle: found.handle)
-            if let known = files[id]?.identity, known != found.identity { forget(id) }
+            if let known = files[id]?.identity, known != found.identity {
+                forget(id)
+                forgetLookups(on: id.server)
+            }
         }
     }
 
@@ -320,9 +330,11 @@ final class ReadAhead {
         guard let file = files[id] else { return }
         if let known = file.identity, known != reply.identity { // It's a different file now.
             let route = file.route, header = file.header, cursor = file.cursor, lastRead = file.lastRead
+            let isOpen = file.isOpen
             forget(id)
+            forgetLookups(on: id.server)
             let fresh = File()
-            (fresh.route, fresh.header, fresh.cursor, fresh.lastRead) = (route, header, cursor, lastRead)
+            (fresh.route, fresh.header, fresh.cursor, fresh.lastRead, fresh.isOpen) = (route, header, cursor, lastRead, isOpen)
             files[id] = fresh
             return
         }
@@ -350,10 +362,17 @@ final class ReadAhead {
     /// Leaves a file to rekordbox from now on.
     private func giveUp(on id: FileID) {
         abandoned += 1
+        // If only we have tried, the deck's own first read may still work.
+        guard files[id]?.isOpen == true else { return forget(id) }
         files[id]?.isBroken = true
         let waiting = held.filter { $0.file == id }
         drop(id)
         waiting.forEach { toRekordbox($0.frame) }
+    }
+
+    private func forgetLookups(on server: IPv4) {
+        searched = [:]
+        found = found.filter { $0.key.server != server }
     }
 
     private func forget(_ id: FileID) {
@@ -392,6 +411,8 @@ final class ReadAhead {
         /// The block that a deck last read from.
         var cursor = 0
         var lastRead = -TimeInterval.infinity
+        /// Whether a deck has read from it since we last found it.
+        var isOpen = false
         /// Whether to leave it to rekordbox.
         var isBroken = false
 
@@ -412,6 +433,16 @@ final class ReadAhead {
             if let block = first.first { return block }
             return (start ..< count).first(where: isMissing) ?? (0 ..< start).first(where: isMissing)
         }
+    }
+
+    private struct Pair: Hashable {
+        let server: IPv4, deck: IPv4
+    }
+
+    private struct Told {
+        let names: [String]
+        /// Whether the deck has looked something up since.
+        var isUsed = false
     }
 
     private struct Root {
@@ -469,6 +500,7 @@ final class ReadAhead {
 
     private struct Route {
         let deck: MAC, deckIP: IPv4, server: MAC, serverIP: IPv4
+        var pair: Pair { Pair(server: serverIP, deck: deckIP) }
 
         init?(_ frame: Bytes, _ udp: UDPPacket) {
             guard let deck = frame.source, let server = frame.destination,
