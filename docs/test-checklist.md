@@ -12,8 +12,9 @@ tab before you disconnect.
 - [ ] Quit ProLink Bridge on the Mac wired to the decks ("this Mac"), then run
       `./app/build.sh` and open `app/dist/ProLink Bridge.app`.
 - [ ] Send `app/dist/ProLink Bridge.zip` to the rekordbox computer and open it there,
-      with **Open Anyway** if macOS blocks it. Use this build on both. An older one can
-      connect, but then rekordbox may drop the decks in part 4.
+      with **Open Anyway** if macOS blocks it. Use this build on both, and on a second
+      rekordbox computer. An older one can connect, but rekordbox may drop the decks in
+      part 4, and with two computers it takes the other one for a deck in part 7.
 - [ ] Do the rest of the setup in the [README](../README.md#use-the-mac-app): Tailscale on
       both, an Ethernet cable from this Mac to the decks' switch, and what each Mac does.
 - [ ] Pick a few MP3s and at least one WAV that you haven't prepared on this Mac before.
@@ -27,7 +28,8 @@ tab before you disconnect.
 - [ ] Do what the menu says until it says **Linked**. It may ask you to turn a deck off
       and on.
 - [ ] Click **LINK** in rekordbox. You can browse its tracks from a deck.
-- [ ] General shows delay, loss, speed and route.
+- [ ] General shows delay, loss, speed and route. Give it a minute or two: each appears once
+      it's known, and loss says **Measuring…** until then.
 - [ ] Load a track from rekordbox, not from a USB stick, on each player and play it. The
       menu and the Set tab name both. Note how long the loads take.
 - [ ] After 30 seconds of playing with its fader up, the track is in the Set tab's
