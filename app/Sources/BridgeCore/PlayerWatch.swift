@@ -94,6 +94,9 @@ struct DatabaseStreams {
     }
 
     struct Item {
+        /// The kind whose text is where a track's file is.
+        static let path: UInt32 = 0
+
         let answer: Answer
         let kind: UInt32
         let id: UInt32

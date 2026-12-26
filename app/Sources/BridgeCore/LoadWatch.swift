@@ -41,7 +41,7 @@ struct LoadWatch {
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
             (waiting, paths, found) = ([:], [:], [])
-        case .lookup(let parent, let name):
+        case .lookup(let parent, let name, _):
             carryOn(with: parent)
             let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
             guard waiting[caller] == nil else { return } // Asking again.

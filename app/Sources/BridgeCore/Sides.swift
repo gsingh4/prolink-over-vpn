@@ -336,7 +336,7 @@ public final class DecksSide: BridgeSide {
     var filter = DeckFilter()
     var dhcp: DHCPServer?
     private var recorder: Recorder?
-    private let readAhead: ReadAhead?
+    let readAhead: ReadAhead?
     /// For tests, which have no router.
     var routerAnswers: () -> Bool = { false }
     var routerCheckInterval: TimeInterval = 30
@@ -349,7 +349,11 @@ public final class DecksSide: BridgeSide {
         recordPath = record
         self.readAhead = readAhead ? ReadAhead() : nil
         super.init()
-        self.readAhead?.toDeck = { [weak self] in self?.writePort($0) }
+        self.readAhead?.toDeck = { [weak self] frame in
+            guard let self else { return }
+            self.loads.fromRekordbox(frame, now: self.clock()) // It may be our own answer, which nothing else has seen.
+            self.writePort(frame)
+        }
         self.readAhead?.toRekordbox = { [weak self] frame in
             if UDPPacket(frame)?.sourcePort == ReadAhead.ownPort { self?.recorder?.add(frame) } // The rest already is.
             self?.tunnel?.send(frame)
