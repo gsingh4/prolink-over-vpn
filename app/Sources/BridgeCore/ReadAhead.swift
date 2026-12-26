@@ -544,10 +544,10 @@ struct FragmentBuffer {
             whole += part
         }
         guard 8 ... 0xFFFF ~= whole.count, let from = whole.uint16(at: 0), let to = whole.uint16(at: 2) else { return (pass, nil) }
-        // Parts of two packets with the same ID could fit together. Nobody asks for that data again once it's kept.
-        guard entry.parts.count == 1 || whole.uint16(at: 6) == 0 || UDPPacket.checksum(whole, source, destination) == 0 else {
-            return (pass, nil)
-        }
+        // Parts of two packets with the same ID could fit together. Nobody asks for that data again once it's kept,
+        // so a checksum has to show that they belong together. It's 0 if the sender left it out.
+        guard entry.parts.count == 1
+                || whole.uint16(at: 6) != 0 && UDPPacket.checksum(whole, source, destination) == 0 else { return (pass, nil) }
         return (pass, Datagram(source: source, destination: destination, sourcePort: from, destinationPort: to,
                                payload: Bytes(whole.dropFirst(8))))
     }
