@@ -19,11 +19,13 @@ struct LoadWatch {
         let name: String
     }
 
-    /// How long rekordbox can take over a lookup. Decks give up after about 4.5 s.
+    /// How long rekordbox can take over a lookup before we say that something is wrong.
     static let patience: TimeInterval = 2.5
+    /// A file found within this still loads. Decks give up after about 4.5 s.
+    static let deckPatience: TimeInterval = 4
     /// How long a request and its answer spend on the way, which isn't rekordbox's fault.
     var roundTrip: TimeInterval = 0
-    /// How long to keep reporting a failure, unless a track loads before that.
+    /// How long to keep reporting a failure, unless the player's next track is found before that.
     static let memory: TimeInterval = 60
 
     /// Each player asks from its own port, even if they're in the same device.
@@ -95,10 +97,10 @@ struct LoadWatch {
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
             found[player, default: []].insert(reply.handle)
-            if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
+            if reply.isFile, !isSlow(lookup, now) || now - lookup.since < Self.deckPatience {
+                hasLoaded(player) // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
+            } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
                 last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
-            } else if reply.isFile { // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
-                hasLoaded(player)
             }
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")

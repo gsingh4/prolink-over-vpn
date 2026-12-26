@@ -30,7 +30,7 @@ Waiting is not a fault. Decks that are off are `working`; decks that need a
 restart are `attention`.
 
 A track that won't load is `attention` even though everything is linked. It
-clears when a track loads, or after a minute.
+clears when rekordbox finds that player's next track, or after a minute.
 
 ## Tokens
 
