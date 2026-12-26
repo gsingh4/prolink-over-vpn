@@ -49,6 +49,39 @@ public struct BridgeStatus: Codable, Equatable {
         }
     }
 
+    /// A player with a track loaded.
+    public struct Player: Codable, Hashable {
+        public let number: Int
+        /// The track's number in its library.
+        public let track: UInt32
+        public let isFromRekordbox: Bool
+        /// Nil if it isn't known, such as for tracks on a USB stick.
+        public let title: String?
+        public let artist: String?
+        public let bpm: Double?
+        public let isPlaying: Bool
+        /// Whether the mixer says it can be heard. Not every mixer does.
+        public let isOnAir: Bool
+
+        public init(number: Int, track: UInt32, isFromRekordbox: Bool = true, title: String?, artist: String? = nil,
+                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false) {
+            self.number = number
+            self.track = track
+            self.isFromRekordbox = isFromRekordbox
+            self.title = title
+            self.artist = artist
+            self.bpm = bpm
+            self.isPlaying = isPlaying
+            self.isOnAir = isOnAir
+        }
+
+        /// The artist and title.
+        public var name: String {
+            guard let title, !title.isEmpty else { return isFromRekordbox ? "Unknown track" : "Track not from rekordbox" }
+            return [artist, title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " – ")
+        }
+    }
+
     /// Whether the two computers are connected.
     public var up: Bool
     /// Whether the bridge can't start until its problem is fixed.
@@ -62,11 +95,13 @@ public struct BridgeStatus: Codable, Equatable {
     /// The other computer's Tailscale address.
     public var peer: String?
     public var devices: [Device]
+    public var players: [Player]
     /// Most important first.
     public var problems: [Problem]
 
     public init(up: Bool, waiting: Bool = false, rtt: Int? = nil, loss: Double? = nil,
-                speed: Int? = nil, peer: String? = nil, devices: [Device] = [], problems: [Problem] = []) {
+                speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
+                problems: [Problem] = []) {
         self.up = up
         self.waiting = waiting
         self.rtt = rtt
@@ -74,6 +109,7 @@ public struct BridgeStatus: Codable, Equatable {
         self.speed = speed
         self.peer = peer
         self.devices = devices
+        self.players = players
         self.problems = problems
     }
 }

@@ -44,7 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildMenu(_ summary: Summary) {
         // Status arrives every second. Replacing the items of an open menu
         // drops the highlight, so only do it when something visible changed.
-        let visible: [AnyHashable] = [summary.title, summary.detail, model.phase.isActive, model.devices]
+        // The tempo changes all the time, so the menu leaves it out.
+        let players = model.players.map { ["\($0.number)  \($0.name)", $0.symbol] }
+        let visible: [AnyHashable] = [summary.title, summary.detail, model.phase.isActive, model.devices, players]
         guard visible != shown else { return }
         shown = visible
 
@@ -58,6 +60,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             items += model.devices.map { device in
                 let item = NSMenuItem(title: device.name, action: nil, keyEquivalent: "")
                 item.image = NSImage(systemSymbolName: device.kind.symbol, accessibilityDescription: nil)
+                item.isEnabled = false
+                return item
+            }
+            items.append(.separator())
+        }
+        if !players.isEmpty {
+            items += players.map { player in
+                let name = player[0].count > Size.menuName ? player[0].prefix(Size.menuName) + "…" : player[0]
+                let item = NSMenuItem(title: String(name), action: nil, keyEquivalent: "")
+                item.image = NSImage(systemSymbolName: player[1], accessibilityDescription: nil)
                 item.isEnabled = false
                 return item
             }

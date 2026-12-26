@@ -108,6 +108,18 @@ update, copy `prolink_bridge.py` over, stop the old bridge, and start it again.
 Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
 36 ms round trip. The Windows side has not been tried.
 
+## Now playing and set history
+
+The app's menu shows the track on each deck, and the Set tab in Settings adds the
+tempo and a tracklist that you can copy or export. A track is added once the
+crowd has heard it for 30 seconds, going by the mixer's faders. With a mixer
+that doesn't report those, playing is enough. An hour's pause starts a new set.
+
+- The bridge only knows the names of tracks from rekordbox, not from a USB stick.
+- It only sees what happens while it's connected.
+- The history stays on this Mac, in
+  `~/Library/Application Support/com.gsingh4.prolink-bridge/history.json`.
+
 ## Track loading speed
 
 Tracks are read from the remote computer as you load them, so its **upload**

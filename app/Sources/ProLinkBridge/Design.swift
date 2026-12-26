@@ -21,6 +21,9 @@ enum Size {
     static let menuInset: CGFloat = 14
     static let settingsWidth: CGFloat = 480
     static let activityHeight: CGFloat = 320
+    static let setHeight: CGFloat = 400
+    /// Characters of a track's name in the menu, so a long one doesn't widen it.
+    static let menuName = 38
 }
 
 extension Font {

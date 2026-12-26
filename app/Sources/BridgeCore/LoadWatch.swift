@@ -143,7 +143,6 @@ struct LoadWatch {
 
     /// Safe to show: names come from the network.
     private static func readable(_ name: String) -> String {
-        String(String.UnicodeScalarView(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
-            .replacingOccurrences(of: "/", with: ":")
+        name.withoutControlCharacters.replacingOccurrences(of: "/", with: ":")
     }
 }

@@ -148,6 +148,9 @@ final class SideTests: XCTestCase {
             rekordbox(NFSSample.failed(2, 2))
             XCTAssertEqual(side.loadProblems().map(\.code), [.missingDrive])
             XCTAssertEqual(side.loadProblems()[0].name, "Music SSD")
+            rekordbox(DatabaseSample.segment(DatabaseSample.item(1, 0x04, 5, "Title"), at: 0))
+            deck(DatabaseSample.status(1, track: 5))
+            XCTAssertEqual(side.players.current(now: now).map(\.name), ["Title"])
         }
     }
 
