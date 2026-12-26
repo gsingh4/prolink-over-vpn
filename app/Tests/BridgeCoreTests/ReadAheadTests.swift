@@ -789,7 +789,7 @@ final class ReadAheadTests: XCTestCase {
 
     /// By then all of the old one can be here, so no reply to our own requests would show it.
     func testAFileReplacedBeforeTheDeckOpensItIsNoticed() throws {
-        for (size, handle) in [(300_000, UInt8(2)), (3_000_000, 2), (300_000, 3)] { // It may get another handle.
+        for (size, handle) in [(300_000, UInt8(2)), (3_000_000, 2), (300_000, 3), (3_000_000, 3)] { // It may get another handle.
             let songs = [track(1, size: 300_000), track(2, size: size, salt: 5)], readAhead = ReadAhead()
             let session = library(songs, readAhead), changed = track(handle, size: size, modified: 9, salt: 50)
             session.after(1) {
@@ -800,7 +800,22 @@ final class ReadAheadTests: XCTestCase {
             load(changed, 1, session, port: 40001) // The simulation checks that the deck gets only new data.
             XCTAssertNotNil(session.finished[40001])
             XCTAssertGreaterThan(try XCTUnwrap(readAhead.progress(of: 1)), 0)
+            XCTAssertLessThanOrEqual(readAhead.cachedBytes, 300_000 + size) // Nothing is left of the old one.
         }
+    }
+
+    /// Another player may still have the old one, so what is here of it stays.
+    func testAReplacedFileThatIsPlayingStays() {
+        let songs = [track(1, size: 300_000), track(2, size: 300_000, salt: 5)], readAhead = ReadAhead()
+        let session = library(songs, readAhead), changed = track(3, size: 300_000, modified: 9, salt: 50)
+        load(songs[1], 1, session, port: 40001)
+        session.tracks[changed.handle] = changed
+        session.folders[Self.folder]?["Söng 1"] = changed.handle
+        load(changed, 1, session, port: 40002)
+        let answered = readAhead.answered
+        session.read(wholeTrack(songs[1]), port: 40001)
+        session.run()
+        XCTAssertEqual(readAhead.answered - answered, wholeTrack(songs[1]).count)
     }
 
     /// Such as a new export of the same track, just after trying the old one.

@@ -112,7 +112,7 @@ final class ReadAhead {
                                     Bytes(call.transaction) + known.reply.dropFirst(4), id: packetID).forEach(toDeck)
                 return
             }
-            forwarded[caller] = Forwarded(call: .lookup(way), since: now)
+            forwarded[caller] = Forwarded(call: .lookup(place, way), since: now)
             toRekordbox(frame)
         case .read(let handle, let offset, let count, let header):
             let read = Read(caller: caller, route: route, file: FileID(server: route.serverIP, handle: handle),
@@ -240,6 +240,7 @@ final class ReadAhead {
         }
         let file = files[id] ?? File()
         files[id] = file
+        file.place = Place(server: server, parent: search.parent, name: name)
         remember(search.location, id)
         guard now - file.lastRead > 1 else { return } // Not if it's playing.
         file.isBroken = reply.identity.size > capacity // It's being loaded again, so try again.
@@ -375,10 +376,11 @@ final class ReadAhead {
             store(reply, in: read.file, at: read.offset)
             answerHeld()
             fetchMore(now: now)
-        case .lookup(let way):
+        case .lookup(let place, let way):
             guard let found = NFS.LookupReply(datagram.payload) else { return }
             let id = FileID(server: datagram.source, handle: found.handle)
             deckFound(way, id, Pair(server: datagram.source, deck: datagram.destination))
+            forgetReplaced(by: id, at: place)
             guard let file = files[id], let known = file.identity else { return }
             if known != found.identity {
                 forget(id)
@@ -444,6 +446,11 @@ final class ReadAhead {
         found = found.filter { $0.key.server != server }
     }
 
+    /// There is another file with this name now. The old one would only hold up the new one, unless a deck still has it.
+    private func forgetReplaced(by id: FileID, at place: Place) {
+        for (old, file) in files where old != id && file.place == place && !file.isOpen { forget(old) }
+    }
+
     private func forget(_ id: FileID) {
         let waiting = held.filter { $0.file == id }
         drop(id)
@@ -482,6 +489,8 @@ final class ReadAhead {
         var lastRead = -TimeInterval.infinity
         /// Whether a deck has read from it since we last found it.
         var isOpen = false
+        /// Where the head start found it.
+        var place: Place?
         /// Whether to leave it to rekordbox.
         var isBroken = false
 
@@ -574,8 +583,8 @@ final class ReadAhead {
     private struct Forwarded {
         enum Call {
             case read(Read)
-            /// The way to what the deck looks up.
-            case lookup([String])
+            /// What the deck looks up, and the way to it.
+            case lookup(Place, [String])
         }
 
         let call: Call
