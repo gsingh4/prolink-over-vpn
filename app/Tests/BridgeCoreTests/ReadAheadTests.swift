@@ -1813,8 +1813,8 @@ final class RecordedLoadTests: XCTestCase {
             XCTAssertEqual(NFS.readReply(id, attributes: reply.attributes, reply.data), exchange.reply)
             if exchange.frames.count == 6, compared < 200 {
                 let first = exchange.frames[0]
-                XCTAssertEqual(UDPPacket.fragments(from: first.source!, IPv4(first.bytes(at: 26, count: 4))!, NFS.port,
-                                                   to: first.destination!, IPv4(first.bytes(at: 30, count: 4))!,
+                XCTAssertEqual(UDPPacket.fragments(from: first.source!, first.sourceIP!, NFS.port,
+                                                   to: first.destination!, first.destinationIP!,
                                                    exchange.port, exchange.reply, id: first.uint16(at: 18)!), exchange.frames)
                 compared += 1
             }

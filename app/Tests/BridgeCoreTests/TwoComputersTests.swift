@@ -288,7 +288,6 @@ final class TwoComputersTests: LoopbackTestCase {
         readAhead.store?.reserve = 0
         var sent: [Bytes] = [], gone: IPv4?
         readAhead.toRekordbox = { if UDPPacket($0)?.sourcePort == ReadAhead.ownPort { sent.append($0) } }
-        func destination(_ frame: Bytes) -> IPv4? { IPv4(frame.bytes(at: 30, count: 4)) }
         readAhead.isReachable = { $0 != gone }
         readAhead.computers = { 2 }
         for index in 0 ..< 2 {
@@ -296,14 +295,14 @@ final class TwoComputersTests: LoopbackTestCase {
             readAhead.fromRekordbox(from(index, DatabaseSample.segment(path, at: 0)), now: 0)
             readAhead.fromDeck(to(index, NFSSample.lookup(1, in: NFSSample.root, "Music")), now: 0)
         }
-        XCTAssertEqual(Set(sent.compactMap(destination)), Set(addresses))
+        XCTAssertEqual(Set(sent.compactMap(\.destinationIP)), Set(addresses))
         func ask(_ time: TimeInterval) -> [Bytes] {
             sent = []
             readAhead.tick(now: time)
             return sent
         }
         gone = addresses[0]
-        XCTAssertEqual(Set(ask(1).compactMap(destination)), [addresses[1]]) // No retries are wasted on the other.
+        XCTAssertEqual(Set(ask(1).compactMap(\.destinationIP)), [addresses[1]]) // No retries are wasted on the other.
         gone = nil
         readAhead.prepare(["/Else"])
         var asked: [IPv4] = [], time: TimeInterval = 20 // After the searches for the loads have ended.
@@ -311,7 +310,7 @@ final class TwoComputersTests: LoopbackTestCase {
         for _ in 0 ..< 2 {
             time += 5
             let call = try XCTUnwrap(ask(time).last), transaction = try XCTUnwrap(UDPPacket(call)?.payload.uint32(at: 0))
-            let server = try XCTUnwrap(destination(call)), index = try XCTUnwrap(addresses.firstIndex(of: server))
+            let server = try XCTUnwrap(call.destinationIP), index = try XCTUnwrap(addresses.firstIndex(of: server))
             asked.append(server)
             readAhead.fromRekordbox(from(index, NFSSample.failed(transaction, 2, port: ReadAhead.ownPort)), now: time)
         }
@@ -377,7 +376,7 @@ final class TwoComputersTests: LoopbackTestCase {
 
         private func answer(_ frame: Bytes) {
             guard let udp = UDPPacket(frame), udp.sourcePort == ReadAhead.ownPort, let call = NFS.Call(udp.payload),
-                  let server = IPv4(frame.bytes(at: 30, count: 4)), let index = addresses.firstIndex(of: server),
+                  let server = frame.destinationIP, let index = addresses.firstIndex(of: server),
                   !gone.contains(index), !closed.contains(index) else { return }
             let reply: Bytes
             switch call.kind {

@@ -42,7 +42,7 @@ struct PlayerWatch {
             if let old = servers.updateValue(udp.source, forKey: number), old != udp.source { known.remove(old) }
             known.insert(udp.source)
         }
-        guard let server = IPv4(frame.bytes(at: 26, count: 4)) else { return }
+        guard let server = frame.sourceIP else { return }
         for item in streams.items(in: frame) {
             known.insert(server)
             let id = TrackID(server: server, number: item.id)
