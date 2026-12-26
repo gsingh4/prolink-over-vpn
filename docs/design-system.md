@@ -63,7 +63,7 @@ these, not literal values.
 | `MenuHeader` | First item in the menu | A `StatusSummary` aligned with the menu's text. |
 | `DeviceList` | Decks and rekordbox that have joined | Name and address. |
 | `LinkDetails` | Delay, loss, speed and route | Plain facts, never a warning. Hidden until the computers are connected. |
-| `PlayerRow` | What a player has loaded | Playing or paused, track, tempo and, when loading ahead, how much is here. Read by VoiceOver as one item. |
+| `PlayerRow` | What a player has loaded | Playing or paused, track, how much is here when loading ahead, and tempo. Read by VoiceOver as one item. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
 
 ## Settings window

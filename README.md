@@ -156,13 +156,14 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
 them. Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7
 times faster. Tracks were also ready to play 1.5 to 1.8 seconds after rekordbox
 said where they are, instead of 3.5 to 5, because the bridge starts fetching a
-track while the deck is still asking for its artwork and waveform. The first load
-after connecting gets little of that head start. It has not been tried with real
-decks yet.
+track while the deck is still asking for its artwork and waveform. For the
+first load after connecting, the bridge can only start once the deck opens the first
+folder, so that one gains less. It has not been tried with real decks yet.
 
 Turn on **Load tracks ahead** in Settings on the Mac wired to the decks. The Set tab
-then shows how much of each loaded track has arrived. If tracks fail to load, turn
-it off and reconnect. In a terminal, use `--read-ahead`:
+then shows how much of each loaded track has arrived. If it stops showing that for a
+track, the deck gets the rest from rekordbox, as it does without this. If tracks fail
+to load, turn it off and reconnect. In a terminal, use `--read-ahead`:
 
 ```bash
 ./app/build.sh

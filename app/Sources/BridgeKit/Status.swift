@@ -117,6 +117,6 @@ public struct Summary: Equatable {
 extension BridgeStatus.Player {
     /// How much of the track has been fetched, or nil if it isn't fetched ahead.
     public var fetchedText: String? {
-        fetched.map { $0 >= 1 ? "Fully loaded" : "\(Int($0 * 100))% here" }
+        fetched.map { $0 >= 1 ? "Fully loaded" : $0 > 0 ? "\(Int($0 * 100))% here" : "0% here" }
     }
 }
