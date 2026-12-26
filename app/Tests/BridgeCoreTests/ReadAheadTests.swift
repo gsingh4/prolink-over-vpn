@@ -456,7 +456,7 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertNil(readAhead.progress(of: 1))
     }
 
-    func testStopsFetchingATrackThatIsNoLongerLoaded() {
+    func testStopsFetchingSoonAfterTheLastReadUnlessLoaded() {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
         let readAhead = ReadAhead(), session = library(songs, readAhead)
         session.upload = 60_000
