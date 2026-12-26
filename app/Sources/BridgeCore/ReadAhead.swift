@@ -23,8 +23,8 @@ final class ReadAhead {
     static let mostRequests = 16.0, fewestRequests = 2.0
     /// How long a track is still fetched after a deck last read it.
     static let interest: TimeInterval = 10
-    /// How long to answer lookups from memory. Files can change, so not for
-    /// long, and only once for the file itself: the next load asks again.
+    /// How long to answer lookups of folders from memory. rekordbox answers the
+    /// one for the file itself, because that shows if it has been replaced.
     static let freshness: TimeInterval = 10
 
     var toDeck: (Bytes) -> Void = { _ in }
@@ -59,7 +59,7 @@ final class ReadAhead {
     private var searches: [UInt32: Search] = [:]
     /// The paths we've looked for lately.
     private var searched: [String: TimeInterval] = [:]
-    /// What our own lookups found.
+    /// The folders that our own lookups found.
     private var found: [Place: Found] = [:]
     private var transaction = UInt32.random(in: 0 ... .max)
     private var packetID = UInt16.random(in: 0 ... .max)
@@ -89,10 +89,6 @@ final class ReadAhead {
             }
             let place = Place(server: route.serverIP, parent: parent, name: name)
             if let known = found[place], now - known.since < Self.freshness {
-                if let reply = NFS.LookupReply(known.reply), let file = files[FileID(server: route.serverIP, handle: reply.handle)] {
-                    file.isBroken = reply.identity.size > capacity // It's being loaded again, so try again.
-                    found[place] = nil
-                }
                 packetID &+= 1
                 UDPPacket.fragments(from: route.server, route.serverIP, NFS.port, to: route.deck, route.deckIP, caller.port,
                                     Bytes(call.transaction) + known.reply.dropFirst(4), id: packetID).forEach(toDeck)
@@ -108,7 +104,7 @@ final class ReadAhead {
     }
 
     func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
-        for item in database.items(in: frame) where item.kind == DatabaseStreams.Item.path {
+        for item in database.items(in: frame) where item.isPath {
             if let route = Route(reply: frame) { find(item.text, route, now: now) }
         }
         let result = fragments.add(frame, now: now, isOurs: { $0 == NFS.port && $1 == Self.ownPort })
@@ -181,16 +177,17 @@ final class ReadAhead {
         // If it can't be found, the deck will hear that from rekordbox itself.
         guard let name = search.names.first, let reply = NFS.LookupReply(payload) else { return }
         let server = search.route.serverIP
-        found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
         var next = search
         (next.names, next.parent, next.attempt) = (search.names.dropFirst(), reply.handle, 0)
-        if !next.names.isEmpty { return look(next, now: now) }
+        if !next.names.isEmpty {
+            found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
+            return look(next, now: now)
+        }
 
         let id = FileID(server: server, handle: reply.handle)
         if let known = files[id]?.identity, known != reply.identity {
             forget(id)
             forgetLookups(on: server) // Another name may still stand for what this was.
-            found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
         }
         let file = files[id] ?? File()
         files[id] = file
