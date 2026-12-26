@@ -5,6 +5,8 @@ public struct Options: Equatable {
         case rehearse
         case rekordbox
         case decks(to: String, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool)
+        /// For the app; see Helper.
+        case serve(user: UInt32), installHelper(user: UInt32), removeHelper
     }
 
     public var action: Action
@@ -17,6 +19,7 @@ public struct Options: Equatable {
            prolink-bridge decks --to NAME [--interface enN] [--dhcp [on|auto]] [--record FILE]
                                 [--read-ahead]
            prolink-bridge rehearse
+           prolink-bridge remove-helper
 
     rekordbox         run on the computer with rekordbox
     decks             run on the Mac wired to the decks
@@ -28,13 +31,25 @@ public struct Options: Equatable {
                       (without the answers that --read-ahead gives itself)
       --read-ahead    experimental: fetch tracks before the decks ask for them
     rehearse          try the bridge on this Mac with a simulated CDJ
+    remove-helper     remove what lets the app connect without a password
     """
+
+    /// What the app may ask of the helper. That runs as root for whoever can
+    /// open its socket, so it doesn't take paths, or anything but a bridge.
+    public init(request: [String]) throws {
+        try self.init(request)
+        switch action {
+        case .rekordbox where statusSocket == nil, .decks(_, _, _, nil, _) where statusSocket == nil: break
+        default: throw BridgeError("The helper only starts the bridge.")
+        }
+    }
 
     public init(_ arguments: [String]) throws {
         var rest = arguments[...], values: [String: String] = [:]
         let command = rest.popFirst()
         let allowed: Set<String> = command == "decks"
-            ? ["--to", "--interface", "--dhcp", "--record", "--read-ahead", "--status-socket"] : ["--status-socket"]
+            ? ["--to", "--interface", "--dhcp", "--record", "--read-ahead", "--status-socket"]
+            : ["serve", "install-helper"].contains(command) ? ["--user"] : ["--status-socket"]
         while let option = rest.popFirst() {
             if option == "--help" || option == "-h" {
                 action = .help
@@ -66,6 +81,11 @@ public struct Options: Equatable {
             if case .some(nil) = mode { throw BridgeError("--dhcp can be on or auto.") }
             action = .decks(to: peer, interface: values["--interface"], dhcp: mode ?? nil, record: values["--record"],
                             readAhead: values["--read-ahead"] != nil)
+        case "serve", "install-helper":
+            guard let user = values["--user"].flatMap(UInt32.init) else { throw BridgeError("--user needs a user ID.") }
+            action = command == "serve" ? .serve(user: user) : .installHelper(user: user)
+        case "remove-helper":
+            action = .removeHelper
         default:
             throw BridgeError("Say which side this is: rekordbox or decks. Try --help.")
         }

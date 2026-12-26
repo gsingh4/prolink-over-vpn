@@ -36,6 +36,17 @@ Xcode installed:
 4. Click **Connect** on both. macOS asks for your password each time, because
    the bridge needs admin rights to use the network adapter.
 
+To skip the password, turn on **Connect without a password** in Settings. macOS asks
+for it once more, to install a helper that starts the bridge for you. It asks again
+after an app update. The helper only starts the bridge, and only for your user
+account, but any app you run could ask it to. Turn the setting off to remove it, or
+use a terminal if the app is gone:
+
+```bash
+sudo launchctl bootout system/com.gsingh4.prolink-bridge.helper
+sudo rm /Library/LaunchDaemons/com.gsingh4.prolink-bridge.helper.plist /Library/PrivilegedHelperTools/com.gsingh4.prolink-bridge.helper
+```
+
 The menu then says what to do next, until it says **Linked**. Disconnecting or
 quitting the app stops the bridge.
 

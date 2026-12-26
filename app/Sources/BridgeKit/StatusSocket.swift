@@ -20,10 +20,30 @@ public final class StatusSocket {
         }
     }
 
+    /// Has the helper start a bridge, which reports back over the same connection.
+    public init(helper: String, arguments: [String]) throws {
+        (path, listener) = ("", -1)
+        let connection = socket(AF_UNIX, SOCK_STREAM, 0)
+        Self.prepare(connection)
+        let request = try JSONEncoder().encode(arguments) + [0x0A]
+        guard UnixSocket.withAddress(helper, { connect(connection, $0, $1) }) == 0,
+              request.withUnsafeBytes({ write(connection, $0.baseAddress, $0.count) }) == request.count else {
+            Darwin.close(connection)
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        client = connection
+    }
+
+    private static func prepare(_ connection: Int32) {
+        var on: Int32 = 1, patience = timeval(tv_sec: 0, tv_usec: 100_000)
+        setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     /// Waits for the bridge until closed. Calls back on the main queue.
     public func start(onMessage: @escaping (BridgeMessage) -> Void, onClose: @escaping () -> Void) {
         Thread.detachNewThread { [self] in
-            if waitForBridge() { readLines { message in DispatchQueue.main.async { onMessage(message) } } }
+            if listener < 0 || waitForBridge() { readLines { message in DispatchQueue.main.async { onMessage(message) } } }
             close()
             DispatchQueue.main.async { onClose() }
         }
@@ -57,7 +77,7 @@ public final class StatusSocket {
         if client >= 0 { shutdown(client, SHUT_RDWR) }
         guard !closed else { return }
         closed = true
-        unlink(path)
+        if !path.isEmpty { unlink(path) }
     }
 
     private var isClosed: Bool {
@@ -72,9 +92,7 @@ public final class StatusSocket {
             var descriptor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
             guard poll(&descriptor, 1, 200) > 0 else { continue }
             let accepted = accept(listener, nil, nil)
-            var on: Int32 = 1, patience = timeval(tv_sec: 0, tv_usec: 100_000)
-            setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-            setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+            Self.prepare(accepted)
             lock.lock()
             client = accepted
             lock.unlock()

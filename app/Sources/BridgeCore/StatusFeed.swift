@@ -18,6 +18,13 @@ public final class StatusFeed {
         }
     }
 
+    /// For a connection that the app opened.
+    public init(connection: Int32) {
+        descriptor = connection
+        var on: Int32 = 1
+        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
     deinit { close(descriptor) }
 
     /// What to do with commands from the app. Called on another thread.

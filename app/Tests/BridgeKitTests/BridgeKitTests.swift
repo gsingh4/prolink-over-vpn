@@ -413,12 +413,71 @@ final class BridgeTests: XCTestCase {
         wait(bridge) { if case .failed = $0 { return true } else { return false } }
     }
 
-    func testLauncherScriptCompilesAndQuotesArguments() throws {
-        let quoting = AdminLauncher.source.replacingOccurrences(
-            of: #"do shell script .*"#, with: "return command", options: .regularExpression)
-        let output = try Command.output("/usr/bin/osascript", ["-e", quoting, "a b", "x'; rm -rf y"])
-        XCTAssertEqual(String(decoding: output, as: UTF8.self), "'a b' 'x'\\''; rm -rf y' \n")
-        let compiled = NSTemporaryDirectory() + "launcher.scpt"
-        try Command.output("/usr/bin/osacompile", ["-o", compiled, "-e", AdminLauncher.source])
+    func testLauncherScriptsCompileAndQuoteArguments() throws {
+        for source in [AdminLauncher.bridge, AdminLauncher.helper] {
+            let quoting = source.replacingOccurrences(of: #"do shell script .*"#, with: "return command", options: .regularExpression)
+            let output = try Command.output("/usr/bin/osascript", ["-e", quoting, "a b", "x'; rm -rf y"])
+            XCTAssertEqual(String(decoding: output, as: UTF8.self), "'a b' 'x'\\''; rm -rf y' \n")
+            let compiled = NSTemporaryDirectory() + "launcher.scpt"
+            try Command.output("/usr/bin/osacompile", ["-o", compiled, "-e", source])
+        }
+    }
+
+    // MARK: - Helper
+
+    /// Stands in for launchd: runs the real program with each connection as its standard input.
+    private func serve(at path: String, user: uid_t = getuid()) throws -> Int32 {
+        let program = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("prolink-bridge")
+        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertEqual(UnixSocket.withAddress(path) { Darwin.bind(listener, $0, $1) }, 0)
+        XCTAssertEqual(listen(listener, 1), 0)
+        Thread.detachNewThread {
+            let connection = accept(listener, nil, nil), process = Process()
+            guard connection >= 0 else { return }
+            let handle = FileHandle(fileDescriptor: connection, closeOnDealloc: true)
+            process.executableURL = program
+            process.arguments = ["serve", "--user", "\(user)"]
+            (process.standardInput, process.standardOutput, process.standardError) = (handle, handle, handle)
+            try? process.run()
+            process.waitUntilExit()
+        }
+        return listener
+    }
+
+    func testHelperStartsTheBridgeWithoutAPassword() throws {
+        let path = NSTemporaryDirectory() + "helper-\(UInt32.random(in: 0 ... .max)).sock"
+        let listener = try serve(at: path)
+        defer { close(listener); unlink(path) }
+        let bridge = Bridge(timeout: 10, helper: { path }) { _, _ in XCTFail("asked for a password") }
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        XCTAssertFalse(bridge.asksPassword)
+        wait(bridge) { !$0.isActive }
+        // As far as it gets without root, which shows that the request and the answer arrived.
+        guard case .failed(let message) = bridge.phase else { return XCTFail("\(bridge.phase)") }
+        XCTAssertTrue(message.contains("Run this with sudo"), message)
+    }
+
+    func testAsksForAPasswordIfTheHelperIsGone() {
+        var arguments: [String] = []
+        let bridge = Bridge(helper: { "/nowhere.sock" }) { arguments = $0; $1(.cancelled) }
+        bridge.connect(BridgeSettings(role: .rekordbox))
+        XCTAssertTrue(bridge.asksPassword)
+        XCTAssertEqual(arguments.dropLast(), ["rekordbox", "--status-socket"])
+    }
+
+    func testHelperRefusesOtherUsersAndOtherRequests() throws {
+        for (user, arguments, problem) in [(getuid() + 1, ["rekordbox"], nil), (getuid(), ["rehearse"], "only starts the bridge"),
+                                           (getuid(), ["decks", "--to", "x", "--record", "/etc/x"], "only starts the bridge")] {
+            let path = NSTemporaryDirectory() + "helper-\(UInt32.random(in: 0 ... .max)).sock"
+            let listener = try serve(at: path, user: user), closed = expectation(description: "closed")
+            defer { close(listener); unlink(path) }
+            var messages: [BridgeMessage] = []
+            let socket = try StatusSocket(helper: path, arguments: arguments)
+            socket.start(onMessage: { messages.append($0) }, onClose: { closed.fulfill() })
+            wait(for: [closed], timeout: 10)
+            guard let problem else { XCTAssertEqual(messages.count, 0); continue }
+            guard case .error(let text)? = messages.first else { XCTFail("\(messages)"); continue }
+            XCTAssertTrue(text.contains(problem), text)
+        }
     }
 }
