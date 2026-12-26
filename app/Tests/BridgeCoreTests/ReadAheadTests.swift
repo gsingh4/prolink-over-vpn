@@ -321,6 +321,110 @@ final class ReadAheadTests: XCTestCase {
         }
     }
 
+    /// A deck only learns a handle from a lookup, so one that reads without looking
+    /// up again still wants the track it loaded, whatever rekordbox now calls that.
+    func testAHandleStillMeansTheTrackTheDeckLookedUp() {
+        let old = track(1, size: 400_000), new = track(1, size: 400_000, modified: 2, salt: 77)
+        let session = simulation([old])
+        session.read(wholeTrack(old), port: 40000)
+        session.run()
+        session.tracks[new.handle] = new
+        session.onReply = { step, reply in
+            XCTAssertEqual(reply.data, Bytes(old.content[step.offset ..< min(step.offset + step.count, old.content.count)]))
+        }
+        session.read(wholeTrack(old), port: 40000)
+        session.run()
+    }
+
+    /// macOS can hold up a lookup until someone answers a question on its screen. The
+    /// deck goes by the reply whenever it comes, even if its call wasn't noticed here.
+    func testNoticesEveryLookupReply() {
+        let old = track(1, size: 400_000), new = track(1, size: 400_000, modified: 2, salt: 77)
+        for delay in [nil, 120, 3600] as [TimeInterval?] {
+            let readAhead = ReadAhead(), session = simulation([old], readAhead: readAhead)
+            session.read(wholeTrack(old), port: 40000)
+            session.run()
+            let send = readAhead.toRekordbox, toDeck = readAhead.toDeck
+            (readAhead.toRekordbox, readAhead.toDeck) = ({ _ in }, { _ in })
+            if let delay {
+                readAhead.fromDeck(lookupCall(transaction: 5), now: session.now)
+                readAhead.tick(now: session.now + delay)
+            }
+            readAhead.fromRekordbox(lookupReply(new, transaction: 5), now: session.now + (delay ?? 0))
+            (readAhead.toRekordbox, readAhead.toDeck) = (send, toDeck)
+            session.tracks[new.handle] = new
+            session.read(wholeTrack(new), port: 40001) // Checks that it gets the new one's data.
+            session.run()
+        }
+    }
+
+    /// Options go after the addresses, so those stay where they are.
+    func testUnderstandsLongerIPHeaders() {
+        let song = track(1, size: 100_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.read(wholeTrack(song), port: 40000)
+        session.run()
+        var frame = UDPPacket.build(from: Sample.deck, LinkSimulation.deck.ip, 40000, to: Sample.remote, LinkSimulation.server.ip,
+                                    NFS.port, NFS.readCall(5, header: LinkSimulation.header, song.handle, offset: 0, count: 8192))
+        frame.insert(contentsOf: [1, 1, 1, 0], at: 34)
+        frame[14] = 0x46
+        frame.overwrite(at: 16, with: Bytes(UInt16(frame.count - 14)))
+        var buffer = FragmentBuffer(), reply: Datagram?
+        readAhead.toRekordbox = { _ in XCTFail("not recognised as the same server's track") }
+        readAhead.toDeck = { reply = buffer.add($0, now: 0, isOurs: { _, _ in false }).complete ?? reply }
+        readAhead.fromDeck(frame, now: session.now)
+        XCTAssertEqual(reply?.source, LinkSimulation.server.ip)
+        XCTAssertEqual(reply?.destination, LinkSimulation.deck.ip)
+        XCTAssertEqual(reply.flatMap { NFS.ReadReply($0.payload) }?.data, Bytes(song.content[..<8192]))
+    }
+
+    func testLoadingATrackAgainGivesItAnotherChance() {
+        let song = track(1, size: 400_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.after(0.1) { session.isFailing = true }
+        session.after(0.6) { session.isFailing = false }
+        session.read(wholeTrack(song), port: 40000)
+        session.run()
+        XCTAssertEqual(readAhead.abandoned, 1)
+        let answered = readAhead.answered
+        let send = readAhead.toRekordbox, toDeck = readAhead.toDeck
+        (readAhead.toRekordbox, readAhead.toDeck) = ({ _ in }, { _ in })
+        readAhead.fromDeck(lookupCall(transaction: 5), now: session.now)
+        readAhead.fromRekordbox(lookupReply(song, transaction: 5), now: session.now)
+        (readAhead.toRekordbox, readAhead.toDeck) = (send, toDeck)
+        session.read(wholeTrack(song), port: 40001)
+        session.run()
+        XCTAssertGreaterThan(readAhead.answered - answered, wholeTrack(song).count - 10)
+    }
+
+    func testLeavesATrackThatIsTooBigToRekordbox() {
+        let huge = track(1, size: 900_000), readAhead = ReadAhead(), session = simulation([huge], readAhead: readAhead)
+        readAhead.capacity = 700_000
+        for (port, transaction) in [(UInt16(40000), UInt32(5)), (40001, 6)] {
+            session.read(wholeTrack(huge), port: port)
+            session.run()
+            XCTAssertEqual(readAhead.answered, 0) // So no read ever waits here for a piece that gets dropped.
+            XCTAssertEqual(readAhead.cachedBytes, 0)
+            let send = readAhead.toRekordbox, toDeck = readAhead.toDeck
+            (readAhead.toRekordbox, readAhead.toDeck) = ({ _ in }, { _ in })
+            readAhead.fromDeck(lookupCall(transaction: transaction), now: session.now)
+            readAhead.fromRekordbox(lookupReply(huge, transaction: transaction), now: session.now)
+            (readAhead.toRekordbox, readAhead.toDeck) = (send, toDeck)
+        }
+        XCTAssertEqual(session.readsAtServer, 2 * wholeTrack(huge).count)
+    }
+
+    func testOnlyAnswersReadsSentToTheFileServer() {
+        let song = track(1, size: 100_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.read(wholeTrack(song), port: 40000)
+        session.run()
+        var passed: [Bytes] = []
+        readAhead.toRekordbox = { passed.append($0) }
+        readAhead.toDeck = { _ in XCTFail("answered another service's traffic") }
+        let frame = UDPPacket.build(from: Sample.deck, LinkSimulation.deck.ip, 40000, to: Sample.remote, LinkSimulation.server.ip,
+                                    2050, NFS.readCall(5, header: LinkSimulation.header, song.handle, offset: 0, count: 8192))
+        readAhead.fromDeck(frame, now: session.now)
+        XCTAssertEqual(passed, [frame])
+    }
+
     func testLookingUpTheSameTrackAgainKeepsIt() {
         let song = track(1, size: 400_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
         session.read(wholeTrack(song), port: 40000)
@@ -1295,10 +1399,10 @@ final class ReadAheadTests: XCTestCase {
             readAhead.fromRekordbox(frame, now: 0)
         }
 
-        func look(_ deck: IPv4, _ parent: Bytes, _ name: String, stamp: UInt8 = 1) {
+        func look(_ deck: IPv4, _ parent: Bytes, _ name: String, stamp: UInt8 = 1, port: UInt16 = NFS.port) {
             transaction += 1
             let call = NFS.lookupCall(transaction, header: Self.header(stamp), parent, name)
-            readAhead.fromDeck(UDPPacket.build(from: Sample.deck, deck, 40000, to: Sample.remote, NFSSample.serverIP, NFS.port, call),
+            readAhead.fromDeck(UDPPacket.build(from: Sample.deck, deck, 40000, to: Sample.remote, NFSSample.serverIP, port, call),
                                now: 0)
         }
 
@@ -1329,6 +1433,17 @@ final class ReadAheadTests: XCTestCase {
             for name in lookups { decks.look(NFSSample.deckIP, lookups.count == 1 ? NFSSample.root : Self.folder, name) }
             decks.tell(NFSSample.deckIP, "/Music/c")
             XCTAssertEqual(decks.sent.count, lookups.count == 1 ? 2 : 0) // For a and c.
+        }
+    }
+
+    /// Something else on that computer may be asked in the same way.
+    func testLookupsElsewhereDoNotCount() {
+        let decks = TwoDecks()
+        for port in [NFS.port + 1, NFS.port] {
+            decks.tell(NFSSample.deckIP, "/Music/a")
+            decks.look(NFSSample.deckIP, NFSSample.root, "Music", port: port)
+            decks.tell(NFSSample.deckIP, "/Music/\(port)")
+            XCTAssertEqual(decks.sent.isEmpty, port != NFS.port)
         }
     }
 
@@ -1387,6 +1502,52 @@ final class ReadAheadTests: XCTestCase {
                 XCTAssertEqual(buffer.count, 0)
             }
         }
+    }
+
+    /// Only addresses and a 16-bit ID say which fragments belong together. Mixed up, they'd be the wrong audio.
+    func testFragmentsOfTwoPacketsAreNeverMixed() {
+        let payloads = [3, 7].map { factor in (0 ..< 8292).map { UInt8(truncatingIfNeeded: $0 * factor) } }
+        let frames = zip(payloads, [40000, ReadAhead.ownPort]).map { payload, port in
+            UDPPacket.fragments(from: Sample.remote, IPv4("10.0.0.1")!, 2049, to: Sample.deck, IPv4("10.0.0.2")!, port,
+                                payload, id: 3)
+        }
+        for first in 0 ... 1 {
+            for split in 1 ..< 6 {
+                var buffer = FragmentBuffer()
+                for frame in frames[first][..<split] + frames[1 - first][split...] {
+                    XCTAssertNil(buffer.add(frame, now: 0) { $1 == ReadAhead.ownPort }.complete)
+                }
+            }
+        }
+    }
+
+    /// Then nothing says whether they belong together. The deck still gets them, and can decide for itself.
+    func testPartsWithoutAChecksumAreOnlyPassedOn() {
+        var frames = UDPPacket.fragments(from: Sample.remote, IPv4("10.0.0.1")!, 2049, to: Sample.deck, IPv4("10.0.0.2")!,
+                                         40000, Bytes(repeating: 7, count: 8292), id: 3)
+        frames[0].overwrite(at: 40, with: [0, 0])
+        var buffer = FragmentBuffer()
+        for frame in frames {
+            let result = buffer.add(frame, now: 0) { $1 == ReadAhead.ownPort }
+            XCTAssertEqual(result.pass, [frame])
+            XCTAssertNil(result.complete)
+        }
+        XCTAssertEqual(buffer.count, 0)
+    }
+
+    /// The last fragment can start just below 64 KB, and end above it.
+    func testIgnoresAPacketThatIsTooBig() {
+        let whole = Bytes(repeating: 7, count: 65528 + 1000), most = 1480
+        var buffer = FragmentBuffer()
+        for start in stride(from: 0, to: whole.count, by: most) {
+            let body = whole[start ..< min(start + most, whole.count)]
+            var frame = Bytes(UDPPacket.fragments(from: Sample.remote, IPv4("10.0.0.1")!, 2049, to: Sample.deck,
+                                                  IPv4("10.0.0.2")!, 40000, [0], id: 3)[0][..<34] + body)
+            frame.overwrite(at: 16, with: Bytes(UInt16(20 + body.count)))
+            frame.overwrite(at: 20, with: Bytes(UInt16(start / 8) | (start + most < whole.count ? 0x2000 : 0)))
+            XCTAssertNil(buffer.add(frame, now: 0) { _, _ in false }.complete)
+        }
+        XCTAssertEqual(buffer.count, 0) // It did get to the end.
     }
 
     func testMalformedFramesNeverCrash() {

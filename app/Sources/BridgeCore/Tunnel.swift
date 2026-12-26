@@ -103,7 +103,8 @@ final class Tunnel {
     private(set) var received = 0
     private(set) var meter = LinkMeter()
     private var lastHeard: TimeInterval?
-    private var sequence: UInt32 = 0
+    /// Starts anywhere, so that the other side notices when this one starts again.
+    private var sequence = UInt32.random(in: 0 ... .max)
     private var partial: [UInt32: [UInt8: Bytes]] = [:]
     private var partialOrder: [UInt32] = []
 

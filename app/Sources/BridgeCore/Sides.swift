@@ -160,9 +160,14 @@ public class BridgeSide {
         players.fromRekordbox(frame)
     }
 
+    private func loadFailure() -> LoadWatch.Failure? {
+        loads.roundTrip = Double(tunnel?.roundTrip ?? 0) / 1000
+        return loads.failure(now: clock())
+    }
+
     /// Why a track isn't loading. On `state`.
     func loadProblems() -> [BridgeStatus.Problem] {
-        guard let failure = loads.failure(now: clock()) else { return [] }
+        guard let failure = loadFailure() else { return [] }
         let name = failure.name
         switch failure.reason {
         case .missingDrive:
@@ -257,7 +262,7 @@ public class BridgeSide {
         if now >= nextStatus {
             nextStatus = now + 1
             report()
-            let failure = loads.failure(now: now)
+            let failure = loadFailure()
             if failure != reportedFailure, wasUp { loadProblems().forEach { Log.write("WARNING: \($0.text)") } }
             reportedFailure = failure
             for player in players.current(now: now) where player.isPlaying && reportedTracks[player.number] != player.name {
