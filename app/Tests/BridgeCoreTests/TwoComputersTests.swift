@@ -97,6 +97,105 @@ final class TwoComputersTests: LoopbackTestCase {
         XCTAssertFalse(atDecks.written.contains(fake))
     }
 
+    /// Such as after swapping the computers' names, or when one was there under another address.
+    func testTheOtherCanTakeOverOnceTheFirstHasLeft() {
+        join()
+        var later: TimeInterval = 0, isDown = false // Only on `state`.
+        func pose(_ size: Int) -> Bool {
+            let fake = Sample.unicast(macs[0], Sample.deck, size: size), real = Sample.unicast(macs[1], Sample.deck, size: size + 1)
+            remotePorts[1].deliver(fake)
+            remotePorts[1].deliver(real)
+            waitUntil { self.atDecks.written.contains(real) }
+            return atDecks.written.contains(fake)
+        }
+        remotes[0].stop()
+        let tunnel = decks.links[0].tunnel
+        decks.state.sync {
+            decks.clock = { ProcessInfo.processInfo.systemUptime + later }
+            tunnel.clock = { ProcessInfo.processInfo.systemUptime + (isDown ? later : 0) }
+        }
+        XCTAssertFalse(pose(200))
+
+        decks.state.sync { (later, isDown) = (30, true) } // It drops out for longer than devices usually wait.
+        waitUntil { self.decks.state.sync { self.decks.status().links[0].isBridgingGap } }
+        XCTAssertFalse(pose(300))
+        decks.state.sync { isDown = false }
+        XCTAssertFalse(pose(400)) // It's back, but hasn't said anything yet.
+        decks.state.sync { later += BridgeSide.deviceTimeout + 1 }
+        XCTAssertTrue(pose(500))
+        let frame = toRemote(0) // Whatever is for it now goes to the other.
+        atDecks.deliver(frame)
+        waitUntil { self.remotePorts[1].written.contains(frame) }
+    }
+
+    func testReadAheadThroughBothConnections() {
+        let port: UInt16 = 40000, count = 3 * 8192, handle = NFSSample.handle(10)
+        let attributes = [1, 0x81A4, 1, 501, 20, UInt32(count), 4096, 0, 1, 2, 7, 0, 0, 1, 0, 0, 0].flatMap { Bytes($0) }
+        join()
+        var asked: [[UDPPacket]] = [[], []]
+        let lock = NSLock()
+        for index in 0 ..< 2 { // Each has another track with the same path, number and handle.
+            let (computer, address, mac) = (remotePorts[index], addresses[index], macs[index])
+            computer.onWrite = { frame in
+                guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload) else { return }
+                lock.withLock { asked[index].append(udp) }
+                let reply: Bytes
+                switch call.kind {
+                case .mount: return
+                case .lookup(_, let name, _):
+                    reply = [call.transaction, 1, 0, 0, 0, 0, 0].flatMap { Bytes($0) }
+                        + (name == "Music" ? NFSSample.handle(1) : handle) + attributes
+                case .read:
+                    reply = NFS.readReply(call.transaction, attributes: attributes, Bytes(repeating: UInt8(index + 1), count: 8192))
+                }
+                UDPPacket.fragments(from: mac, address, NFS.port, to: Sample.deck, Self.deckIP, udp.sourcePort, reply,
+                                    id: UInt16(truncatingIfNeeded: call.transaction)).forEach(computer.deliver)
+            }
+        }
+        var buffer = FragmentBuffer(), seen = 0, transaction: UInt32 = 0
+        /// The deck asks, and waits for the answer.
+        func ask(_ index: Int, _ call: (UInt32) -> Bytes) -> Bytes {
+            transaction += 1
+            var answer: Bytes?
+            atDecks.deliver(UDPPacket.build(from: Sample.deck, Self.deckIP, port, to: macs[index], addresses[index], NFS.port,
+                                            call(transaction)))
+            waitUntil {
+                let written = self.atDecks.written
+                for frame in written[seen...] {
+                    guard let datagram = buffer.add(frame, now: 0, isOurs: { _, _ in false }).complete,
+                          datagram.payload.uint32(at: 0) == transaction else { continue }
+                    XCTAssertEqual(datagram.source, self.addresses[index])
+                    answer = datagram.payload
+                }
+                seen = written.count
+                return answer != nil
+            }
+            return answer ?? []
+        }
+        for index in 0 ..< 2 {
+            var path = from(index, DatabaseSample.segment(DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Music/Song"), at: 0))
+            path.overwrite(at: 6, with: macs[index].bytes)
+            remotePorts[index].deliver(path)
+            waitUntil { self.atDecks.written.contains(path) }
+        }
+        for index in 0 ..< 2 {
+            for (parent, name) in [(NFSSample.root, "Music"), (NFSSample.handle(1), "Song")] {
+                XCTAssertNotNil(NFS.LookupReply(ask(index) { NFS.lookupCall($0, header: LinkSimulation.lookupHeader, parent, name) }))
+            }
+        }
+        for block in 0 ..< 3 {
+            for index in 0 ..< 2 {
+                let answer = ask(index) { NFS.readCall($0, header: LinkSimulation.header, handle, offset: block * 8192, count: 8192) }
+                XCTAssertEqual(NFS.ReadReply(answer)?.data, Bytes(repeating: UInt8(index + 1), count: 8192))
+            }
+        }
+        for index in 0 ..< 2 {
+            let calls = lock.withLock { asked[index] }
+            XCTAssertTrue(calls.contains { $0.sourcePort == ReadAhead.ownPort })
+        }
+        XCTAssertGreaterThan(decks.state.sync { decks.readAhead!.answered }, 3)
+    }
+
     func testOneCarriesOnWhenTheOtherDrops() {
         join()
         remotes[0].stop()
