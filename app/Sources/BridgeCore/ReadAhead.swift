@@ -87,6 +87,9 @@ final class ReadAhead {
                 if roots[route.pair] == nil, path.names.first == name { roots[route.pair] = Root(handle: parent, header: header) }
             }
             if let known = found[Place(server: route.serverIP, parent: parent, name: name)], now - known.since < Self.freshness {
+                if let reply = NFS.LookupReply(known.reply), let file = files[FileID(server: route.serverIP, handle: reply.handle)] {
+                    file.isBroken = reply.identity.size > capacity // It's being loaded again, so try again.
+                }
                 packetID &+= 1
                 UDPPacket.fragments(from: route.server, route.serverIP, NFS.port, to: route.deck, route.deckIP, caller.port,
                                     Bytes(call.transaction) + known.reply.dropFirst(4), id: packetID).forEach(toDeck)
@@ -123,7 +126,7 @@ final class ReadAhead {
             if request.attempt < 5 {
                 ask(request.file, request.block, again: id, attempt: request.attempt + 1, now: now)
             } else {
-                giveUp(on: request.file)
+                giveUp(on: request)
             }
         }
         for (id, search) in searches where now >= search.deadline {
@@ -181,7 +184,11 @@ final class ReadAhead {
         if !next.names.isEmpty { return look(next, now: now) }
 
         let id = FileID(server: server, handle: reply.handle)
-        if let known = files[id]?.identity, known != reply.identity { forget(id) }
+        if let known = files[id]?.identity, known != reply.identity {
+            forget(id)
+            forgetLookups(on: server) // Another name may still stand for what this was.
+            found[Place(server: server, parent: search.parent, name: name)] = Found(reply: payload, since: now)
+        }
         let file = files[id] ?? File()
         files[id] = file
         guard now - file.lastRead > 1 else { return } // Not if it's playing.
@@ -275,7 +282,8 @@ final class ReadAhead {
         if again == nil { self.transaction &+= 1 } else { repeated += 1 }
         let transaction = again ?? self.transaction
         file.requested.insert(block)
-        requests[transaction] = Request(file: id, block: block, attempt: attempt, sent: now,
+        let isEarly = requests[transaction]?.isEarly ?? !file.isOpen
+        requests[transaction] = Request(file: id, block: block, isEarly: isEarly, attempt: attempt, sent: now,
                                         deadline: now + 0.5 * Double(1 << attempt))
         mostAtOnce = max(mostAtOnce, requests.count)
         toRekordbox(UDPPacket.build(
@@ -289,7 +297,7 @@ final class ReadAhead {
         if let search = searches.removeValue(forKey: transaction) { return carryOn(search, datagram.payload, now: now) }
         guard let request = requests.removeValue(forKey: transaction) else { return } // A second reply.
         adjust(to: now - request.sent, isFirstTry: request.attempt == 0)
-        guard let reply = NFS.ReadReply(datagram.payload) else { return giveUp(on: request.file) }
+        guard let reply = NFS.ReadReply(datagram.payload) else { return giveUp(on: request) }
         store(reply, in: request.file, at: request.block * Self.blockSize)
         answerHeld()
         fetchMore(now: now)
@@ -360,10 +368,11 @@ final class ReadAhead {
     }
 
     /// Leaves a file to rekordbox from now on.
-    private func giveUp(on id: FileID) {
+    private func giveUp(on request: Request) {
+        let id = request.file
         abandoned += 1
-        // If only we have tried, the deck's own first read may still work.
-        guard files[id]?.isOpen == true else { return forget(id) }
+        // The deck's own reads may still work, even if it has opened the track since we asked.
+        guard !request.isEarly, files[id]?.isOpen == true else { return forget(id) }
         files[id]?.isBroken = true
         let waiting = held.filter { $0.file == id }
         drop(id)
@@ -493,6 +502,8 @@ final class ReadAhead {
     private struct Request {
         let file: FileID
         let block: Int
+        /// Whether it's from before a deck opened the track.
+        let isEarly: Bool
         let attempt: Int
         let sent: TimeInterval
         let deadline: TimeInterval
