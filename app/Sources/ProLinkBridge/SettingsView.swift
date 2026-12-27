@@ -95,7 +95,7 @@ private struct MenuComputersRow: View {
     var body: some View {
         let shown = model.peers.filter(model.showsInMenu).count
         LabeledContent("Computers in the menu") {
-            Button(shown == model.peers.count ? "All" : "\(shown) of \(model.peers.count)") { isChoosing = true }
+            Button(shown == model.peers.count ? "All…" : "\(shown) of \(model.peers.count)…") { isChoosing = true }
                 .disabled(model.peers.isEmpty)
                 .popover(isPresented: $isChoosing, arrowEdge: .bottom) { MenuComputersList(model: model) }
         }
@@ -118,12 +118,14 @@ struct MenuComputersList: View {
                 .padding(.leading, Space.large)
             }
             .toggleStyle(.checkbox)
-            Text("The menu lists these while they're online, and any new ones.")
+            Text("Only online computers appear. New ones are added automatically.")
                 .font(.statusDetail)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .multilineTextAlignment(.leading) // The settings row it opens from aligns its text right.
+        // The settings row it opens from aligns its text right and makes it grey.
+        .multilineTextAlignment(.leading)
+        .foregroundStyle(.primary)
         .padding(Space.large)
         .frame(width: Size.computerListWidth, alignment: .leading)
     }
