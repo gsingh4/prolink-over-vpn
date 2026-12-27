@@ -1,14 +1,14 @@
 /// What `prolink-bridge decks` can be told.
 public struct DecksOptions: Equatable {
-    public var to: String
-    public var also: String?
-    public var interface: String?
-    public var dhcp: DecksSide.DHCPMode?
-    public var record: String?
-    public var readAhead: Bool
+    public let to: String
+    public let also: String?
+    public let interface: String?
+    public let dhcp: DecksSide.DHCPMode?
+    public let record: String?
+    public let readAhead: Bool
 
-    public init(to: String, also: String? = nil, interface: String? = nil, dhcp: DecksSide.DHCPMode? = nil, record: String? = nil,
-                readAhead: Bool = false) {
+    /// Has no defaults, so that a new option doesn't compile until `helperMayStart` deals with it.
+    public init(to: String, also: String?, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool) {
         self.to = to
         self.also = also
         self.interface = interface
@@ -29,8 +29,10 @@ public struct DecksOptions: Equatable {
     }
 
     /// Whether the helper may start this. It runs as root, so not with a path,
-    /// which `record` is. Check any new option here.
-    var helperMayStart: Bool { record == nil }
+    /// which `record` is. Only what is passed on here is allowed.
+    var helperMayStart: Bool {
+        self == DecksOptions(to: to, also: also, interface: interface, dhcp: dhcp, record: nil, readAhead: readAhead)
+    }
 }
 
 /// What the prolink-bridge command was asked to do.

@@ -157,13 +157,13 @@ final class LookupTests: XCTestCase {
     func testOptions() throws {
         XCTAssertEqual(try Options(["rekordbox", "--status-socket", "/s"]).statusSocket, "/s")
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--dhcp", "--interface", "en7"]).action,
-                       .decks(DecksOptions(to: "pc", interface: "en7", dhcp: .on)))
+                       .decks(DecksOptions(to: "pc", also: nil, interface: "en7", dhcp: .on, record: nil, readAhead: false)))
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--dhcp", "auto", "--record", "f"]).action,
-                       .decks(DecksOptions(to: "pc", dhcp: .auto, record: "f")))
+                       .decks(DecksOptions(to: "pc", also: nil, interface: nil, dhcp: .auto, record: "f", readAhead: false)))
         XCTAssertEqual(try Options(["decks", "--read-ahead", "--to", "pc"]).action,
-                       .decks(DecksOptions(to: "pc", readAhead: true)))
+                       .decks(DecksOptions(to: "pc", also: nil, interface: nil, dhcp: nil, record: nil, readAhead: true)))
         XCTAssertEqual(try Options(["decks", "--to", "pc", "--also", "mac"]).action,
-                       .decks(DecksOptions(to: "pc", also: "mac")))
+                       .decks(DecksOptions(to: "pc", also: "mac", interface: nil, dhcp: nil, record: nil, readAhead: false)))
         XCTAssertEqual(try Options(["decks", "--help"]).action, .help)
         for bad in [[], ["decks"], ["decks", "--to"], ["decks", "--to", "pc", "--dhcp", "maybe"],
                     ["rekordbox", "--to", "pc"], ["rekordbox", "--read-ahead"],

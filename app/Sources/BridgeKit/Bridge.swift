@@ -29,7 +29,8 @@ public struct BridgeSettings: Equatable {
     public func arguments(socket: String? = nil) -> [String] {
         var arguments = [role.rawValue]
         if role == .decks {
-            arguments = DecksOptions(to: peerIP ?? "", also: otherIP, interface: port, dhcp: .auto, readAhead: readsAhead).arguments
+            arguments = DecksOptions(to: peerIP ?? "", also: otherIP, interface: port, dhcp: .auto, record: nil,
+                                     readAhead: readsAhead).arguments
         }
         return arguments + (socket.map { ["--status-socket", $0] } ?? [])
     }
