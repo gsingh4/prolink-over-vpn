@@ -48,6 +48,7 @@ these, not literal values.
 | `Space.large` | 20 | Window margins |
 | `Size.menuGlyph` | 18 | The menu bar icon |
 | `Size.statusGlyph` | 36 | The glyph in a summary |
+| `Size.menuComputers` | 6 | Computers in the menu before the rest move to a submenu |
 | `Font.statusTitle` | Headline | What is happening |
 | `Font.statusDetail` | Callout | What to do about it |
 | `Font.log` | Caption, monospaced | Activity |
@@ -65,6 +66,17 @@ these, not literal values.
 | `LinkDetails` | Delay, loss, speed and route | Plain facts, never a warning. Hidden until the computers are connected. |
 | `PlayerRow` | What a player has loaded | Playing or paused, track, how much is here when loading ahead, and tempo. Read by VoiceOver as one item. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
+
+## Menu
+
+- On the Mac wired to the decks, each online computer is its own Connect, the last one
+  used first. With a second rekordbox computer, the first row is both. A row connects to
+  exactly the computers it names.
+- After six rows, the rest move to **More Computers**. Settings can leave computers out.
+- While connected, **Disconnect** replaces the list, so nobody switches computers and
+  stops the music by accident.
+- If there's nothing to list, say why in its place.
+- The Mac that runs rekordbox has no computer to choose, so it has a plain **Connect**.
 
 ## Settings window
 

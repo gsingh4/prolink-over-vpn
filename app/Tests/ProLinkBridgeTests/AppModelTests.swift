@@ -8,11 +8,17 @@ import XCTest
 final class AppModelTests: XCTestCase {
     private var feed: StatusFeed?
 
-    override func tearDown() { feed = nil }
+    /// Each test has its own, because they run at the same time.
+    private var suite: String { "prolink-tests-\(name.filter(\.isLetter))" }
+
+    override func tearDown() {
+        feed = nil
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
 
     private func model(launch: @escaping Bridge.Launcher) -> AppModel {
-        let defaults = UserDefaults(suiteName: "prolink-tests")!
-        defaults.removePersistentDomain(forName: "prolink-tests")
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
         let model = AppModel(bridge: Bridge(launch: launch), defaults: defaults, peers: Self.peers("ann-mac"))
         model.role = .decks
         model.peerID = "ann"
@@ -64,6 +70,84 @@ final class AppModelTests: XCTestCase {
         model.disconnect()
         XCTAssertEqual(model.shownSettings?.role, .rekordbox)
     }
+
+    func testConnectsToAComputerPickedInTheMenu() {
+        var launched: [String] = []
+        let model = model { arguments, _ in launched = arguments }
+        XCTAssertEqual(rows(model), [["ann"], ["ben"]])
+        XCTAssertEqual(model.menuSummary, .chooseComputer)
+        model.connect(to: ["ben"])
+        XCTAssertEqual(model.peerID, "ben")
+        XCTAssertEqual(model.phase, .starting)
+        XCTAssertTrue(launched.contains("100.64.0.2"), "\(launched)")
+        model.disconnect()
+        XCTAssertEqual(rows(model), [["ben"], ["ann"]]) // The last one used comes first.
+    }
+
+    func testMenuConnectsToExactlyTheComputersInARow() {
+        var launched: [String] = []
+        let model = model { arguments, _ in launched = arguments }
+        model.otherPeerID = "ben"
+        XCTAssertEqual(rows(model), [["ann", "ben"], ["ann"], ["ben"]])
+        model.connect(to: ["ann", "ben"])
+        XCTAssertTrue(launched.contains("100.64.0.1") && launched.contains("100.64.0.2"), "\(launched)")
+        model.disconnect()
+        model.connect(to: ["ann"])
+        XCTAssertTrue(launched.contains("100.64.0.1") && !launched.contains("100.64.0.2"), "\(launched)")
+    }
+
+    func testMenuOffersNoComputersDuringAConnection() {
+        let model = linkedModel()
+        XCTAssertEqual(rows(model), [])
+        XCTAssertEqual(model.menuSummary, model.summary)
+        model.connect(to: ["ben"]) // From a menu that was already open.
+        XCTAssertEqual(model.peerID, "ann")
+        model.disconnect()
+        XCTAssertEqual(rows(model).count, 2)
+    }
+
+    func testMenuOffersOnlyComputersThatAreOnline() {
+        let model = model { _, _ in }
+        let ann = Peer(id: "ann", name: "ann-mac", ip: "100.64.0.1", online: false)
+        let ben = Peer(id: "ben", name: "ben-mac", ip: "100.64.0.2", online: true)
+        model.update(Tailscale(isRunning: true, peers: [ben, ann]), ports: [])
+        XCTAssertEqual(rows(model), [["ben"]])
+        XCTAssertEqual(model.peer, ann) // Still chosen.
+        model.update(nil, ports: [])
+        XCTAssertEqual(rows(model), [])
+        XCTAssertEqual(model.noComputersReason, "Tailscale is off")
+    }
+
+    func testComputerThatLeftTailscaleIsNotOnline() {
+        let model = model { _, _ in }
+        model.update(Tailscale(isRunning: true, peers: []), ports: [])
+        XCTAssertEqual(rows(model), [])
+        XCTAssertEqual(model.noComputersReason, "No computers online")
+        XCTAssertEqual(model.peer?.name, "ann-mac")
+    }
+
+    func testMenuLeavesOutHiddenComputers() {
+        let model = model { _, _ in }
+        model.setShowsInMenu(false, model.peers[0])
+        XCTAssertEqual(rows(model), [["ben"]])
+        let defaults = UserDefaults(suiteName: suite)!
+        let next = AppModel(bridge: Bridge { _, _ in }, defaults: defaults, peers: model.peers
+            + [Peer(id: "new", name: "new-mac", ip: "100.64.0.3", online: true)])
+        XCTAssertEqual(rows(next), [["ben"], ["new"]]) // It remembers, and shows new computers.
+        next.peers.forEach { next.setShowsInMenu(false, $0) }
+        XCTAssertEqual(next.noComputersReason, "Online computers are hidden in Settings")
+        next.peers.forEach { next.setShowsInMenu(true, $0) }
+        XCTAssertEqual(rows(next).count, 3)
+    }
+
+    func testMenuOffersNoComputersOnTheRekordboxSide() {
+        let model = model { _, _ in }
+        model.role = .rekordbox
+        XCTAssertEqual(rows(model), [])
+        XCTAssertEqual(model.menuSummary, model.summary)
+    }
+
+    private func rows(_ model: AppModel) -> [[String]] { model.computersToConnect.map { $0.map(\.id) } }
 
     func testRenamedComputerNeedsNoReconnect() {
         let model = linkedModel()

@@ -36,6 +36,10 @@ Xcode installed:
 4. Click **Connect** on both. macOS asks for your password each time, because
    the bridge needs admin rights to use the network adapter.
 
+On the Mac wired to the decks, the menu lists your computers that are online. Click one to
+connect to it. To use another one, disconnect first. If the list is long, choose which ones
+it shows with **Computers in the menu** in Settings.
+
 To skip the password, turn on **Connect without a password** in Settings. macOS asks
 for it once more, to install a helper that starts the bridge for you, and again after
 an app update. The helper only starts the bridge, and only for your user account and
