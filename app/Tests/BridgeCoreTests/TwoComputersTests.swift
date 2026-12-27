@@ -266,6 +266,7 @@ final class TwoComputersTests: LoopbackTestCase {
             BridgeSide.Link(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9)))
         }
         side.fromPort(Sample.announcement(Sample.deck, ip: "\(NFSSample.deckIP)"))
+        (side.conversation.toDeck, side.conversation.toRekordbox) = ({ _ in }, { _ in })
         for index in 0 ..< 2 {
             let (link, transaction) = (side.links[index], UInt32(index + 1))
             func fail() {
@@ -588,6 +589,7 @@ final class TwoComputersTests: LoopbackTestCase {
             XCTAssertEqual(tunnel.roundTrip, Int(delay * 1000))
             side.links.append(.init(tunnel))
         }
+        side.conversation.toRekordbox = { _ in }
         side.conversation.fromDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
         now += 3
         XCTAssertEqual(side.loadProblems(), [])

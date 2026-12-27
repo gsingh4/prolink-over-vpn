@@ -45,12 +45,30 @@ final class ConversationTests: XCTestCase {
             XCTAssertEqual(failures, [.missingDrive, .missingDrive])
             decks.fromDeck(NFSSample.lookup(round + 3, in: NFSSample.root, "Song.wav"))
             remote.fromRekordbox(NFSSample.found(round + 3, handle: 2, isFile: true))
+            XCTAssertEqual(failures, [nil, nil]) // Finding the file is enough.
             decks.fromDeck(NFSSample.read(round + 4, NFSSample.handle(2)))
             if round == 0 { remote.fromRekordbox(NFSSample.content(round + 4)) }
             XCTAssertEqual(failures, [nil, nil])
         }
         XCTAssertEqual(decks.readAhead?.answered, 1)
         XCTAssertEqual(reads, 1)
+    }
+
+    /// Read-ahead found the folder first, so the deck's own lookup never reaches rekordbox.
+    func testAnAnswerFromReadAheadEndsALookup() throws {
+        load()
+        let path = DatabaseSample.item(1, DatabaseStreams.Item.path, 6, "/Users/Other.wav")
+        let first = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Users/Song.wav")
+        remote.fromRekordbox(DatabaseSample.segment(path, at: UInt32(first.count)))
+        let call = try XCTUnwrap(toRekordbox.last.flatMap(UDPPacket.init))
+        XCTAssertEqual(call.sourcePort, ReadAhead.ownPort)
+        remote.fromRekordbox(NFSSample.found(try XCTUnwrap(call.payload.uint32(at: 0)), handle: 1, port: ReadAhead.ownPort))
+        (toRekordbox, toDeck) = ([], [])
+        decks.fromDeck(NFSSample.lookup(2, in: NFSSample.root, "Users"))
+        XCTAssertEqual(toRekordbox, [])
+        XCTAssertEqual(toDeck.count, 1)
+        now += LoadWatch.patience + 1
+        XCTAssertNil(decks.failure(roundTrip: 0))
     }
 
     /// Decks wait longer than we do before we say that something is wrong.

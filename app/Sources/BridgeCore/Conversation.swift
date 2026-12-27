@@ -24,13 +24,14 @@ final class Conversation {
 
     init(readAhead: ReadAhead? = nil) {
         self.readAhead = readAhead
-        readAhead?.toDeck = { [unowned self] frame in
+        readAhead?.toDeck = { [weak self] frame in
+            guard let self else { return }
             loads.fromRekordbox(frame, now: clock()) // It may be our own answer, which nothing else has seen.
             toDeck(frame)
         }
-        readAhead?.toRekordbox = { [unowned self] in toRekordbox($0) }
-        readAhead?.isReachable = { [unowned self] in isReachable($0) }
-        readAhead?.computers = { [unowned self] in computers() }
+        readAhead?.toRekordbox = { [weak self] in self?.toRekordbox($0) }
+        readAhead?.isReachable = { [weak self] in self?.isReachable($0) ?? false }
+        readAhead?.computers = { [weak self] in self?.computers() ?? 1 }
     }
 
     func fromDeck(_ frame: Bytes) {
