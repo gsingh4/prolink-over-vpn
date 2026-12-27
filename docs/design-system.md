@@ -71,7 +71,7 @@ these, not literal values.
 
 - On the Mac wired to the decks, each online computer is its own Connect, the last one
   used first. With a second rekordbox computer, the first row is both. A row connects to
-  exactly the computers it names.
+  exactly the computers it names. Connecting to one leaves the saved two as they are.
 - After six rows, the rest move to **More Computers**. Settings can leave computers out.
 - While connected, **Disconnect** replaces the list, so nobody switches computers and
   stops the music by accident.

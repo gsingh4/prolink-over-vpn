@@ -96,6 +96,41 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(launched.contains("100.64.0.1") && !launched.contains("100.64.0.2"), "\(launched)")
     }
 
+    func testConnectingToOneComputerKeepsTheSavedPair() {
+        var launched: [String] = []
+        let model = model { arguments, _ in launched = arguments }
+        let cat = Peer(id: "cat", name: "cat-mac", ip: "100.64.0.3", online: true)
+        model.update(Tailscale(isRunning: true, peers: Self.peers("ann-mac") + [cat]), ports: [])
+        model.otherPeerID = "ben"
+        for (id, ip) in [("ann", "100.64.0.1"), ("ben", "100.64.0.2"), ("cat", "100.64.0.3")] {
+            model.connect(to: [id])
+            XCTAssertEqual(launched.filter { $0.hasPrefix("100.") }, [ip])
+            XCTAssertEqual(model.shownSettings?.names.count, 1)
+            XCTAssertFalse(model.needsReconnect, id) // The user changed nothing in Settings.
+            model.update(Tailscale(isRunning: true, peers: Self.peers("ann-mac")), ports: [])
+            XCTAssertFalse(model.needsReconnect, id) // Even if Tailscale stops listing it.
+            model.update(Tailscale(isRunning: true, peers: Self.peers("ann-mac") + [cat]), ports: [])
+            model.disconnect()
+            XCTAssertEqual(rows(model), [["ann", "ben"], ["ann"], ["ben"], ["cat"]])
+        }
+        model.connect() // In Settings, which shows the pair.
+        XCTAssertEqual(launched.filter { $0.hasPrefix("100.") }, ["100.64.0.1", "100.64.0.2"])
+        XCTAssertFalse(model.needsReconnect)
+    }
+
+    func testChangingTheSavedPairDuringAConnectionToOneNeedsAReconnect() {
+        let model = model { _, _ in }
+        model.otherPeerID = "ben"
+        model.connect(to: ["ben"])
+        XCTAssertFalse(model.needsReconnect)
+        model.readsAhead = true
+        XCTAssertTrue(model.needsReconnect)
+        model.readsAhead = false
+        XCTAssertFalse(model.needsReconnect)
+        model.otherPeerID = nil
+        XCTAssertTrue(model.needsReconnect)
+    }
+
     func testMenuOffersNoComputersDuringAConnection() {
         let model = linkedModel()
         XCTAssertEqual(rows(model), [])
@@ -192,6 +227,21 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(launched.joined().contains("en9"))
         XCTAssertTrue(model.needsReconnect)
         model.disconnect()
+    }
+
+    func testConnectsToTheComputerPickedBeforeTheHelperUpdate() {
+        let helper = OutdatedHelper()
+        var launched: [String] = []
+        let model = model { arguments, _ in launched = arguments }
+        model.otherPeerID = "ben"
+        model.launcher = helper
+        model.connect(to: ["ben"])
+        model.connect(to: ["ann"]) // While macOS asks for the password.
+        helper.finish?(.started)
+        XCTAssertEqual(launched.filter { $0.hasPrefix("100.") }, ["100.64.0.2"])
+        XCTAssertFalse(model.needsReconnect)
+        model.disconnect()
+        XCTAssertEqual(rows(model).first, ["ann", "ben"])
     }
 
     func testRenamedComputerNeedsNoReconnect() {
