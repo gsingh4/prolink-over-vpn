@@ -9,6 +9,11 @@ final class DropoutTests: LoopbackTestCase {
     private let rekordbox = Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183")
     private let deck = Sample.announcement(Sample.deck), player = DatabaseSample.status(1, track: 42)
 
+    override func tearDown() {
+        port.fail() // Ends the thread that reads it.
+        super.tearDown()
+    }
+
     private func surroundings(peer: Endpoint?) throws -> Surroundings {
         let tunnel = try Tunnel(bind: loopback, peer: peer)
         tunnel.clock = { [unowned self] in now }

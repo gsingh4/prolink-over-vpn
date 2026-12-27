@@ -42,6 +42,8 @@ extension DecksSide {
 
 extension BridgeSide {
     /// Starts it without its loop, for a test that decides itself when things happen.
+    ///
+    /// The decks side reads its port from then on, so give it frames through the port or the hooks, not both.
     func started() throws -> Self {
         try start()
         return self

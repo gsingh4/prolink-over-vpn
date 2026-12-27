@@ -263,7 +263,11 @@ final class SideTests: XCTestCase {
     }
 
     func testStopsHandingOutAddressesWhenRouterIsPluggedIn() throws {
-        let cable = FakePort(), side = try DecksSide(dhcp: .auto, in: .fake(cable)).started()
+        let cable = FakePort()
+        var surroundings = Surroundings.fake(cable)
+        surroundings.routerPatience = 0.1 // Long enough to hear the answer, but starting waits for it four times.
+        let side = try DecksSide(dhcp: .auto, in: surroundings).started()
+        defer { side.stop() }
         XCTAssertNotNil(side.state.sync { side.dhcp })
         cable.connectRouter()
         waitUntil { side.state.sync { side.dhcp == nil } }

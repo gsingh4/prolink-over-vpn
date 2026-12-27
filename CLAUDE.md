@@ -58,7 +58,7 @@ On the decks side, a frame from the wire goes through `DHCPServer`, `DeckFilter`
 - `LoadWatch` and `PlayerWatch` only observe, to explain failed loads and to show what is playing.
 - `DecksSide` can have several `Link`s (`--also`), each with its own `Tunnel`. `owners` maps a remote MAC to its link. Track numbers and file handles are only unique per rekordbox, so key them by server too.
 
-**Tests:** `SideFixtures.swift` has `Surroundings.fake` and `RunningBridge`, both ends running with only their surroundings faked. Tests that need to decide when things happen call `started()`, then the hooks. `Rehearsal` replaces only Tailscale and the choice of the decks' port, and uses the real adapters.
+**Tests:** `SideFixtures.swift` has `Surroundings.fake` and `RunningBridge`, both ends running with only their surroundings faked. Tests that need to decide when things happen call `started()`, then the hooks. `Rehearsal` uses the real adapters. It replaces the Tailscale lookups, the tunnels and the choice of the decks' port, and leaves `hostMACs` empty, because both ends are on this Mac and `DeckFilter` would drop its rekordbox.
 
 ### Tunnel compatibility
 
