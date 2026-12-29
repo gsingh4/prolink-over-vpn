@@ -124,3 +124,31 @@ Skip this if there's no second one.
       move the file back.
 - [ ] Quit the bridge on one of them. The track from the other keeps playing. The one from
       the computer you quit may stop.
+
+### The same file on both
+
+This needs two Macs. It checks that a track prepared from one computer never plays in
+place of the other's, which the names in the Set tab can't show.
+
+- [ ] Run this in Terminal on the first computer. Then run it on the second one with
+      `$f = 880` instead of `$f = 220`. It makes a test file of two minutes, with the same
+      place, size and date on both. But the first is a low tone, and the second a high one.
+
+```bash
+perl -e '$f = 220; $n = 44100 * 120; print "RIFF", pack("V", 36 + $n * 4), "WAVEfmt ",
+  pack("VvvVVvv", 16, 1, 2, 44100, 176400, 4, 16), "data", pack("V", $n * 4);
+  for (0 .. $n - 1) { $s = int(4000 * sin(6.2831853 * $f * $_ / 44100)); print pack("s<2", $s, $s) }' \
+  > /Users/Shared/bridge-test.wav && TZ=UTC touch -t 202601011200 /Users/Shared/bridge-test.wav
+```
+
+- [ ] Add the file to rekordbox on both. On the first one, export a playlist with only
+      this track, and send it to this Mac.
+- [ ] Disconnect, and quit the bridge on the second computer. Connect with only the first
+      one, and prepare that playlist as in part 5.
+- [ ] Start the bridge on the second computer again, and restart rekordbox there. Turn the
+      volume down, then load the test file from the second computer. You hear the high tone.
+- [ ] Load it from the first one. You hear the low tone.
+- [ ] Disconnect, but keep the prepared tracks. Quit the bridge on the first computer,
+      connect with only the second one, then start the first one again. Load the file from
+      the second computer, then from the first. They still sound different.
+- [ ] Delete the file on both, and take it out of rekordbox.
