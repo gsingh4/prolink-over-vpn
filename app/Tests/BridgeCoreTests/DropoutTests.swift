@@ -9,13 +9,17 @@ final class DropoutTests: LoopbackTestCase {
     private let rekordbox = Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183")
     private let deck = Sample.announcement(Sample.deck), player = DatabaseSample.status(1, track: 42)
 
-    private func prepare<Side: BridgeSide>(_ side: Side) throws -> Side {
-        side.tunnel = try Tunnel(bind: Endpoint(ip: other.ip, port: 0), peer: side is DecksSide ? other : nil)
-        side.port = port
-        side.clock = { [unowned self] in now }
-        side.tunnel!.clock = side.clock
-        return side
+    private func surroundings(peer: Endpoint?) throws -> Surroundings {
+        let tunnel = try Tunnel(bind: loopback, peer: peer)
+        tunnel.clock = { [unowned self] in now }
+        return .fake(port, tunnels: [tunnel], clock: tunnel.clock)
     }
+
+    private func decksSide(readAhead: Bool = false) throws -> DecksSide {
+        try DecksSide(readAhead: readAhead, in: surroundings(peer: other)).started(in: self)
+    }
+
+    private func rekordboxSide() throws -> RekordboxSide { try RekordboxSide(in: surroundings(peer: nil)).started(in: self) }
 
     /// The devices here always speak, and those at the other end while the link is up.
     private func run(_ side: BridgeSide, for seconds: Int, here: [Bytes], there: [Bytes], linked: Bool) {
@@ -26,11 +30,11 @@ final class DropoutTests: LoopbackTestCase {
                     here.forEach(side.fromPort)
                     if linked {
                         let kind = side is DecksSide ? Tunnel.Kind.helloReply : .hello
-                        _ = side.tunnel!.handle(Tunnel.magic + [kind.rawValue, 0, 0, 0, 0, 0] + Bytes(Tunnel.version.utf8), from: other)
+                        _ = side.tunnel.handle(Tunnel.magic + [kind.rawValue, 0, 0, 0, 0, 0] + Bytes(Tunnel.version.utf8), from: other)
                         there.forEach(side.fromTunnel)
                     }
                 }
-                if side.tunnel!.isUp { side.whileUp() }
+                if side.tunnel.isUp { side.whileUp() }
                 side.bridgeGap()
             }
         }
@@ -74,18 +78,18 @@ final class DropoutTests: LoopbackTestCase {
     }
 
     func testDecksSideKeepsShowingRekordbox() throws {
-        try check(prepare(DecksSide(to: "")), here: [deck, player], there: [rekordbox], address: "10.77.83.183",
+        try check(decksSide(), here: [deck, player], there: [rekordbox], address: "10.77.83.183",
                   left: ["CDJ-3000"])
     }
 
     func testRekordboxSideKeepsShowingTheDecks() throws {
-        try check(prepare(RekordboxSide()), here: [rekordbox], there: [deck, player], address: "10.77.83.50",
+        try check(rekordboxSide(), here: [rekordbox], there: [deck, player], address: "10.77.83.50",
                   left: ["rekordbox"])
     }
 
     /// The bridge repeats its messages too, for the sake of the numbers they agree on.
     func testTheOtherComputersRekordboxIsNotADeck() throws {
-        let side = try prepare(RekordboxSide()), second = Sample.announcement(Sample.router, "rekordbox", ip: "10.77.83.184")
+        let side = try rekordboxSide(), second = Sample.announcement(Sample.router, "rekordbox", ip: "10.77.83.184")
         run(side, for: 5, here: [rekordbox], there: [deck, second], linked: true)
         let before = port.written.filter { $0 == second }.count
         run(side, for: 20, here: [rekordbox], there: [], linked: false)
@@ -95,7 +99,7 @@ final class DropoutTests: LoopbackTestCase {
 
     /// The deck can go on playing it, so that's worth covering for longer.
     func testATrackThatIsPartlyHereWaitsForTheLink() throws {
-        let side = try prepare(DecksSide(to: "", readAhead: true)), size = 2_000_000
+        let side = try decksSide(readAhead: true), size = 2_000_000
         let attributes = Bytes(repeating: 0, count: 20) + Bytes(UInt32(size)) + Bytes(repeating: 0, count: 44)
         var asked: [UDPPacket] = [], id: UInt16 = 0
         side.conversation.toRekordbox = { if let udp = UDPPacket($0), udp.sourcePort == ReadAhead.ownPort { asked.append(udp) } }

@@ -7,33 +7,23 @@ final class TwoComputersTests: LoopbackTestCase {
     private static let deckIP = IPv4("10.77.83.129")!
     private let addresses = [IPv4("10.77.83.183")!, IPv4("10.77.83.184")!]
     private let macs = [Sample.remote, TwoComputersTests.other]
-    private var remotes: [RekordboxSide] = [], remotePorts: [FakePort] = []
-    private var decks: DecksSide!, atDecks: FakePort!
+    private var bridge: RunningBridge!
+    private var remotes: [RekordboxSide] { bridge.remotes }
+    private var remotePorts: [FakePort] { bridge.atRekordbox }
+    private var decks: DecksSide { bridge.decks }
+    private var atDecks: FakePort { bridge.atDecks }
+    /// How far the decks side's clock is ahead. Only on its `state`.
+    private var later: TimeInterval = 0
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        (remotes, remotePorts) = ([], [])
-        decks = DecksSide(to: "", readAhead: true)
-        decks.dhcp = DHCPServer()
-        atDecks = FakePort()
-        decks.port = atDecks
-        for _ in 0 ..< 2 {
-            let side = RekordboxSide(), port = FakePort(), tunnel = try Tunnel(bind: loopback)
-            (side.tunnel, side.port) = (tunnel, port)
-            decks.links.append(.init(try Tunnel(bind: loopback, peer: tunnel.socket.local)))
-            remotes.append(side)
-            remotePorts.append(port)
+        bridge = try RunningBridge(dhcp: .on, readAhead: true, computers: 2) { [unowned self] in
+            ProcessInfo.processInfo.systemUptime + later
         }
-        for side in remotes + [decks] as [BridgeSide] {
-            side.startReader()
-            Thread.detachNewThread { try? side.loop() }
-        }
-        waitUntil { self.decks.state.sync { self.decks.links.allSatisfy(\.tunnel.isUp) } }
-        waitUntil { self.remotes.allSatisfy { side in side.state.sync { side.tunnel!.isUp } } }
     }
 
     override func tearDown() {
-        (remotes + [decks] as [BridgeSide]).forEach { $0.stop() }
+        bridge.stop()
         super.tearDown()
     }
 
@@ -100,7 +90,7 @@ final class TwoComputersTests: LoopbackTestCase {
     /// Such as after swapping the computers' names, or when one was there under another address.
     func testTheOtherCanTakeOverOnceTheFirstHasLeft() {
         join()
-        var later: TimeInterval = 0, isDown = false // Only on `state`.
+        var isDown = false // Only on `state`.
         func pose(_ size: Int) -> Bool {
             let fake = Sample.unicast(macs[0], Sample.deck, size: size), real = Sample.unicast(macs[1], Sample.deck, size: size + 1)
             remotePorts[1].deliver(fake)
@@ -110,10 +100,7 @@ final class TwoComputersTests: LoopbackTestCase {
         }
         remotes[0].stop()
         let tunnel = decks.links[0].tunnel
-        decks.state.sync {
-            decks.clock = { ProcessInfo.processInfo.systemUptime + later }
-            tunnel.clock = { ProcessInfo.processInfo.systemUptime + (isDown ? later : 0) }
-        }
+        decks.state.sync { tunnel.clock = { ProcessInfo.processInfo.systemUptime + (isDown ? self.later : 0) } }
         XCTAssertFalse(pose(200))
 
         decks.state.sync { (later, isDown) = (30, true) } // It drops out for longer than devices usually wait.
@@ -261,10 +248,7 @@ final class TwoComputersTests: LoopbackTestCase {
     }
 
     func testFailedLoadSaysOnWhichComputer() throws {
-        let side = DecksSide(to: "")
-        side.links = try ["127.0.0.1", "127.0.0.2"].map { // Neither answers.
-            BridgeSide.Link(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9)))
-        }
+        let side = try DecksSide(computers: 2).started(in: self) // Neither answers.
         side.fromPort(Sample.announcement(Sample.deck, ip: "\(NFSSample.deckIP)"))
         (side.conversation.toDeck, side.conversation.toRekordbox) = ({ _ in }, { _ in })
         for index in 0 ..< 2 {
@@ -509,24 +493,31 @@ final class TwoComputersTests: LoopbackTestCase {
 
     /// Renaming a computer gives it another network card address, and another computer could get its old one.
     func testComputersAreToldApartByTheirTailscaleAddress() throws {
-        let side = DecksSide(to: "", readAhead: true), names = ["127.0.0.2", "127.0.0.3"]
-        side.port = FakePort()
-        side.links = try names.map { .init(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9))) }
-        let computer = try XCTUnwrap(side.conversation.readAhead).computer
-        for index in 0 ..< 2 { side.fromTunnel(hello(index), side.links[index]) }
-        XCTAssertEqual(macs.map(computer), names)
-        side.links = [.init(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4(names[0])!, port: 9)))]
-        let renamed = MAC(Bytes([0x02, 0, 0, 0, 0, 0x77]))!
-        side.fromTunnel(Sample.announcement(renamed, "rekordbox", ip: "\(addresses[0])"), side.links[0])
-        XCTAssertEqual(computer(renamed), names[0])
+        let names = ["127.0.0.2", "127.0.0.3"], renamed = MAC(Bytes([0x02, 0, 0, 0, 0, 0x77]))!
+        func called(_ names: [String], _ macs: [MAC]) throws -> [String] {
+            let tunnels = try names.map { try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9)) }
+            let side = try DecksSide(readAhead: true, computers: names.count, in: .fake(tunnels: tunnels)).started(in: self)
+            let readAhead = try XCTUnwrap(side.conversation.readAhead)
+            return side.state.sync {
+                for (index, mac) in macs.enumerated() {
+                    side.fromTunnel(Sample.announcement(mac, "rekordbox", ip: "\(addresses[index])"), side.links[index])
+                }
+                return macs.map(readAhead.computer)
+            }
+        }
+        XCTAssertEqual(try called(names, macs), names)
+        XCTAssertEqual(try called([names[0]], [renamed]), [names[0]])
     }
 
     func testAComputerWithoutAnAddressIsToldApartByItsNetworkCard() throws {
-        let side = DecksSide(to: "", readAhead: true)
-        side.port = FakePort()
-        side.links = try (0 ..< 2).map { _ in .init(try Tunnel(bind: loopback)) }
-        for index in 0 ..< 2 { side.fromTunnel(hello(index), side.links[index]) }
-        XCTAssertEqual(macs.map(try XCTUnwrap(side.conversation.readAhead).computer), macs.map { "\($0)" })
+        let tunnels = try (0 ..< 2).map { _ in try Tunnel(bind: loopback) }
+        let side = try DecksSide(readAhead: true, computers: 2, in: .fake(tunnels: tunnels)).started(in: self)
+        let readAhead = try XCTUnwrap(side.conversation.readAhead)
+        let computers = side.state.sync {
+            for index in 0 ..< 2 { side.fromTunnel(hello(index), side.links[index]) }
+            return macs.map(readAhead.computer)
+        }
+        XCTAssertEqual(computers, macs.map { "\($0)" })
     }
 
     /// Both have a file with the same path, size and date, but with other audio in it.
@@ -692,9 +683,7 @@ final class TwoComputersTests: LoopbackTestCase {
 
     /// Whichever computer is asked, being far away isn't rekordbox's fault.
     func testTheSlowestConnectionSetsThePatience() throws {
-        let side = DecksSide(to: "")
-        var now: TimeInterval = 100
-        side.clock = { now }
+        var now: TimeInterval = 100, tunnels: [Tunnel] = []
         for delay in [0, 1.5] {
             let remote = try Tunnel(bind: loopback), tunnel = try Tunnel(bind: loopback, peer: remote.socket.local)
             var time: TimeInterval = 100
@@ -704,8 +693,9 @@ final class TwoComputersTests: LoopbackTestCase {
             time += delay
             tunnel.poll()
             XCTAssertEqual(tunnel.roundTrip, Int(delay * 1000))
-            side.links.append(.init(tunnel))
+            tunnels.append(tunnel)
         }
+        let side = try DecksSide(computers: 2, in: .fake(tunnels: tunnels, clock: { now })).started(in: self)
         side.conversation.toRekordbox = { _ in }
         side.conversation.fromDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
         now += 3
@@ -764,8 +754,8 @@ final class TwoComputersTests: LoopbackTestCase {
         join()
         remotePorts[0].deliver(arp(addresses[1]))
         remotePorts[0].deliver(arp(addresses[0]))
-        waitUntil { [remotePorts[1], self.atDecks!].allSatisfy { $0.written.contains(self.arp(self.addresses[0])) } }
-        for port in [remotePorts[1], atDecks!] { XCTAssertFalse(port.written.contains(arp(addresses[1]))) }
+        waitUntil { [self.remotePorts[1], self.atDecks].allSatisfy { $0.written.contains(self.arp(self.addresses[0])) } }
+        for port in [remotePorts[1], atDecks] { XCTAssertFalse(port.written.contains(arp(addresses[1]))) }
         // Once the other has gone, the address is free.
         remotes[1].stop()
         waitUntil { self.decks.state.sync { !self.decks.links[1].isTalking } }
@@ -788,10 +778,5 @@ final class TwoComputersTests: LoopbackTestCase {
         _ = filter.fromWire(Sample.announcement(Sample.deck, ip: "\(Self.deckIP)"))
         XCTAssertTrue(filter.allowsBetweenRemotes(arp(addresses[0])))
         XCTAssertFalse(filter.allowsBetweenRemotes(arp(Self.deckIP)))
-    }
-
-    func testTheSecondComputerIsADifferentOne() throws {
-        XCTAssertEqual(try DecksSide.resolve(["127.0.0.1", "127.0.0.2"]).count, 2)
-        XCTAssertThrowsError(try DecksSide.resolve(["127.0.0.1", "127.0.0.1"]))
     }
 }
