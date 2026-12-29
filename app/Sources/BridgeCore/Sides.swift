@@ -15,7 +15,9 @@ public class BridgeSide {
     }
 
     let state = DispatchQueue(label: "prolink-bridge.state")
-    public var feed: StatusFeed?
+    public var feed: StatusFeed? {
+        didSet { feed?.onCommand = { [weak self] command in self?.state.async { self?.handle(command) } } }
+    }
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var retryDelay: TimeInterval = 2
     var port: FramePort?
@@ -60,6 +62,8 @@ public class BridgeSide {
     func cleanUp() {} // More than once does no harm.
     func fromPort(_ frame: Bytes) {} // On `state`.
     func fromTunnel(_ frame: Bytes) {} // On `state`.
+    func handle(_ command: BridgeCommand) {} // On `state`, from the app.
+    func preparation() -> BridgeStatus.Preparation? { nil } // On `state`.
     /// Counts a message we repeated as heard, so the status shows what devices here see. On `state`.
     func coveredWith(_ frame: Bytes) {}
     func connected() {} // On `state`, the first time the tunnel comes up.
@@ -138,6 +142,7 @@ public class BridgeSide {
                             rtt: link?.roundTrip, loss: link?.meter.loss(now: now), speed: link?.meter.speed(now: now),
                             peer: link?.peer.map { "\($0.ip)" }, devices: present(),
                             players: up || isBridgingGap ? loadedPlayers() : [],
+                            preparation: preparation(),
                             problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
     }
 
@@ -396,6 +401,7 @@ public final class DecksSide: BridgeSide {
         recordPath = record
         self.readAhead = readAhead ? ReadAhead() : nil
         super.init()
+        self.readAhead?.store = TrackStore()
         self.readAhead?.toDeck = { [weak self] frame in
             guard let self else { return }
             self.loads.fromRekordbox(frame, now: self.clock()) // It may be our own answer, which nothing else has seen.
@@ -510,6 +516,21 @@ public final class DecksSide: BridgeSide {
         guard let readAhead, (tunnel?.silence ?? 0) < StandIn.patience else { return }
         readAhead.keep(players.current(now: now).filter(\.isFromRekordbox).map(\.track))
         readAhead.tick(now: now)
+    }
+
+    override func preparation() -> BridgeStatus.Preparation? { readAhead?.preparation }
+
+    override func handle(_ command: BridgeCommand) {
+        guard let readAhead else { return }
+        switch command {
+        case .prepare(let paths):
+            readAhead.prepare(paths)
+            Log.write(paths.isEmpty ? "Stopped preparing tracks" : "Preparing \(paths.count) tracks")
+        case .removePrepared:
+            readAhead.prepare([])
+            readAhead.store?.removeAll()
+            Log.write("Removed the prepared tracks from this Mac")
+        }
     }
 
     /// As long as it takes, if there is a track that can play from here.

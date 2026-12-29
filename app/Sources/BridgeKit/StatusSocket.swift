@@ -9,6 +9,7 @@ public final class StatusSocket {
     private let lock = NSLock()
     private var client: Int32 = -1
     private var closed = false
+    private let commands = DispatchQueue(label: "prolink-commands")
 
     public init(directory: String = NSTemporaryDirectory()) throws {
         path = (directory as NSString).appendingPathComponent("prolink-\(UInt32.random(in: 0 ... .max)).sock")
@@ -25,6 +26,28 @@ public final class StatusSocket {
             if waitForBridge() { readLines { message in DispatchQueue.main.async { onMessage(message) } } }
             close()
             DispatchQueue.main.async { onClose() }
+        }
+    }
+
+    /// Asks the bridge for something, if it's there. Keeps at it while the
+    /// bridge is busy: half a command would spoil the next one, too.
+    public func send(_ command: BridgeCommand) {
+        commands.async { [self] in
+            let line = [UInt8](command.line)
+            var start = 0
+            while start < line.count {
+                let (count, error) = lock.withLock { () -> (Int, Int32) in // Let go in between, so it can be closed.
+                    guard client >= 0, !closed else { return (-1, EPIPE) }
+                    let count = line[start...].withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+                    return (count, errno)
+                }
+                if count < 0, error == EINTR || error == EAGAIN {
+                    usleep(20000) // Or `close` would never get the lock.
+                    continue
+                }
+                guard count > 0 else { return } // The bridge has gone. The app sends it all again to the next one.
+                start += count
+            }
         }
     }
 
@@ -49,6 +72,9 @@ public final class StatusSocket {
             var descriptor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
             guard poll(&descriptor, 1, 200) > 0 else { continue }
             let accepted = accept(listener, nil, nil)
+            var on: Int32 = 1, patience = timeval(tv_sec: 0, tv_usec: 100_000)
+            setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
             lock.lock()
             client = accepted
             lock.unlock()

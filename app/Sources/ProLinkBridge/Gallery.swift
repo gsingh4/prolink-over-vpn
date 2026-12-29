@@ -24,6 +24,10 @@ enum Gallery {
         }
     }()
 
+    static let playlist = Playlist(name: "Saturday", tracks: ["Opening", "Slow Build", "Low Tide", "Morning Glass"].enumerated().map {
+        Playlist.Track(path: "/\($0 + 1)", name: "Sample Artist – \($1)")
+    })
+
     static let phases: [Phase] = [
         .needsSetup, .off, .starting,
         .running(BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])),
@@ -45,11 +49,14 @@ enum Gallery {
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             try save(StatusGallery(), appearance, folder.appendingPathComponent("status-\(name).png"))
             let linked = Phase.running(BridgeStatus(up: true, rtt: 36, loss: 0, speed: 163_000, devices: [deck, rekordbox],
-                                                    players: players))
+                                                    players: players,
+                                                    preparation: .init(total: 4, ready: 2, missing: ["/3"])))
             let settings = SettingsWindow(model: sampleModel(linked)).window!
             try save(settings, appearance, folder.appendingPathComponent("settings-\(name).png"))
             let set = SettingsWindow(model: sampleModel(linked), tab: 1).window!
             try save(set, appearance, folder.appendingPathComponent("set-\(name).png"))
+            let prepare = SettingsWindow(model: sampleModel(linked), tab: 2).window!
+            try save(prepare, appearance, folder.appendingPathComponent("prepare-\(name).png"))
         }
     }
 
@@ -59,7 +66,7 @@ enum Gallery {
         let model = AppModel(bridge: Bridge(phase: phase) { _, _ in }, defaults: defaults,
                              peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
                              ports: [EthernetPort(id: "en7", name: "USB LAN")], route: .direct,
-                             history: SetHistory(file: nil, entries: history))
+                             history: SetHistory(file: nil, entries: history), playlist: playlist)
         model.role = .decks
         model.peerID = "studio"
         model.readsAhead = true

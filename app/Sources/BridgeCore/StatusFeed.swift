@@ -20,13 +20,30 @@ public final class StatusFeed {
 
     deinit { close(descriptor) }
 
+    /// What to do with commands from the app. Called on another thread.
+    public var onCommand: (BridgeCommand) -> Void {
+        get { lock.withLock { handler } }
+        set { lock.withLock { handler = newValue } }
+    }
+
+    private var handler: (BridgeCommand) -> Void = { _ in }
+
     /// Runs `stop` on another thread once the app has gone.
     public func whenAppCloses(_ stop: @escaping () -> Void) {
         Thread.detachNewThread { [self] in
-            var buffer = Bytes(repeating: 0, count: 1024)
+            var buffer = Bytes(repeating: 0, count: 65536), pending = Data()
             while true {
                 let count = read(descriptor, &buffer, buffer.count)
-                if count == 0 || (count < 0 && errno != EINTR) { break }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { break }
+                let new = buffer[..<count]
+                pending.append(contentsOf: new)
+                if new.contains(0x0A) {
+                    var lines = pending.split(separator: 0x0A, omittingEmptySubsequences: false)
+                    pending = Data(lines.removeLast())
+                    lines.compactMap { BridgeCommand(line: Data($0)) }.forEach(onCommand)
+                }
+                if pending.count > BridgeCommand.longestLine { pending = Data() }
             }
             stop()
         }

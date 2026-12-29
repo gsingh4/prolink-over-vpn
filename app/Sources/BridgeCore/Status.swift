@@ -85,6 +85,32 @@ public struct BridgeStatus: Codable, Equatable {
         }
     }
 
+    /// How far along a playlist is that is being fetched to disk.
+    public struct Preparation: Codable, Equatable {
+        public let total: Int
+        public let ready: Int
+        /// Paths of tracks that rekordbox can't find or open.
+        public let missing: [String]
+        /// Whether a deck has to load a track before this can start.
+        public let isWaiting: Bool
+        /// Whether it stopped because the disk is full.
+        public let isFull: Bool
+        /// Whether it stopped because it can't write to the disk.
+        public let hasDiskError: Bool
+
+        public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isFull: Bool = false,
+                    hasDiskError: Bool = false) {
+            self.total = total
+            self.ready = ready
+            self.missing = missing
+            self.isWaiting = isWaiting
+            self.isFull = isFull
+            self.hasDiskError = hasDiskError
+        }
+
+        public var isDone: Bool { ready + missing.count >= total }
+    }
+
     /// Whether the two computers are connected.
     public var up: Bool
     /// Whether the bridge can't start until its problem is fixed.
@@ -104,12 +130,13 @@ public struct BridgeStatus: Codable, Equatable {
     public var peer: String?
     public var devices: [Device]
     public var players: [Player]
+    public var preparation: Preparation?
     /// Most important first.
     public var problems: [Problem]
 
     public init(up: Bool, waiting: Bool = false, isBridgingGap: Bool = false, isRepeating: Bool = false, rtt: Int? = nil,
                 loss: Double? = nil, speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
-                problems: [Problem] = []) {
+                preparation: Preparation? = nil, problems: [Problem] = []) {
         self.up = up
         self.waiting = waiting
         self.isBridgingGap = isBridgingGap
@@ -120,6 +147,7 @@ public struct BridgeStatus: Codable, Equatable {
         self.peer = peer
         self.devices = devices
         self.players = players
+        self.preparation = preparation
         self.problems = problems
     }
 }
@@ -133,6 +161,23 @@ public enum BridgeMessage: Codable, Equatable {
     public init?(line: Data) {
         guard let message = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
         self = message
+    }
+
+    public var line: Data { ((try? JSONEncoder().encode(self)) ?? Data()) + [0x0A] }
+}
+
+/// What the app asks of a running bridge, one per line of JSON.
+public enum BridgeCommand: Codable, Equatable {
+    /// Fetch these files from the rekordbox computer to disk. None means stop.
+    case prepare([String])
+    case removePrepared
+
+    /// The bridge drops a longer line, so check before sending what may not fit.
+    public static let longestLine = 16 << 20
+
+    public init?(line: Data) {
+        guard let command = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
+        self = command
     }
 
     public var line: Data { ((try? JSONEncoder().encode(self)) ?? Data()) + [0x0A] }
