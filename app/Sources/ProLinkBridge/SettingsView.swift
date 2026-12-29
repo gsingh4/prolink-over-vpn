@@ -64,7 +64,7 @@ struct GeneralSettings: View {
                 Section {
                     Toggle(isOn: $model.readsAhead) {
                         Text("Load tracks ahead")
-                        Text("Experimental. Turn this off if tracks don't load.")
+                        Text("Experimental. Keeps loaded tracks on this Mac, up to 20 GB. Turn this off if tracks don't load.")
                     }
                 }
             }

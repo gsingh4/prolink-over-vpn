@@ -204,15 +204,21 @@ folder, so that one gains less. It has not been tried with real decks yet.
 Turn on **Load tracks ahead** in Settings on the Mac wired to the decks. The Set tab
 then shows how much of each loaded track has arrived. If it stops showing that for a
 track, the deck gets the rest from rekordbox, as it does without this. If tracks fail
-to load, turn it off and reconnect. In a terminal, use `--read-ahead`:
+to load, turn it off and reconnect.
+
+A track that arrives completely is also kept on this Mac, so it loads from here the next
+time, even after reconnecting. Prepared tracks work the same way; see
+[below](#tracks-kept-on-this-mac).
+
+In a terminal, use `--read-ahead`:
 
 ```bash
 ./app/build.sh
 sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" decks --to NAME --dhcp --read-ahead
 ```
 
-Every 30 seconds the log says how many reads it answered, and how many tracks it
-found before the decks opened them. Only the Swift bridge has this.
+Every 30 seconds the log says how many reads it answered, how many tracks it found
+before the decks opened them, and how many it saved for next time. Only the Swift bridge has this.
 
 ## Prepare a playlist
 
@@ -227,12 +233,22 @@ needs the link either way.
 3. In the **Prepare** tab, choose the playlist.
 4. Load any track from rekordbox on a deck. That shows the bridge how to ask for files.
 
-Tracks on the decks go first, so it's fine to play meanwhile. Prepared tracks are kept
-for next time, up to 20 GB, and the ones unused for longest go first. A track that has
-changed on the rekordbox computer is fetched again. They're in
-`/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks`, which only root can open.
-**Remove Tracks** deletes them while you're connected with **Load tracks ahead** on. It
-only works with rekordbox on a Mac.
+Tracks on the decks go first, so it's fine to play meanwhile. It only works with
+rekordbox on a Mac.
+
+### Tracks kept on this Mac
+
+With **Load tracks ahead** on, the Mac wired to the decks keeps prepared tracks, and those
+that a deck loaded and that arrived completely.
+
+- They take up to 20 GB together, and leave at least 5 GB of the disk free.
+- When there's no more room, the ones unused for longest go first. Tracks that were only
+  loaded make way for prepared ones, never the other way around.
+- A track that has changed on the rekordbox computer is fetched again.
+- They're in `/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks`, which only root
+  can open.
+- **Remove Tracks** in the **Prepare** tab deletes them all, while you're connected with
+  **Load tracks ahead** on.
 
 ## What the remote computer can reach
 

@@ -651,7 +651,7 @@ public final class DecksSide: BridgeSide {
         case .removePrepared:
             readAhead.prepare([])
             readAhead.store?.removeAll()
-            Log.write("Removed the prepared tracks from this Mac")
+            Log.write("Removed the saved tracks from this Mac")
         }
     }
 

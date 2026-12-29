@@ -58,6 +58,12 @@ do {
         exit(0)
     default: break
     }
+    // Tracks on disk stay open, and launchd only allows 256 files.
+    var files = rlimit()
+    if getrlimit(RLIMIT_NOFILE, &files) == 0 {
+        files.rlim_cur = max(files.rlim_cur, min(files.rlim_max, rlim_t(OPEN_MAX)))
+        setrlimit(RLIMIT_NOFILE, &files)
+    }
     let awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                       reason: "Carrying deck traffic")
 

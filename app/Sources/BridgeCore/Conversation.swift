@@ -18,7 +18,7 @@ final class Conversation {
     /// How many rekordbox computers there are, whether or not we've seen them yet.
     var computers: () -> Int = { 1 }
     /// What to call the computer with this network card. It has to stay the same
-    /// for as long as prepared tracks are kept.
+    /// for as long as saved tracks are kept.
     var computer: (MAC) -> String = { "\($0)" }
 
     let readAhead: ReadAhead?

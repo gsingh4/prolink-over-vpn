@@ -47,9 +47,9 @@ struct PrepareView: View {
                     if model.bridge.playlist != nil { Button("Close Playlist") { model.bridge.prepare(nil) } }
                     Button("Choose Playlist…", action: choose)
                 }
-                .confirmationDialog("Remove all prepared tracks from this Mac?", isPresented: $isRemoving) {
+                .confirmationDialog("Remove all saved tracks from this Mac?", isPresented: $isRemoving) {
                     Button("Remove", role: .destructive) { model.bridge.removePreparedTracks() }
-                } message: { Text("The originals stay on the rekordbox computer.") }
+                } message: { Text("That includes tracks that were kept after loading. The originals stay on the rekordbox computer.") }
             }
         }
         .padding(Space.large)

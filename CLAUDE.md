@@ -53,7 +53,7 @@ On the decks side, a frame from the wire goes through `DHCPServer`, `DeckFilter`
 
 - `DeckFilter` is the privacy boundary: only devices that have sent a Pro DJ Link packet are visible to the remote computer.
 - `Conversation` passes on what the decks and rekordbox say to each other, on both sides. It holds `LoadWatch`, `PlayerWatch` and `ReadAhead`, and the rules between them.
-- `ReadAhead` answers the decks' 8 KB NFS reads from memory, and from `TrackStore` on disk for prepared playlists. Only on with `--read-ahead`.
+- `ReadAhead` answers the decks' 8 KB NFS reads from memory, and from `TrackStore` on disk for prepared playlists and tracks that a deck loaded before. Only on with `--read-ahead`.
 - `StandIn` repeats the other end's regular messages while the link is down, so that devices don't drop each other.
 - `LoadWatch` and `PlayerWatch` only observe, to explain failed loads and to show what is playing.
 - `DecksSide` can have several `Link`s (`--also`), each with its own `Tunnel`. `owners` maps a remote MAC to its link. Track numbers and file handles are only unique per rekordbox, so key them by server too.

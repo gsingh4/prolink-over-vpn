@@ -17,8 +17,9 @@ tab before you disconnect.
       part 4, and with two computers it takes the other one for a deck in part 7.
 - [ ] Do the rest of the setup in the [README](../README.md#use-the-mac-app): Tailscale on
       both, an Ethernet cable from this Mac to the decks' switch, and what each Mac does.
-- [ ] Pick a few MP3s and at least one WAV that you haven't prepared on this Mac before.
-      Prepared tracks stay here and load faster, which would spoil the comparison in part 3.
+- [ ] Pick a few MP3s and at least one WAV that you haven't prepared or loaded on
+      this Mac before. Those stay here and load faster, which would spoil the comparison
+      in part 3.
 
 ## 1. The basics
 
@@ -57,6 +58,9 @@ If tracks stop loading in this part, turn it off and reconnect.
 - [ ] Jump around in a track with hot cues, and scratch or loop.
 - [ ] Do loads feel faster than in part 1? Don't count the first one after connecting,
       which gets little head start.
+- [ ] Wait until a track says **Fully loaded**, then a few seconds more. Disconnect, connect
+      and load a different track, then that one. It says **Fully loaded** at once, and plays
+      to the end.
 
 Leave it on for the next parts.
 

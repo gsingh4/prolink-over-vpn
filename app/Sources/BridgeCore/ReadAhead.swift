@@ -30,13 +30,15 @@ final class ReadAhead {
     /// How long to answer lookups of folders from memory. rekordbox answers the
     /// one for the file itself, because that shows if it has been replaced.
     static let freshness: TimeInterval = 10
+    /// How much to write to disk at once. Decks are waiting for answers too.
+    static let blocksAtOnce = 256
     /// How long to remember what a deck asked rekordbox for.
     static let readPatience: TimeInterval = 30
 
     var toDeck: (Bytes) -> Void = { _ in }
     var toRekordbox: (Bytes) -> Void = { _ in }
     var capacity = 512 << 20
-    /// Where prepared tracks go, if anywhere.
+    /// Where whole tracks go, if anywhere.
     var store: TrackStore?
     private(set) var cachedBytes = 0
     /// Reads from decks, and how many of those were answered from here.
@@ -46,6 +48,8 @@ final class ReadAhead {
     private(set) var mostAtOnce = 0, repeated = 0, abandoned = 0
     /// Tracks found before a deck asked for them.
     private(set) var headStarts = 0
+    /// Tracks copied to disk because a deck loaded them.
+    private(set) var saved = 0
     private var reportedReads = 0
     var requestCount: Int { requests.count }
 
@@ -85,7 +89,7 @@ final class ReadAhead {
     /// How many rekordbox computers there are, whether or not we've seen them yet.
     var computers: () -> Int = { 1 }
     /// What to call the computer with this network card. It has to stay the same
-    /// for as long as prepared tracks are kept.
+    /// for as long as saved tracks are kept.
     var computer: (MAC) -> String = { "\($0)" }
 
     /// Each computer has its own connection.
@@ -184,6 +188,7 @@ final class ReadAhead {
         for (id, file) in files where file.writer != nil && !file.isForPlan && !loaded.contains(id)
             && now - file.lastRead >= Self.interest { forget(id) }
         advancePlan(now: now)
+        saveNext()
         fetchMore(now: now)
     }
 
@@ -193,7 +198,7 @@ final class ReadAhead {
         reportedReads = reads
         return "Read-ahead answered \(answered) of \(reads) reads, holds \(cachedBytes >> 20) MB, asked for up to "
             + "\(mostAtOnce) pieces at once, repeated \(repeated), gave up \(abandoned) times, "
-            + "found \(headStarts) before the decks opened them"
+            + "found \(headStarts) before the decks opened them, saved \(saved) for next time"
     }
 
     // MARK: - Head start
@@ -224,7 +229,7 @@ final class ReadAhead {
 
     private func remember(_ location: Location, _ id: FileID) {
         tracks = tracks.filter { $0.value.id != id || $0.value.path == location.path } // It was another file's handle.
-        tracks[location.key.track] = TrackFile(id: id, path: location.path)
+        tracks[location.key.track] = TrackFile(id: id, path: location.path, computer: computer(location.route.server))
     }
 
     private static func canLookUp(_ path: String, _ names: [String]) -> Bool {
@@ -346,8 +351,8 @@ final class ReadAhead {
         if files[id]?.isBroken == true { return plan.notFound(on: id.server, of: computers()) }
         // Pushed out by a track that a deck needs, or changed since.
         guard let file = files[id], file.isForPlan, let writer = file.writer else { return plan.startAgain() }
-        // What a deck had already fetched. A bit at a time, because decks are waiting for answers too.
-        for (block, data) in file.blocks.prefix(256) {
+        // What a deck had already fetched.
+        for (block, data) in file.blocks.prefix(Self.blocksAtOnce) {
             do { try writer.write(data, block: block) } catch { return stopPlan(error, file) }
             file.blocks[block] = nil
             cachedBytes -= data.count
@@ -372,7 +377,11 @@ final class ReadAhead {
 
     private func prepare(_ id: FileID, _ file: File, _ key: TrackStore.Key, _ search: Search, _ reply: NFS.LookupReply,
                          now: TimeInterval) {
-        if file.stored != nil { return plan.saved() }
+        if file.stored != nil {
+            if store?.keep(key) == true { return plan.saved() }
+            file.stored = nil // It's still open, but gone from the disk, so it wouldn't be there next time.
+        }
+        file.copy = nil // The plan makes its own.
         guard reply.identity.size > 0 else { return plan.notFound(on: id.server, of: computers()) }
         // It may only have been too big for memory, or have failed a while ago.
         file.isBroken = false
@@ -387,6 +396,42 @@ final class ReadAhead {
         plan.found(id)
         fetchMore(now: now)
     }
+
+    // MARK: - Saving what was loaded
+
+    /// Copies a track that is all in memory to disk, for the next time it's loaded. Until that's
+    /// done, decks are answered from memory, so nothing is lost if the disk is full or fails.
+    private func saveNext() {
+        guard let store, let (id, file) = files.first(where: { $0.value.isWorthSaving }) else { return }
+        guard let copy = file.copy else {
+            // Without a path, there's no way to know it again.
+            guard let identity = file.identity, let track = tracks.values.first(where: { $0.id == id }) else { return file.cannotSave = true }
+            let key = TrackStore.Key(computer: track.computer, path: track.path, identity)
+            if let stored = store.track(key) { return use(stored, for: id, file) }
+            file.copy = try? store.writer(key, as: .played)
+            file.cannotSave = file.copy == nil
+            return
+        }
+        for block in copy.count ..< min(copy.count + Self.blocksAtOnce, file.count ?? 0) {
+            guard let data = file.blocks[block] ?? file.writer?.read(block), (try? copy.write(data, block: block)) != nil else {
+                return stopSaving(file)
+            }
+        }
+        guard copy.isComplete else { return }
+        switch copy.finish() {
+        case .saving:
+            return
+        case .done:
+            guard let stored = store.track(copy.key) else { return stopSaving(file) }
+            saved += 1
+            use(stored, for: id, file)
+        case .failed:
+            stopSaving(file)
+        }
+    }
+
+    /// Until it's loaded again.
+    private func stopSaving(_ file: File) { (file.copy, file.cannotSave) = (nil, true) }
 
     /// Reads a track from disk from now on.
     private func use(_ stored: TrackStore.Track, for id: FileID, _ file: File) {
@@ -635,7 +680,7 @@ final class ReadAhead {
     private func isTooBig(_ file: File, _ size: Int) -> Bool { size > capacity && file.stored == nil && file.writer == nil }
 
     /// Call when a deck loads it again. It only stays with rekordbox if it's too big.
-    private func retry(_ file: File, size: Int) { file.isBroken = isTooBig(file, size) }
+    private func retry(_ file: File, size: Int) { (file.isBroken, file.cannotSave) = (isTooBig(file, size), false) }
 
     /// Leaves a file to rekordbox, until it's loaded again.
     private func leave(_ id: FileID) {
@@ -669,6 +714,7 @@ final class ReadAhead {
         file.requested = []
         if let writer = file.writer, writer.isComplete { _ = writer.finish() } // It's all here, so it's worth keeping.
         file.stopWriting()
+        file.copy = nil
         requests = requests.filter { $0.value.file != id }
         held.removeAll { $0.file == id }
     }
@@ -707,6 +753,11 @@ final class ReadAhead {
         var lastUsed: TimeInterval { max(lastRead, planned) }
         /// The whole track, if it's on disk.
         var stored: TrackStore.Track?
+        /// Where it's being copied to, once it's all here.
+        var copy: TrackStore.Writer?
+        /// Whether saving it failed, so that it isn't tried all the time.
+        var cannotSave = false
+        var isWorthSaving: Bool { !cannotSave && !isForPlan && !isBroken && stored == nil && count.map { $0 > 0 && hereCount == $0 } == true }
 
         func has(_ block: Int) -> Bool { blocks[block] != nil || writer?.has(block) == true }
         var hereCount: Int { blocks.count + (writer?.count ?? 0) }
@@ -781,6 +832,8 @@ final class ReadAhead {
 
     private struct TrackFile {
         let id: FileID, path: String
+        /// Whose it was when it was found. Another one could take over the address later.
+        let computer: String
     }
 
     private struct Search {

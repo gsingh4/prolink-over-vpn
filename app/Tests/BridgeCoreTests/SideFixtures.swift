@@ -22,8 +22,7 @@ extension Surroundings {
         surroundings.makeAdapter = { port }
         surroundings.hostMACs = { [Sample.host] }
         surroundings.addresses = { [] }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("prolink-\(UUID())")
-        surroundings.trackStore = { TrackStore(folder: folder) } // Not there, and so empty.
+        surroundings.trackStore = { TrackStore(folder: URL(fileURLWithPath: "/dev/null/Tracks")) } // It can't be made, so it stays empty.
         surroundings.retryDelay = 0.01
         surroundings.routerPatience = 0
         surroundings.routerCheckInterval = 0.01
