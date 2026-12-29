@@ -10,6 +10,8 @@ enum Space {
     static let small: CGFloat = 6
     static let medium: CGFloat = 12
     static let large: CGFloat = 20
+    /// Makes the space between forms the same as between the sections of one.
+    static let betweenForms: CGFloat = -30
 }
 
 enum Size {
@@ -20,8 +22,6 @@ enum Size {
     /// Lines up with the text of standard menu items.
     static let menuInset: CGFloat = 14
     static let settingsWidth: CGFloat = 480
-    /// The title bar and tabs of the settings window.
-    static let settingsBar: CGFloat = 80
     static let activityHeight: CGFloat = 320
     static let setHeight: CGFloat = 400
     static let prepareHeight: CGFloat = 260
@@ -29,13 +29,12 @@ enum Size {
     static let menuName = 38
     /// Computers in the menu before the rest move to a submenu.
     static let menuComputers = 6
-    static let chartSpeed: CGFloat = 64
-    static let chartDelay: CGFloat = 32
-    static let chartLoss: CGFloat = 24
+    static let chartHeight: CGFloat = 48
     /// The strip under the chart where the link is poor.
-    static let chartStrip: CGFloat = 8
-    /// Room for the numbers beside the chart.
-    static let chartScale: CGFloat = 56
+    static let chartStrip: CGFloat = 6
+    /// Room for the numbers on each side of the chart.
+    static let chartScale: CGFloat = 52
+    static let chartKey: CGFloat = 14
     static let computerListWidth: CGFloat = 320
     static let computerListHeight: CGFloat = 300
 }

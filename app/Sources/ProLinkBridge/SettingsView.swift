@@ -4,19 +4,23 @@ import SwiftUI
 
 struct GeneralSettings: View {
     @ObservedObject var model: AppModel
-    /// Scrolls beyond this, for small screens.
-    var tallest = CGFloat.infinity
+    /// Called with its new height.
+    var onResize: (CGFloat) -> Void = { _ in }
 
+    /// Separate forms, because one with something as tall as the chart in it squeezes its other rows.
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            form
-            ScrollView { form }
+        VStack(spacing: Space.betweenForms) {
+            status.settingsForm().padding(.bottom, Space.medium) // Or the next form covers part of the button.
+            LinkHistoryView(history: model.linkHistory, names: model.computerNames, isLive: model.status != nil)
+            choices.settingsForm()
         }
         .frame(width: Size.settingsWidth)
-        .frame(maxHeight: tallest)
+        .background(GeometryReader { space in
+            Color.clear.onChange(of: space.size.height, perform: onResize)
+        })
     }
 
-    private var form: some View {
+    private var status: some View {
         Form {
             Section {
                 StatusSummary(summary: model.summary)
@@ -31,9 +35,11 @@ struct GeneralSettings: View {
                     ConnectButton(model: model)
                 }
             }
+        }
+    }
 
-            LinkHistoryView(history: model.linkHistory, names: model.computerNames, isLive: model.status != nil)
-
+    private var choices: some View {
+        Form {
             Section {
                 Picker("This Mac", selection: $model.role) {
                     if model.role == nil { Text("Choose…").tag(Role?.none) }
@@ -93,10 +99,16 @@ struct GeneralSettings: View {
                 if let error = model.helperError ?? model.loginItemError { Text(error).foregroundStyle(.secondary) }
             }
         }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
-        .frame(width: Size.settingsWidth)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension View {
+    /// A form that is as tall as what's in it.
+    func settingsForm() -> some View {
+        formStyle(.grouped)
+            .scrollDisabled(true)
+            .scrollContentBackground(.hidden) // The space around one form covers the next.
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -211,10 +223,29 @@ struct ActivityView: View {
     }
 }
 
+/// Fits the window to its tab at once. By itself it waits for the next change.
+private final class WindowFitter {
+    weak var window: NSWindow?
+    weak var tab: NSViewController?
+
+    func fit(_ height: CGFloat) {
+        DispatchQueue.main.async { [self] in // It's still laying itself out.
+            guard let window, let tab, tab.view.window === window else { return } // Or another tab is open.
+            let growth = height - tab.view.frame.height
+            guard growth != 0 else { return }
+            var frame = window.frame
+            frame.size.height += growth
+            frame.origin.y -= growth // Keeps the top in place, unless the bottom would leave the screen.
+            if let screen = window.screen?.visibleFrame { frame.origin.y = max(frame.origin.y, min(screen.minY, screen.maxY - frame.height)) }
+            window.setFrame(frame, display: true)
+        }
+    }
+}
+
 final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let model: AppModel
 
-    init(model: AppModel, tab: Int = 0, tallest: CGFloat = .infinity) {
+    init(model: AppModel, tab: Int = 0) {
         self.model = model
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
@@ -227,7 +258,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             tabs.addTabViewItem(item)
         }
-        add("General", "gearshape", GeneralSettings(model: model, tallest: tallest))
+        let fitter = WindowFitter()
+        add("General", "gearshape", GeneralSettings(model: model, onResize: fitter.fit))
         add("Set", "music.note.list", SetView(model: model, history: model.history))
         add("Prepare", "square.and.arrow.down", PrepareView(model: model))
         add("Activity", "list.bullet.rectangle", ActivityView(bridge: model.bridge))
@@ -239,16 +271,12 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         window.center()
         super.init(window: window)
         window.delegate = self
+        fitter.window = window
+        fitter.tab = tabs.tabViewItems[0].viewController
     }
 
     /// Picks up changes made elsewhere, such as turning Tailscale on.
     func windowDidBecomeKey(_ notification: Notification) { model.refresh() }
-
-    /// The chart appears once there's a link, and the window grows down. Keeps that on the screen.
-    func windowDidResize(_ notification: Notification) {
-        guard let window, let screen = window.screen?.visibleFrame, window.frame.minY < screen.minY else { return }
-        window.setFrameOrigin(NSPoint(x: window.frame.minX, y: min(screen.minY, screen.maxY - window.frame.height)))
-    }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 

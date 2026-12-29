@@ -10,8 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var changes: AnyCancellable?
     private var shown: [AnyHashable] = []
-    private lazy var settingsWindow = SettingsWindow(
-        model: model, tallest: (NSScreen.screens.map(\.visibleFrame.height).min() ?? .infinity) - Size.settingsBar)
+    private lazy var settingsWindow = SettingsWindow(model: model)
 
     init(model: AppModel) { self.model = model }
 

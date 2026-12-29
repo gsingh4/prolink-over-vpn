@@ -22,28 +22,12 @@ public enum LinkHealth: Int, Comparable, CaseIterable {
     }
 }
 
-/// How each link has been doing, for the chart. Kept until the app quits.
+/// How each link has been doing in the last five minutes, for the chart.
 public final class LinkHistory: ObservableObject {
-    public enum Range: CaseIterable {
-        case minutes, hour, hours
-
-        public var seconds: TimeInterval {
-            switch self {
-            case .minutes: return 5 * 60
-            case .hour: return 3600
-            case .hours: return 4 * 3600
-            }
-        }
-
-        /// Seconds in one step of the chart. The bridge reports about once a second, so shorter ones could be empty.
-        var step: TimeInterval {
-            switch self {
-            case .minutes: return 3
-            case .hour: return 20
-            case .hours: return 80
-            }
-        }
-    }
+    /// How far back it goes, in seconds.
+    static let length: TimeInterval = 5 * 60
+    /// Seconds in one step of the chart. The bridge reports about once a second, so shorter ones could be empty.
+    static let step: TimeInterval = 3
 
     /// The worst of a stretch of time, and its top speed.
     public struct Step: Equatable {
@@ -75,6 +59,12 @@ public final class LinkHistory: ObservableObject {
             return [speed.map(LinkQuality.speed), delay.map(LinkQuality.delay), loss.map(LinkQuality.lossInSentence)]
                 .compactMap { $0 }.joined(separator: ", ")
         }
+
+        /// What the lines don't show, if anything.
+        public var note: String? {
+            if isDropped { return "dropped" }
+            return loss.flatMap { $0 > 0 ? LinkQuality.lossInSentence($0) : nil }
+        }
     }
 
     /// The computers of the latest connection that have a history.
@@ -97,7 +87,7 @@ public final class LinkHistory: ObservableObject {
             if link.up { linked.insert(link.ip) }
             guard linked.contains(link.ip) else { continue }
             var known = samples[link.ip] ?? []
-            let expired = known.prefix { now.timeIntervalSince($0.time) > Self.longest }.count
+            let expired = known.prefix { now.timeIntervalSince($0.time) > Self.length + Self.step }.count
             known.removeFirst(expired)
             known.append(Step(link, at: now))
             samples[link.ip] = known
@@ -106,17 +96,15 @@ public final class LinkHistory: ObservableObject {
         if !found.isEmpty, found != computers { computers = found }
     }
 
-    private static let longest = Range.allCases.map { $0.seconds + $0.step }.max()!
-
     public func latest(of computer: String) -> Step? { samples[computer]?.last }
 
     public func sampleCount(of computer: String) -> Int { samples[computer]?.count ?? 0 }
 
     /// Oldest first, with nil for when there was no connection. Steps start at round
     /// times, so that they keep their contents as the chart moves on.
-    public func steps(of computer: String, over range: Range, until end: Date) -> [Step?] {
-        let count = Int(range.seconds / range.step)
-        func number(_ time: Date) -> Int { Int((time.timeIntervalSince1970 / range.step).rounded(.down)) }
+    public func steps(of computer: String, until end: Date) -> [Step?] {
+        let count = Int(Self.length / Self.step)
+        func number(_ time: Date) -> Int { Int((time.timeIntervalSince1970 / Self.step).rounded(.down)) }
         let first = number(end) - count + 1
         var steps = [Step?](repeating: nil, count: count)
         for sample in samples[computer] ?? [] {

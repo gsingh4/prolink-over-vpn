@@ -191,10 +191,11 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
   starts relayed and becomes direct after a few seconds. Activity in the app
   doesn't list this, but the terminal does when it changes.
 
-Settings draws the first three over the last 5 minutes, hour or 4 hours, until you quit
-the app. Point at the chart for the numbers at that moment. Over a longer time, it shows
-the worst of every 20 or 80 seconds. The colours are about whether the link can carry
-tracks, so a low speed is fine when nothing is loading:
+Settings draws speed and delay over the last 5 minutes. Click either name to hide its
+line, or the arrow to hide the chart. Point at the chart for the numbers at that moment,
+including any loss. The colours are about whether the link can carry tracks, so a low
+speed is fine when nothing is loading. The strip underneath has the worst of delay and
+loss:
 
 | | Good (green) | Fair (yellow) | Poor (red) |
 | --- | --- | --- | --- |

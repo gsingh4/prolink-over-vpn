@@ -1,13 +1,15 @@
 import BridgeKit
 import SwiftUI
 
-/// Speed, delay and loss over time, for one computer.
+/// Speed and delay over the last five minutes, for one computer.
 struct LinkHistoryView: View {
     @ObservedObject var history: LinkHistory
     let names: [String: String]
     /// Whether the bridge is running. Otherwise the chart stays as it was.
     let isLive: Bool
-    @State private var range = LinkHistory.Range.minutes
+    @AppStorage("showsLinkHistory") private var isOpen = true
+    @AppStorage("showsLinkSpeed") private var showsSpeed = true
+    @AppStorage("showsLinkDelay") private var showsDelay = true
     @State private var chosen: String?
     @State private var pointed: CGFloat?
 
@@ -15,113 +17,124 @@ struct LinkHistoryView: View {
 
     var body: some View {
         if let computer, let latest = history.latest(of: computer) {
-            let end = isLive ? history.now : latest.time
-            let chart = LinkChart(steps: history.steps(of: computer, over: range, until: end), latest: isLive ? latest : nil,
-                                  start: end - range.seconds, end: end, pointed: pointed)
-            Section {
-                VStack(alignment: .leading, spacing: Space.medium) {
-                    header(computer)
-                    chart
-                        .onContinuousHover { phase in
+            let steps = history.steps(of: computer, until: isLive ? history.now : latest.time)
+            let chart = LinkChart(steps: steps, latest: isLive ? latest : nil, showsSpeed: showsSpeed, showsDelay: showsDelay, pointed: pointed)
+            Form {
+                VStack(alignment: .leading, spacing: Space.small) {
+                    header(computer, isOpen ? chart.pointedStep : nil, latest)
+                    if isOpen {
+                        chart.onContinuousHover { phase in
                             if case .active(let point) = phase { pointed = point.x } else { pointed = nil }
                         }
-                    footer(chart.pointedStep)
+                    }
                 }
             }
+            .settingsForm()
         }
     }
 
-    private func header(_ computer: String) -> some View {
-        HStack {
-            if history.computers.count > 1 {
+    /// Has the numbers for where the pointer is, or for now.
+    private func header(_ computer: String, _ pointed: LinkHistory.Step?, _ latest: LinkHistory.Step) -> some View {
+        let step = pointed ?? (isLive ? latest : nil)
+        return HStack(spacing: Space.small) {
+            Button {
+                isOpen.toggle()
+                self.pointed = nil
+            } label: {
+                HStack(spacing: Space.small) {
+                    Image(systemName: "chevron.right")
+                        .font(.chart)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .foregroundStyle(.secondary)
+                    if let pointed {
+                        Text([pointed.time.formatted(date: .omitted, time: .standard), pointed.note].compactMap { $0 }.joined(separator: ", "))
+                            .font(.chart)
+                            .monospacedDigit()
+                    } else if history.computers.count == 1 || !isOpen {
+                        Text("Last 5 minutes")
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isOpen ? "Hide link history" : "Show link history")
+            if history.computers.count > 1, isOpen, pointed == nil {
                 Picker("Computer", selection: Binding(get: { computer }, set: { chosen = $0 })) {
                     ForEach(history.computers, id: \.self) { Text(names[$0] ?? $0).tag($0) }
                 }
                 .labelsHidden()
                 .fixedSize()
-            } else {
-                Text("Link history")
             }
-            Spacer()
-            Picker("Time shown", selection: $range) {
-                ForEach(LinkHistory.Range.allCases, id: \.self) { Text($0.name).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-        }
-    }
-
-    /// The legend, or what the pointer is on.
-    private func footer(_ step: LinkHistory.Step?) -> some View {
-        HStack(spacing: Space.medium) {
-            if let step {
-                Text("\(step.time.formatted(date: .omitted, time: .standard)): \(step.details)").monospacedDigit()
-            } else {
-                ForEach(LinkHealth.allCases, id: \.self) { health in
-                    HStack(spacing: Space.small) {
-                        HealthMark(health: health)
-                        Text(health == .poor ? "Poor or dropped" : health.name)
-                    }
-                }
+            Spacer(minLength: 0)
+            if isOpen {
+                LineToggle(title: "Speed", value: step?.speed.map(LinkQuality.speed), line: .speed, isOn: $showsSpeed)
+                LineToggle(title: "Delay", value: step?.delay.map(LinkQuality.delay), line: .delay, isOn: $showsDelay)
             }
         }
-        .font(.chart)
-        .foregroundStyle(.secondary)
         .lineLimit(1)
-        .accessibilityHidden(true)
     }
 }
 
-extension LinkHistory.Range {
-    var name: String {
-        switch self {
-        case .minutes: return "5 min"
-        case .hour: return "1 hour"
-        case .hours: return "4 hours"
-        }
+/// The two lines differ in shape, because their colour is the health of the link.
+private enum ChartLine {
+    case speed, delay
+
+    var style: StrokeStyle {
+        StrokeStyle(lineWidth: 1.5, lineCap: self == .speed ? .round : .butt, lineJoin: .round, dash: self == .speed ? [] : [3, 2])
     }
 }
 
-/// A piece of the strip under the chart. Worse is taller, so it reads without colour.
-private struct HealthMark: View {
-    let health: LinkHealth
+/// Shows or hides a line, and says what it's at.
+private struct LineToggle: View {
+    let title: String, value: String?
+    let line: ChartLine
+    @Binding var isOn: Bool
 
     var body: some View {
-        Rectangle()
-            .fill(health.color)
-            .frame(width: Size.chartStrip, height: health.stripHeight)
-            .frame(height: Size.chartStrip, alignment: .bottom)
+        Button { isOn.toggle() } label: {
+            HStack(spacing: Space.small) {
+                Path { $0.move(to: CGPoint(x: 0, y: 1)); $0.addLine(to: CGPoint(x: Size.chartKey, y: 1)) }
+                    .stroke(style: line.style)
+                    .frame(width: Size.chartKey, height: 2)
+                Text(title).strikethrough(!isOn)
+                if isOn, let value { Text(value).monospacedDigit().foregroundStyle(.secondary) }
+            }
+            .font(.chart)
+            .foregroundStyle(isOn ? .primary : .tertiary)
+            .padding(.horizontal, Space.small)
+            .padding(.vertical, Space.tight)
+            .background(.quaternary.opacity(isOn ? 1 : 0), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(isOn ? "Hide \(title.lowercased())" : "Show \(title.lowercased())")
+        .accessibilityLabel(title)
+        .accessibilityValue([isOn ? "Shown" : "Hidden", value].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
+/// Delay reads on the left and speed on the right.
 private struct LinkChart: View {
     let steps: [LinkHistory.Step?]
     /// How the link is right now, or nil if there is no connection.
     let latest: LinkHistory.Step?
-    let start: Date, end: Date
+    let showsSpeed: Bool, showsDelay: Bool
     let pointed: CGFloat?
 
-    /// One of the graphs, which share the time axis.
-    private struct Lane {
-        let title: String, now: String?, top: String
-        let height: CGFloat
-        /// From 0 to 1.
-        let values: [(share: Double, health: LinkHealth)?]
-    }
+    private typealias Value = (share: Double, health: LinkHealth)
 
-    private static let labelHeight: CGFloat = 16
-    private static let height = 4 * labelHeight + Size.chartSpeed + Size.chartDelay + Size.chartLoss + 4 * Space.small + Size.chartStrip
-    private static let plotWidth = Size.settingsWidth - 4 * Space.large - Size.chartScale
+    private static let plot = CGRect(x: Size.chartScale, y: Space.small, width: Size.settingsWidth - 4 * Space.large - 2 * Size.chartScale,
+                                     height: Size.chartHeight)
+    private static let height = plot.maxY + Space.tight + Size.chartStrip
 
     var pointedStep: LinkHistory.Step? {
-        guard let pointed, 0 ..< Self.plotWidth ~= pointed else { return nil }
-        return steps[min(Int(pointed / Self.plotWidth * CGFloat(steps.count)), steps.count - 1)]
+        guard let pointed, Self.plot.minX ..< Self.plot.maxX ~= pointed else { return nil }
+        return steps[min(Int((pointed - Self.plot.minX) / Self.plot.width * CGFloat(steps.count)), steps.count - 1)]
     }
 
     var body: some View {
         Canvas { context, _ in draw(context) }
-            .frame(width: Self.plotWidth + Size.chartScale, height: Self.height)
+            .frame(width: Self.plot.maxX + Size.chartScale, height: Self.height)
             .accessibilityElement()
             .accessibilityLabel("Link history")
             .accessibilityValue(spoken)
@@ -130,24 +143,6 @@ private struct LinkChart: View {
     private var spoken: String {
         let now = latest.map { "Now \($0.health.name.lowercased()): \($0.details). " } ?? ""
         return now + "At worst \((steps.compactMap { $0?.health }.max() ?? .good).name.lowercased()), \(drops.count) dropouts."
-    }
-
-    private var lanes: [Lane] {
-        func lane(_ title: String, _ height: CGFloat, least: Double, _ value: (LinkHistory.Step) -> Double?,
-                  _ health: (LinkHistory.Step) -> LinkHealth, now: String?, words: (Double) -> String) -> Lane {
-            let top = Self.roundUp(max(least, steps.compactMap { $0.flatMap(value) }.max() ?? 0))
-            return Lane(title: title, now: now, top: words(top), height: height,
-                        values: steps.map { step in step.flatMap { step in value(step).map { ($0 / top, health(step)) } } })
-        }
-        let current = latest.flatMap { $0.isDropped ? nil : $0 }
-        return [
-            lane("Speed", Size.chartSpeed, least: 500_000, { $0.speed.map(Double.init) }, \.health,
-                 now: current?.speed.map(LinkQuality.speed), words: { LinkQuality.speed(Int($0)) }),
-            lane("Delay", Size.chartDelay, least: 100, { $0.delay.map(Double.init) }, \.delayHealth,
-                 now: current?.delay.map(LinkQuality.delay), words: { LinkQuality.delay(Int($0)) }),
-            lane("Loss", Size.chartLoss, least: 0.05, \.loss, \.lossHealth,
-                 now: current.map { $0.loss.map(LinkQuality.loss) ?? "Measuring…" }, words: { "\(Int(($0 * 100).rounded()))%" }),
-        ]
     }
 
     /// The next of 1, 2 or 5 times a power of ten.
@@ -168,76 +163,68 @@ private struct LinkChart: View {
         }
     }
 
-    private func x(_ index: Int) -> CGFloat { CGFloat(index) / CGFloat(steps.count) * Self.plotWidth }
+    private func x(_ index: Int) -> CGFloat { Self.plot.minX + CGFloat(index) / CGFloat(steps.count) * Self.plot.width }
 
     private func draw(_ context: GraphicsContext) {
-        func text(_ string: String, _ x: CGFloat, _ y: CGFloat, _ anchor: UnitPoint, _ color: Color = .secondary) {
-            context.draw(Text(string).font(.chart).monospacedDigit().foregroundColor(color), at: CGPoint(x: x, y: y), anchor: anchor)
+        func text(_ string: String, _ x: CGFloat, _ y: CGFloat, _ anchor: UnitPoint) {
+            context.draw(Text(string).font(.chart).monospacedDigit().foregroundColor(.secondary), at: CGPoint(x: x, y: y), anchor: anchor)
         }
-        let width = Self.plotWidth, drops = drops
-        var y: CGFloat = 0
-        for lane in lanes {
-            text(lane.title, 0, y, .topLeading)
-            if let now = lane.now { text(now, width, y, .topTrailing, .primary) }
-            y += Self.labelHeight
-            for line in [y, y + lane.height] {
-                context.stroke(Path { $0.move(to: CGPoint(x: 0, y: line)); $0.addLine(to: CGPoint(x: width, y: line)) },
-                               with: .color(.chartGrid), lineWidth: 1)
-            }
-            text(lane.top, width + Space.small, y, .leading)
-            for drop in drops {
-                context.fill(Path(CGRect(x: x(drop.lowerBound), y: y, width: x(drop.count), height: lane.height)),
-                             with: .color(LinkHealth.poor.color.opacity(0.2)))
-            }
-            draw(lane, at: y, context)
-            y += lane.height + Space.small
+        let plot = Self.plot
+        for y in [plot.minY, plot.maxY] {
+            context.stroke(Path { $0.move(to: CGPoint(x: plot.minX, y: y)); $0.addLine(to: CGPoint(x: plot.maxX, y: y)) },
+                           with: .color(.chartGrid), lineWidth: 1)
         }
-        if let drop = drops.last, let step = steps[drop.lowerBound] {
-            let isLeft = x(drop.upperBound) > width * 0.6
-            text("Dropped \(step.time.formatted(date: .omitted, time: .shortened))",
-                 isLeft ? x(drop.lowerBound) - Space.small : x(drop.upperBound) + Space.small,
-                 Self.labelHeight + Space.tight, isLeft ? .topTrailing : .topLeading)
+        for drop in drops {
+            context.fill(Path(CGRect(x: x(drop.lowerBound), y: plot.minY, width: x(drop.upperBound) - x(drop.lowerBound), height: plot.height)),
+                         with: .color(LinkHealth.poor.color.opacity(0.2)))
+        }
+        if showsSpeed {
+            let top = Self.roundUp(max(500_000, Double(steps.compactMap { $0?.speed }.max() ?? 0)))
+            text(LinkQuality.speed(Int(top)), plot.maxX + Space.small, plot.minY, .leading)
+            draw(.speed, steps.map { step in step?.speed.map { (Double($0) / top, step!.health) } }, context)
+        }
+        if showsDelay {
+            let top = Self.roundUp(max(100, Double(steps.compactMap { $0?.delay }.max() ?? 0)))
+            text(LinkQuality.delay(Int(top)), plot.minX - Space.small, plot.minY, .trailing)
+            draw(.delay, steps.map { step in step?.delay.map { (Double($0) / top, step!.delayHealth) } }, context)
         }
         for (index, step) in steps.enumerated() {
             guard let health = step?.health else { continue }
-            context.fill(Path(CGRect(x: x(index), y: y + Size.chartStrip - health.stripHeight, width: x(1) + 0.5, height: health.stripHeight)),
-                         with: .color(health.color))
+            context.fill(Path(CGRect(x: x(index), y: Self.height - health.stripHeight, width: x(index + 1) - x(index) + 0.5,
+                                     height: health.stripHeight)), with: .color(health.color))
         }
-        y += Size.chartStrip
         if let pointed, pointedStep != nil {
-            context.stroke(Path { $0.move(to: CGPoint(x: pointed, y: Self.labelHeight)); $0.addLine(to: CGPoint(x: pointed, y: y)) },
+            context.stroke(Path { $0.move(to: CGPoint(x: pointed, y: plot.minY)); $0.addLine(to: CGPoint(x: pointed, y: Self.height)) },
                            with: .style(.secondary), lineWidth: 1)
         }
-        y += Space.small
-        func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
-        text(time(start), 0, y, .topLeading)
-        text(time(start + end.timeIntervalSince(start) / 2), width / 2, y, .top)
-        text(latest == nil ? time(end) : "Now", width, y, .topTrailing)
     }
 
-    /// The line, in the colour of its health, over a faint area. Breaks where there's no value.
-    private func draw(_ lane: Lane, at top: CGFloat, _ context: GraphicsContext) {
+    /// In the colour of its health. Breaks where there's no value.
+    private func draw(_ line: ChartLine, _ values: [Value?], _ context: GraphicsContext) {
         func point(_ index: Int, _ share: Double) -> CGPoint {
-            CGPoint(x: (x(index) + x(index + 1)) / 2, y: top + lane.height * (1 - share))
+            CGPoint(x: (x(index) + x(index + 1)) / 2, y: Self.plot.maxY - Self.plot.height * share)
         }
-        var lines: [LinkHealth: Path] = [:], areas: [LinkHealth: Path] = [:]
-        for (index, value) in lane.values.enumerated() {
+        var pieces: [(health: LinkHealth, points: [CGPoint])] = []
+        var before: Value?
+        for (index, value) in values.enumerated() {
+            defer { before = value }
             guard let value else { continue }
             let to = point(index, value.share)
-            guard index > 0, let before = lane.values[index - 1] else {
-                lines[value.health, default: Path()].move(to: to)
-                lines[value.health]!.addLine(to: CGPoint(x: to.x + 0.1, y: to.y)) // So that a single value shows.
+            guard let before else {
+                pieces.append((value.health, [to, CGPoint(x: to.x + 0.1, y: to.y)])) // So that a single value shows.
                 continue
             }
-            let from = point(index - 1, before.share), health = max(before.health, value.health), bottom = top + lane.height
-            lines[health, default: Path()].move(to: from)
-            lines[health]!.addLine(to: to)
-            areas[health, default: Path()].addLines([CGPoint(x: from.x, y: bottom), from, to, CGPoint(x: to.x, y: bottom)])
+            let health = max(before.health, value.health)
+            // One long piece keeps its dashes even.
+            if pieces.last?.health != health { pieces.append((health, [point(index - 1, before.share)])) }
+            pieces[pieces.count - 1].points.append(to)
         }
-        for (health, area) in areas { context.fill(area, with: .color(health.color.opacity(0.12))) }
-        for health in LinkHealth.allCases {
-            guard let line = lines[health] else { continue }
-            context.stroke(line, with: .color(health.color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        for piece in pieces {
+            if line == .speed, let first = piece.points.first, let last = piece.points.last {
+                let area = [CGPoint(x: first.x, y: Self.plot.maxY)] + piece.points + [CGPoint(x: last.x, y: Self.plot.maxY)]
+                context.fill(Path { $0.addLines(area) }, with: .color(piece.health.color.opacity(0.15)))
+            }
+            context.stroke(Path { $0.addLines(piece.points) }, with: .color(piece.health.color), style: line.style)
         }
     }
 }

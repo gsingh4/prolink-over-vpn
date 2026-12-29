@@ -19,7 +19,7 @@ final class LinkHistoryTests: XCTestCase {
 
     private let down = BridgeStatus.Link(ip: "1", up: false)
 
-    private func steps(_ range: LinkHistory.Range = .minutes) -> [LinkHistory.Step?] { history.steps(of: "1", over: range, until: now) }
+    private func steps() -> [LinkHistory.Step?] { history.steps(of: "1", until: now) }
 
     func testHealth() {
         XCTAssertEqual([100, 101, 200, 201].map { LinkHealth(delay: $0) }, [.good, .fair, .fair, .poor])
@@ -64,31 +64,28 @@ final class LinkHistoryTests: XCTestCase {
         XCTAssertEqual(history.computers, ["1"])
     }
 
-    /// However long the range, one bad second shows.
+    /// One bad second shows.
     func testStepsKeepTheWorst() {
         report(up(), seconds: 100)
         report(up(rtt: 500, loss: 0.2, speed: 2_000_000))
         report(up(), seconds: 100)
-        for range in LinkHistory.Range.allCases {
-            let steps = steps(range).compactMap { $0 }
-            XCTAssertEqual(steps.compactMap(\.delay).max(), 500)
-            XCTAssertEqual(steps.compactMap(\.loss).max(), 0.2)
-            XCTAssertEqual(steps.compactMap(\.speed).max(), 2_000_000)
-        }
+        let steps = steps().compactMap { $0 }
+        XCTAssertEqual(steps.compactMap(\.delay).max(), 500)
+        XCTAssertEqual(steps.compactMap(\.loss).max(), 0.2)
+        XCTAssertEqual(steps.compactMap(\.speed).max(), 2_000_000)
     }
 
     func testStepsFillTheRange() {
         report(up(), seconds: 400)
         XCTAssertEqual(steps().count, 100)
         XCTAssertTrue(steps().allSatisfy { $0 != nil })
-        XCTAssertEqual(steps(.hour).count, 180)
     }
 
-    func testForgetsWhatNoRangeShows() {
+    func testForgetsWhatTheChartNoLongerShows() {
         report(up(rtt: 500))
-        now += 5 * 3600
+        now += 310
         report(up())
-        XCTAssertEqual(steps(.hours).compactMap { $0?.delay }.max(), 40)
+        XCTAssertEqual(steps().compactMap { $0?.delay }.max(), 40)
         XCTAssertEqual(history.sampleCount(of: "1"), 1)
     }
 
@@ -106,7 +103,11 @@ final class LinkHistoryTests: XCTestCase {
         XCTAssertEqual(history.latest(of: "1")?.details, "1.2 MB/s, 40 ms")
         report(up())
         XCTAssertEqual(history.latest(of: "1")?.details, "Idle, 40 ms, no loss")
+        XCTAssertNil(history.latest(of: "1")?.note)
+        report(up(loss: 0.02))
+        XCTAssertEqual(history.latest(of: "1")?.note, "2.0% lost")
         report(down)
         XCTAssertEqual(history.latest(of: "1")?.details, "Connection dropped")
+        XCTAssertEqual(history.latest(of: "1")?.note, "dropped")
     }
 }

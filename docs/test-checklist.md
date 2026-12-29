@@ -28,8 +28,7 @@ tab before you disconnect.
 - [ ] Do what the menu says until it says **Linked**. It may ask you to turn a deck off
       and on.
 - [ ] Click **LINK** in rekordbox. You can browse its tracks from a deck.
-- [ ] General shows delay, loss, speed and route. Give it a minute or two: each appears once
-      it's known, and loss says **Measuring…** until then.
+- [ ] General shows the route, and a chart with speed and delay. Each appears once it's known.
 - [ ] The chart shows a bump in speed for each load, and stays green while nothing loads.
       Turn Tailscale off on the other computer for 20 seconds: the chart marks the dropout.
 - [ ] Load a track from rekordbox, not from a USB stick, on each player and play it. The
