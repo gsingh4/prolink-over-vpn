@@ -72,6 +72,30 @@ final class TunnelTests: LoopbackTestCase {
         XCTAssertEqual(remote.peer, decks.socket.local)
     }
 
+    /// What the app reads, all the way from the deck's request.
+    func testStatusIncludesFailedLoads() throws {
+        for readAhead in [false, true] {
+            let side = DecksSide(to: "", readAhead: readAhead)
+            var now: TimeInterval = 100
+            side.clock = { now }
+            side.fromPort(Sample.announcement(Sample.deck))
+            side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox"))
+            side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
+            side.fromTunnel(NFSSample.found(1, handle: 1))
+            side.fromPort(NFSSample.lookup(2, in: NFSSample.handle(1), "Music SSD"))
+            side.fromTunnel(NFSSample.failed(2, 2))
+            XCTAssertEqual(side.status().problems, []) // Not connected, which matters more.
+            side.tunnel = decks
+            let line = BridgeMessage.status(side.status()).line
+            XCTAssertTrue(String(decoding: line, as: UTF8.self).contains(#""name":"Music SSD""#))
+            guard case .status(let status)? = BridgeMessage(line: line.dropLast()) else { return XCTFail("no status") }
+            XCTAssertEqual(status.problems.map(\.code), [.missingDrive])
+            now += BridgeSide.deviceTimeout + 1
+            side.fromPort(Sample.announcement(Sample.deck))
+            XCTAssertEqual(side.status().problems.map(\.code), [.noRekordbox, .missingDrive]) // The app shows the first.
+        }
+    }
+
     func testOldCopyOnTheOtherComputerIsReported() {
         let side = DecksSide(to: "")
         side.tunnel = decks
@@ -97,13 +121,34 @@ final class SideTests: XCTestCase {
         XCTAssertEqual(side.problems().map(\.code), [.noDecks])
         see(side, Sample.deck, "169.254.223.189")
         XCTAssertEqual(side.problems().map(\.code), [.oldAddress])
-        XCTAssertEqual(side.problems()[0].device, "CDJ-3000")
+        XCTAssertEqual(side.problems()[0].name, "CDJ-3000")
         see(side, Sample.deck, "10.77.83.50")
         XCTAssertEqual(side.problems().map(\.code), [.noRekordbox])
         see(side, Sample.remote, "10.77.83.60", .rekordbox)
         XCTAssertEqual(side.problems(), [])
         now += BridgeSide.deviceTimeout + 1
         XCTAssertEqual(side.problems().map(\.code), [.noDecks])
+    }
+
+    /// Both ends see the same thing, so whoever is at either one can fix it.
+    func testBothSidesExplainAFailedLoad() throws {
+        for side in [DecksSide(to: ""), RekordboxSide()] as [BridgeSide] {
+            let tunnel = try Tunnel(bind: loopback)
+            side.tunnel = tunnel
+            side.clock = { self.now }
+            let isDecks = side is DecksSide
+            let deck: (Bytes) -> Void = { isDecks ? side.fromPort($0) : side.fromTunnel($0) }
+            let rekordbox: (Bytes) -> Void = { isDecks ? side.fromTunnel($0) : side.fromPort($0) }
+            deck(Sample.announcement(Sample.deck))
+            rekordbox(Sample.announcement(Sample.remote, "rekordbox"))
+            XCTAssertEqual(side.loadProblems(), [])
+            deck(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
+            rekordbox(NFSSample.found(1, handle: 1))
+            deck(NFSSample.lookup(2, in: NFSSample.handle(1), "Music SSD"))
+            rekordbox(NFSSample.failed(2, 2))
+            XCTAssertEqual(side.loadProblems().map(\.code), [.missingDrive])
+            XCTAssertEqual(side.loadProblems()[0].name, "Music SSD")
+        }
     }
 
     func testRekordboxSideExplainsEachStage() {
