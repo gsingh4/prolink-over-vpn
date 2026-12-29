@@ -612,6 +612,65 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(bridge.phase, .off)
     }
 
+    func testOnlyTheFirstAnswerCounts() {
+        let cancelled = HelperAnswer(), started = HelperAnswer(), late = HelperAnswer()
+        XCTAssertTrue(cancelled.cancel())
+        XCTAssertFalse(cancelled.give(true))
+        XCTAssertFalse(cancelled.wait(5))
+        XCTAssertTrue(started.give(true))
+        XCTAssertFalse(started.cancel())
+        XCTAssertTrue(started.wait(5))
+        XCTAssertFalse(late.wait(0.01))
+        XCTAssertFalse(late.give(true))
+    }
+
+    /// Whoever cancels in time can be sure that the bridge has nothing to do.
+    func testNoRequestIsSentOnceCancelled() {
+        for round in 0 ..< 100 {
+            let slow = SlowHelper(delay: 0), answer = HelperAnswer(), asked = DispatchSemaphore(value: 0)
+            let closed = expectation(description: "closed")
+            var received: Data?, socket: StatusSocket?
+            slow.onRequest = { _ in asked.signal() }
+            slow.onStart = { connection in
+                received = connection.readDataToEndOfFile()
+                closed.fulfill()
+            }
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                socket = try? StatusSocket(helper: slow.connect(), arguments: ["rekordbox"], answer: answer)
+                done.signal()
+            }
+            XCTAssertEqual(asked.wait(timeout: .now() + 5), .success)
+            usleep(UInt32(round % 20) * 10)
+            let isInTime = answer.cancel()
+            XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+            XCTAssertEqual(socket == nil, isInTime)
+            socket = nil // This closes it.
+            wait(for: [closed], timeout: 5)
+            XCTAssertEqual(received, isInTime ? Data() : Data("[\"rekordbox\"]\n".utf8))
+        }
+    }
+
+    /// Whichever comes first. Thread Sanitizer would notice if one could read what the other is writing.
+    func testCancellingWhileTheHelperAnswers() {
+        for round in 0 ..< 100 {
+            let slow = SlowHelper(delay: 0), asked = DispatchSemaphore(value: 0), closed = expectation(description: "closed")
+            slow.onRequest = { _ in asked.signal() }
+            slow.onStart = { connection in
+                let received = connection.readDataToEndOfFile()
+                XCTAssertTrue([Data(), Data("[\"rekordbox\"]\n".utf8)].contains(received)) // All of it, or nothing.
+                closed.fulfill()
+            }
+            let bridge = Bridge(helper: slow.connect) { _, _ in XCTFail("asked for a password") }
+            bridge.connect(BridgeSettings(role: .rekordbox))
+            XCTAssertEqual(asked.wait(timeout: .now() + 5), .success)
+            usleep(UInt32(round % 20) * 10)
+            bridge.disconnect()
+            wait(for: [closed], timeout: 5)
+            XCTAssertEqual(bridge.phase, .off)
+        }
+    }
+
     func testHelperRefusesOtherRequests() throws {
         let (server, connect) = try serve()
         for arguments in [["rehearse"], ["decks", "--to", "x", "--record", "/etc/x"], ["rekordbox", "--status-socket", "/tmp/x"]] {
