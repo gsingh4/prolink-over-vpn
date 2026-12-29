@@ -32,8 +32,18 @@ final class SummaryTests: XCTestCase {
         XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
 
+    func testLinkQualityInWords() {
+        func rows(_ loss: Double?, _ speed: Int, _ route: Route?) -> [String] {
+            LinkQuality(BridgeStatus(up: true, rtt: 36, loss: loss, speed: speed), route: route).rows.map(\.value)
+        }
+        XCTAssertEqual(rows(nil, 900, nil), ["36 ms", "Measuring…", "Idle"])
+        XCTAssertEqual(rows(0, 163_000, .direct), ["36 ms", "None", "163 KB/s", "Direct"])
+        XCTAssertEqual(rows(0.0004, 1_240_000, .relayed), ["36 ms", "Under 0.1%", "1.2 MB/s", "Relayed by Tailscale, may be slower"])
+        XCTAssertEqual(rows(0.0126, 0, nil)[1], "1.3%")
+    }
+
     func testMessagesSurviveTheTrip() {
-        let status = BridgeStatus(up: true, rtt: 36, devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
+        let status = BridgeStatus(up: true, rtt: 36, loss: 0.01, speed: 5, peer: "100.64.0.1", devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
                                   problems: [.init(.oldAddress, "text", name: "XDJ-XZ")])
         for message in [.status(status), .log(time: "1", text: "a\nb"), .error("No")] as [BridgeMessage] {
             XCTAssertEqual(message.line.filter { $0 == 0x0A }.count, 1)

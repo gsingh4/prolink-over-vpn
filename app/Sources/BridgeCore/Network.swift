@@ -1,18 +1,27 @@
 import Foundation
 import SystemConfiguration
 
+public enum Route: Equatable, Hashable {
+    case direct
+    /// Through another computer, when no direct connection is possible.
+    case relayed
+}
+
 /// Another computer on Tailscale that could run the other end.
 public struct Peer: Equatable, Identifiable, Hashable {
     public let id: String
     public let name: String
     public let ip: String
     public let online: Bool
+    /// How Tailscale reaches it, or nil if it hasn't lately.
+    public let route: Route?
 
-    public init(id: String, name: String, ip: String, online: Bool) {
+    public init(id: String, name: String, ip: String, online: Bool, route: Route? = nil) {
         self.id = id
         self.name = name
         self.ip = ip
         self.online = online
+        self.route = route
     }
 }
 
@@ -47,6 +56,8 @@ public struct Tailscale: Equatable {
                 let OS: String?
                 let Online: Bool?
                 let TailscaleIPs: [String]?
+                let Active: Bool?
+                let CurAddr: String?
             }
             let BackendState: String?
             let Peer: [String: Node]?
@@ -57,11 +68,15 @@ public struct Tailscale: Equatable {
                   let ip = node.TailscaleIPs?.first(where: { !$0.contains(":") }) else { return nil }
             let id = node.DNSName.flatMap { $0.isEmpty ? nil : $0 } ?? node.HostName ?? ip
             return Peer(id: id, name: id.split(separator: ".").first.map(String.init) ?? id,
-                        ip: ip, online: node.Online ?? false)
+                        ip: ip, online: node.Online ?? false,
+                        route: node.Active == true ? (node.CurAddr ?? "").isEmpty ? .relayed : .direct : nil)
         }
         .sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) }
         return Tailscale(isRunning: status.BackendState == "Running", peers: peers)
     }
+
+    /// How Tailscale reaches the computer with this address.
+    public func route(to ip: String) -> Route? { peers.first { $0.ip == ip }?.route }
 
     /// The computer whose full or short name matches.
     static func find(_ wanted: String, in peers: [Peer]) throws -> Peer {

@@ -55,15 +55,24 @@ public struct BridgeStatus: Codable, Equatable {
     public var waiting: Bool
     /// Round trip to the other computer, in milliseconds.
     public var rtt: Int?
+    /// The share of frames lost on the way here lately, from 0 to 1.
+    public var loss: Double?
+    /// Bytes per second at the moment.
+    public var speed: Int?
+    /// The other computer's Tailscale address.
+    public var peer: String?
     public var devices: [Device]
     /// Most important first.
     public var problems: [Problem]
 
-    public init(up: Bool, waiting: Bool = false, rtt: Int? = nil,
-                devices: [Device] = [], problems: [Problem] = []) {
+    public init(up: Bool, waiting: Bool = false, rtt: Int? = nil, loss: Double? = nil,
+                speed: Int? = nil, peer: String? = nil, devices: [Device] = [], problems: [Problem] = []) {
         self.up = up
         self.waiting = waiting
         self.rtt = rtt
+        self.loss = loss
+        self.speed = speed
+        self.peer = peer
         self.devices = devices
         self.problems = problems
     }
