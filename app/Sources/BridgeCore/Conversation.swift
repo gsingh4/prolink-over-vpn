@@ -25,14 +25,24 @@ final class Conversation {
     private var loads = LoadWatch()
     private var watch = PlayerWatch()
 
+    /// PROTOTYPE: comes after everything else on the way to a deck, and before rekordbox.
+    var database: PrototypeDatabaseAhead? {
+        didSet {
+            database?.toDeck = { [weak self] in self?.toDeck($0) }
+            database?.toRekordbox = { [weak self] in self?.toRekordbox($0) }
+        }
+    }
+    private func sendToDeck(_ frame: Bytes) { if let database { database.fromRekordbox(frame, now: clock()) } else { toDeck(frame) } }
+    private func sendToRekordbox(_ frame: Bytes) { if let database { database.fromDeck(frame, now: clock()) } else { toRekordbox(frame) } }
+
     init(readAhead: ReadAhead? = nil) {
         self.readAhead = readAhead
         readAhead?.toDeck = { [weak self] frame in
             guard let self else { return }
             loads.fromRekordbox(frame, now: clock()) // It may be our own answer, which nothing else has seen.
-            toDeck(frame)
+            sendToDeck(frame)
         }
-        readAhead?.toRekordbox = { [weak self] in self?.toRekordbox($0) }
+        readAhead?.toRekordbox = { [weak self] in self?.sendToRekordbox($0) }
         readAhead?.isReachable = { [weak self] in self?.isReachable($0) ?? false }
         readAhead?.computers = { [weak self] in self?.computers() ?? 1 }
         readAhead?.computer = { [weak self] in self?.computer($0) ?? "\($0)" }
@@ -42,14 +52,14 @@ final class Conversation {
         let now = clock()
         loads.fromDeck(frame, now: now)
         watch.fromDeck(frame, now: now)
-        if let readAhead { readAhead.fromDeck(frame, now: now) } else { toRekordbox(frame) }
+        if let readAhead { readAhead.fromDeck(frame, now: now) } else { sendToRekordbox(frame) }
     }
 
     func fromRekordbox(_ frame: Bytes) {
         let now = clock()
         loads.fromRekordbox(frame, now: now)
         watch.fromRekordbox(frame)
-        if let readAhead { readAhead.fromRekordbox(frame, now: now) } else { toDeck(frame) }
+        if let readAhead { readAhead.fromRekordbox(frame, now: now) } else { sendToDeck(frame) }
     }
 
     /// Counts a deck's message that was repeated for it as heard, without passing it on.
@@ -58,6 +68,7 @@ final class Conversation {
     /// Fetches what will be needed next. Call it often, but not while no computer
     /// can answer, when requests would run out of retries.
     func tick() {
+        database?.tick(now: clock())
         guard let readAhead else { return }
         let now = clock()
         readAhead.keep(watch.current(now: now).compactMap { watch.track(on: $0.number) })

@@ -496,6 +496,10 @@ public final class DecksSide: BridgeSide {
             recorder = try Recorder(path: recordPath)
             Log.write("Recording deck traffic to \(recordPath)")
         }
+        if ProcessInfo.processInfo.environment["PROLINK_PROTOTYPE_DATABASE"] != nil {
+            state.sync { conversation.database = PrototypeDatabaseAhead() }
+            Log.write("PROTOTYPE: answering the decks' database questions from here")
+        }
         if conversation.readAhead != nil { Log.write("Fetching tracks ahead of the decks (experimental)") }
         use(try surroundings.openDecksPort(device.id), tunnels)
         startReader()
@@ -658,7 +662,7 @@ public final class DecksSide: BridgeSide {
     /// As long as it takes, if there is a track that can play from here.
     override var longestGap: TimeInterval { conversation.players.contains { $0.fetched ?? 0 > 0 } ? 900 : super.longestGap }
 
-    override func extraReport() -> String? { conversation.readAhead?.report() }
+    override func extraReport() -> String? { [conversation.readAhead?.report(), conversation.database?.report()].compactMap { $0 }.joined(separator: ". ").nilIfEmpty }
 
     override func isReachable(_ server: IPv4) -> Bool {
         // Until rekordbox says where it is, it could be on any of them.
@@ -693,3 +697,5 @@ public final class DecksSide: BridgeSide {
         return found
     }
 }
+
+private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
