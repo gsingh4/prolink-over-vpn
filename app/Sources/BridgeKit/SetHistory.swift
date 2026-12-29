@@ -112,14 +112,17 @@ public final class SetHistory: ObservableObject {
     public func start() { lastOnAir = nil }
 
     /// Call with every status, which arrives once a second.
-    public func update(_ status: BridgeStatus, at now: Date = Date()) {
+    public func update(_ status: BridgeStatus, role: Role?, at now: Date = Date()) {
         // Time that nobody was watching, such as a dropout, doesn't count.
         let passed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 2) } ?? 0
         lastUpdate = now
-        // Without a connection there are no players to see, but they may well play on.
-        if status.up {
+        // Without a connection there are no players to see, but they may well play on. During a
+        // dropout, only the computer with the decks still sees them. The other one repeats what it
+        // knew, and starts that before the link counts as down.
+        let seesPlayers = role == .rekordbox ? status.up && !status.isRepeating : status.up || status.isBridgingGap
+        if seesPlayers {
             // Another computer has its own library, decks and mixer, even if the numbers are the same.
-            if status.peer != peer { (peer, playing, lastOnAir) = (status.peer, [:], nil) }
+            if status.up, status.peer != peer { (peer, playing, lastOnAir) = (status.peer, [:], nil) }
             update(status.players, passed, now)
         }
         if isDirty, now.timeIntervalSince(lastSave) >= 30 { save(at: now) }
