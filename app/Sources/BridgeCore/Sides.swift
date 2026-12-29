@@ -175,9 +175,9 @@ public class BridgeSide {
         let now = clock()
         var status = BridgeStatus(links: links.map { link in
             let tunnel = link.tunnel, up = tunnel.isUp
-            return .init(ip: link.ip, up: up, isBridgingGap: link.isBridgingGap, hasRekordbox: hasRekordbox(link),
-                         rtt: up ? tunnel.roundTrip : nil, loss: up ? tunnel.meter.loss(now: now) : nil,
-                         speed: up ? tunnel.meter.speed(now: now) : nil)
+            return .init(ip: link.ip, up: up, isBridgingGap: link.isBridgingGap, isRepeating: link.standIn.isActive,
+                         hasRekordbox: hasRekordbox(link), rtt: up ? tunnel.roundTrip : nil,
+                         loss: up ? tunnel.meter.loss(now: now) : nil, speed: up ? tunnel.meter.speed(now: now) : nil)
         }, waiting: waiting != nil, devices: present(), preparation: preparation())
         if status.up || status.isBridgingGap { status.players = conversation.players }
         status.problems = waiting.map { [$0] } ?? (status.up ? problems() + loadProblems() : [])
@@ -478,6 +478,8 @@ public final class DecksSide: BridgeSide {
             if UDPPacket(frame)?.sourcePort == ReadAhead.ownPort { self?.recorder?.add(frame) } // The rest already is.
             self?.send(frame)
         }
+        // Its network card's address comes from its name, which can change, or be another computer's next time.
+        conversation.computer = { [weak self] mac in self?.owners[mac]?.link.ip ?? "\(mac)" }
     }
 
     override func start() throws {

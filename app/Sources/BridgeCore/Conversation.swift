@@ -17,6 +17,9 @@ final class Conversation {
     var isReachable: (IPv4) -> Bool = { _ in true }
     /// How many rekordbox computers there are, whether or not we've seen them yet.
     var computers: () -> Int = { 1 }
+    /// What to call the computer with this network card. It has to stay the same
+    /// for as long as prepared tracks are kept.
+    var computer: (MAC) -> String = { "\($0)" }
 
     let readAhead: ReadAhead?
     private var loads = LoadWatch()
@@ -32,6 +35,7 @@ final class Conversation {
         readAhead?.toRekordbox = { [weak self] in self?.toRekordbox($0) }
         readAhead?.isReachable = { [weak self] in self?.isReachable($0) ?? false }
         readAhead?.computers = { [weak self] in self?.computers() ?? 1 }
+        readAhead?.computer = { [weak self] in self?.computer($0) ?? "\($0)" }
     }
 
     func fromDeck(_ frame: Bytes) {
