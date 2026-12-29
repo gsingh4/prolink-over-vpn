@@ -59,12 +59,6 @@ public final class LinkHistory: ObservableObject {
             return [speed.map(LinkQuality.speed), delay.map(LinkQuality.delay), loss.map(LinkQuality.lossInSentence)]
                 .compactMap { $0 }.joined(separator: ", ")
         }
-
-        /// What the lines don't show, if anything.
-        public var note: String? {
-            if isDropped { return "dropped" }
-            return loss.flatMap { $0 > 0 ? LinkQuality.lossInSentence($0) : nil }
-        }
     }
 
     /// The computers of the latest connection that have a history.

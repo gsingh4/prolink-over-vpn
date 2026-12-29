@@ -11,7 +11,7 @@ struct LinkHistoryView: View {
     @AppStorage("showsLinkSpeed") private var showsSpeed = true
     @AppStorage("showsLinkDelay") private var showsDelay = true
     @State private var chosen: String?
-    @State private var pointed: CGFloat?
+    @State private var pointed: CGPoint?
 
     private var computer: String? { chosen.flatMap { history.computers.contains($0) ? $0 : nil } ?? history.computers.first }
 
@@ -21,10 +21,10 @@ struct LinkHistoryView: View {
             let chart = LinkChart(steps: steps, latest: isLive ? latest : nil, showsSpeed: showsSpeed, showsDelay: showsDelay, pointed: pointed)
             Form {
                 VStack(alignment: .leading, spacing: Space.small) {
-                    header(computer, isOpen ? chart.pointedStep : nil, latest)
+                    header(computer, isLive ? latest : nil)
                     if isOpen {
                         chart.onContinuousHover { phase in
-                            if case .active(let point) = phase { pointed = point.x } else { pointed = nil }
+                            if case .active(let point) = phase { pointed = point } else { pointed = nil }
                         }
                     }
                 }
@@ -33,45 +33,57 @@ struct LinkHistoryView: View {
         }
     }
 
-    /// Has the numbers for where the pointer is, or for now.
-    private func header(_ computer: String, _ pointed: LinkHistory.Step?, _ latest: LinkHistory.Step) -> some View {
-        let step = pointed ?? (isLive ? latest : nil)
-        return HStack(spacing: Space.small) {
+    private func header(_ computer: String, _ latest: LinkHistory.Step?) -> some View {
+        HStack(spacing: Space.small) {
             Button {
                 isOpen.toggle()
-                self.pointed = nil
+                pointed = nil
             } label: {
                 HStack(spacing: Space.small) {
                     Image(systemName: "chevron.right")
                         .font(.chart)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                         .foregroundStyle(.secondary)
-                    if let pointed {
-                        Text([pointed.time.formatted(date: .omitted, time: .standard), pointed.note].compactMap { $0 }.joined(separator: ", "))
-                            .font(.chart)
-                            .monospacedDigit()
-                    } else if history.computers.count == 1 || !isOpen {
-                        Text("Networking")
-                    }
+                    Text("Networking").fixedSize()
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isOpen ? "Hide networking" : "Show networking")
-            if history.computers.count > 1, isOpen, pointed == nil {
-                Picker("Computer", selection: Binding(get: { computer }, set: { chosen = $0 })) {
-                    ForEach(history.computers, id: \.self) { Text(names[$0] ?? $0).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-            }
             Spacer(minLength: 0)
             if isOpen {
-                LineToggle(title: "Speed", value: step?.speed.map(LinkQuality.speed), line: .speed, isOn: $showsSpeed)
-                LineToggle(title: "Delay", value: step?.delay.map(LinkQuality.delay), line: .delay, isOn: $showsDelay)
+                let isOnlyOne = history.computers.count == 1 // Otherwise there's no room for the values.
+                if !isOnlyOne {
+                    Picker("Computer", selection: Binding(get: { computer }, set: { chosen = $0 })) {
+                        ForEach(history.computers, id: \.self) { Text(names[$0] ?? $0).tag($0) }
+                    }
+                    .labelsHidden()
+                }
+                LineToggle(title: "Speed", value: isOnlyOne ? latest?.speed.map(LinkQuality.speed) : nil, line: .speed, isOn: $showsSpeed)
+                LineToggle(title: "Delay", value: isOnlyOne ? latest?.delay.map(LinkQuality.delay) : nil, line: .delay, isOn: $showsDelay)
             }
         }
         .lineLimit(1)
+    }
+}
+
+/// What the link was like where the pointer is.
+private struct ChartTip: View {
+    let step: LinkHistory.Step
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.tight) {
+            Text(step.time.formatted(date: .omitted, time: .standard)).foregroundStyle(.secondary)
+            Text(step.details)
+        }
+        .font(.chart)
+        .monospacedDigit()
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, Space.small)
+        .frame(height: Size.chartTip)
+        .background(Color.chartTip, in: RoundedRectangle(cornerRadius: Space.small))
+        .overlay(RoundedRectangle(cornerRadius: Space.small).strokeBorder(Color.chartGrid))
     }
 }
 
@@ -119,7 +131,7 @@ private struct LinkChart: View {
     /// How the link is right now, or nil if there is no connection.
     let latest: LinkHistory.Step?
     let showsSpeed: Bool, showsDelay: Bool
-    let pointed: CGFloat?
+    let pointed: CGPoint?
 
     private typealias Value = (share: Double, health: LinkHealth)
 
@@ -127,14 +139,29 @@ private struct LinkChart: View {
                                      height: Size.chartHeight)
     private static let height = plot.maxY + Space.tight + Size.chartStrip
 
+    private static let width = plot.maxX + Size.chartScale
+
+    private var isPointedLeft: Bool { (pointed?.x ?? 0) < Self.width / 2 }
+
+    /// Beside the pointer, on the side with more room.
+    @ViewBuilder private var tip: some View {
+        if let pointed, let step = pointedStep {
+            ChartTip(step: step)
+                .offset(x: isPointedLeft ? pointed.x + Space.medium : pointed.x - Self.width - Space.medium,
+                        y: min(max(pointed.y - Size.chartTip / 2, 0), Self.height - Size.chartTip))
+                .allowsHitTesting(false)
+        }
+    }
+
     var pointedStep: LinkHistory.Step? {
-        guard let pointed, Self.plot.minX ..< Self.plot.maxX ~= pointed else { return nil }
+        guard let pointed = pointed?.x, Self.plot.minX ..< Self.plot.maxX ~= pointed else { return nil }
         return steps[min(Int((pointed - Self.plot.minX) / Self.plot.width * CGFloat(steps.count)), steps.count - 1)]
     }
 
     var body: some View {
         Canvas { context, _ in draw(context) }
-            .frame(width: Self.plot.maxX + Size.chartScale, height: Self.height)
+            .frame(width: Self.width, height: Self.height)
+            .overlay(alignment: isPointedLeft ? .topLeading : .topTrailing) { tip }
             .accessibilityElement()
             .accessibilityLabel("Link history")
             .accessibilityValue(spoken)
@@ -193,7 +220,7 @@ private struct LinkChart: View {
             context.fill(Path(CGRect(x: x(index), y: Self.height - health.stripHeight, width: x(index + 1) - x(index) + 0.5,
                                      height: health.stripHeight)), with: .color(health.color))
         }
-        if let pointed, pointedStep != nil {
+        if let pointed = pointed?.x, pointedStep != nil {
             context.stroke(Path { $0.move(to: CGPoint(x: pointed, y: plot.minY)); $0.addLine(to: CGPoint(x: pointed, y: Self.height)) },
                            with: .style(.secondary), lineWidth: 1)
         }

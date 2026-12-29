@@ -35,6 +35,7 @@ enum Size {
     /// Room for the numbers on each side of the chart.
     static let chartScale: CGFloat = 52
     static let chartKey: CGFloat = 14
+    static let chartTip: CGFloat = 36
     static let computerListWidth: CGFloat = 320
     static let computerListHeight: CGFloat = 300
 }
@@ -48,6 +49,7 @@ extension Font {
 
 extension Color {
     static let chartGrid = Color(nsColor: .separatorColor)
+    static let chartTip = Color(nsColor: .windowBackgroundColor) // Solid, or the lines show through.
 
     init(light: UInt32, dark: UInt32) {
         self.init(nsColor: NSColor(name: nil) { appearance in

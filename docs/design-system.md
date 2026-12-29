@@ -68,7 +68,7 @@ these, not literal values.
 | `MenuHeader` | First item in the menu | A `StatusSummary` aligned with the menu's text. |
 | `DeviceList` | Decks and rekordbox that have joined | Name and address. |
 | `LinkDetails` | Route, speed, delay and loss, or a row for each of several computers | Plain facts, never a warning. Hidden until the computers are connected. |
-| `LinkHistoryView` | Networking: speed and delay over the last five minutes | Colour is the health of the link, never a low speed, so the lines differ in shape: solid and dashed. The strip is taller where it's worse, so it reads without colour. Stays after disconnecting. |
+| `LinkHistoryView` | Networking: speed and delay over the last five minutes | Colour is the health of the link, never a low speed, so the lines differ in shape: solid and dashed. The strip is taller where it's worse, so it reads without colour. Stays after disconnecting. A tooltip beside the pointer has the time and the numbers; the title never changes. |
 | `PlayerRow` | What a player has loaded | Playing or paused, track, how much is here when loading ahead, and tempo. Read by VoiceOver as one item. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
 

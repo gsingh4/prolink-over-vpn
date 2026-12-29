@@ -103,11 +103,7 @@ final class LinkHistoryTests: XCTestCase {
         XCTAssertEqual(history.latest(of: "1")?.details, "1.2 MB/s, 40 ms")
         report(up())
         XCTAssertEqual(history.latest(of: "1")?.details, "Idle, 40 ms, no loss")
-        XCTAssertNil(history.latest(of: "1")?.note)
-        report(up(loss: 0.02))
-        XCTAssertEqual(history.latest(of: "1")?.note, "2.0% lost")
         report(down)
         XCTAssertEqual(history.latest(of: "1")?.details, "Connection dropped")
-        XCTAssertEqual(history.latest(of: "1")?.note, "dropped")
     }
 }
