@@ -91,6 +91,9 @@ public struct BridgeStatus: Codable, Equatable {
     public var waiting: Bool
     /// Whether the link just dropped, and the bridge covers for the other computer.
     public var isBridgingGap: Bool
+    /// Whether what we show of the other computer's devices is only a repeat of what they last said. This
+    /// starts a few seconds before the link counts as down.
+    public var isRepeating: Bool
     /// Round trip to the other computer, in milliseconds.
     public var rtt: Int?
     /// The share of frames lost on the way here lately, from 0 to 1.
@@ -104,12 +107,13 @@ public struct BridgeStatus: Codable, Equatable {
     /// Most important first.
     public var problems: [Problem]
 
-    public init(up: Bool, waiting: Bool = false, isBridgingGap: Bool = false, rtt: Int? = nil, loss: Double? = nil,
-                speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
+    public init(up: Bool, waiting: Bool = false, isBridgingGap: Bool = false, isRepeating: Bool = false, rtt: Int? = nil,
+                loss: Double? = nil, speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
                 problems: [Problem] = []) {
         self.up = up
         self.waiting = waiting
         self.isBridgingGap = isBridgingGap
+        self.isRepeating = isRepeating
         self.rtt = rtt
         self.loss = loss
         self.speed = speed
