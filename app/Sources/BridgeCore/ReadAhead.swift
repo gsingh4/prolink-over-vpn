@@ -107,9 +107,9 @@ final class ReadAhead {
             ways = ways.filter { $0.key.server != route.serverIP }
             tracks = tracks.filter { $0.value.id.server != route.serverIP }
             loaded = loaded.filter { $0.server != route.serverIP }
-            searches = searches.filter { $0.value.route.serverIP != route.serverIP && !$0.value.isForPlan }
+            searches = searches.filter { $0.value.route.serverIP != route.serverIP }
             forgetLookups(on: route.serverIP)
-            plan.startAgain()
+            plan.restarted(route.serverIP)
             toRekordbox(frame)
         case .lookup(let parent, let name, let header) where udp.destinationPort == NFS.port:
             if told[route.pair]?.isUsed == false { // A deck starts with the first folder. Later names can repeat.
@@ -323,6 +323,7 @@ final class ReadAhead {
 
     /// Takes the next step, if the last one is done.
     private func advancePlan(now: TimeInterval) {
+        guard plan.hasWork else { return }
         let file = plan.file.flatMap { files[$0] }
         let isAllHere = file?.isForPlan == true && file?.hereCount == file?.count
         switch plan.next(reachable: servers.filter(isReachable), isAllHere: isAllHere, now: now) {

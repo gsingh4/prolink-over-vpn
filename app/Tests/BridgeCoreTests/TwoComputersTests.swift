@@ -330,6 +330,10 @@ final class TwoComputersTests: LoopbackTestCase {
         var gone: Set<Int> = [], closed: Set<Int> = [], empty: Set<Int> = []
         /// Those that find files, but can't read them.
         var unreadable: Set<Int> = []
+        /// Files that no reads are answered for, and those that can't be read.
+        var silent: Set<String> = [], refused: Set<String> = []
+        /// How often each name was looked for.
+        private(set) var lookups: [String: Int] = [:]
         private var sent: [Bytes] = [], time: TimeInterval = 0, sequence: [Int: UInt32] = [:]
 
         init(_ addresses: [IPv4], _ folder: URL, _ files: [[String]]) {
@@ -382,13 +386,16 @@ final class TwoComputersTests: LoopbackTestCase {
             let reply: Bytes
             switch call.kind {
             case .lookup(_, let name, _):
+                lookups[name, default: 0] += 1
                 let start = [call.transaction, 1, 0, 0, 0, 0].flatMap { Bytes($0) }
                 let handle = name == "Music" ? 1 : files[index].firstIndex(of: name).map { UInt8(10 + $0) }
                 var attributes = Self.attributes
                 if empty.contains(index), name != "Music" { attributes.overwrite(at: 20, with: [0, 0, 0, 0]) }
                 reply = start + (handle.map { [0, 0, 0, 0] + NFSSample.handle($0) + attributes } ?? [0, 0, 0, 2])
-            case .read:
-                reply = unreadable.contains(index) ? [call.transaction, 1, 0, 0, 0, 0, 13].flatMap { Bytes($0) }
+            case .read(let handle, _, _, _):
+                let name = files[index].enumerated().first { NFSSample.handle(UInt8(10 + $0.offset)) == handle }?.element ?? ""
+                if silent.contains(name) { return }
+                reply = unreadable.contains(index) || refused.contains(name) ? [call.transaction, 1, 0, 0, 0, 0, 13].flatMap { Bytes($0) }
                     : NFS.readReply(call.transaction, attributes: Self.attributes, Bytes(repeating: UInt8(index), count: 100))
             case .mount:
                 return
@@ -497,6 +504,43 @@ final class TwoComputersTests: LoopbackTestCase {
         both.show(0, "/Music/a")
         both.run(2)
         XCTAssertEqual([0, 1].map(both.progress), [1, 1])
+    }
+
+    func testRestartingOneLeavesWhatIsPreparedFromTheOther() {
+        for isFound in [false, true] {
+            let both = libraries([["a"], []])
+            both.show(0)
+            both.show(1)
+            both.run(2)
+            if isFound { both.silent = ["a"] } else { both.closed = [0] }
+            both.readAhead.prepare(["/Music/a"])
+            both.run(0.2)
+            both.restart(1)
+            (both.silent, both.closed) = ([], [])
+            both.run(5)
+            XCTAssertEqual(both.readAhead.preparation, .init(total: 1, ready: 1))
+            XCTAssertEqual(both.lookups["a"], 1)
+        }
+    }
+
+    /// What was under way for the old list must not count against the new one.
+    func testReplacingTheListAfterARestartEndsTheOldOne() {
+        let both = libraries([["old", "new"], []])
+        both.show(0)
+        both.show(1)
+        both.run(2)
+        both.silent = ["old", "new"]
+        both.readAhead.prepare(["/Music/old"])
+        both.run(0.2)
+        both.restart(1)
+        both.readAhead.prepare(["/Music/new"])
+        both.run(0.2)
+        XCTAssertEqual(both.lookups["new"], 1)
+        (both.silent, both.refused) = (["new"], ["old"])
+        both.run(5)
+        both.silent = []
+        both.run(20)
+        XCTAssertEqual(both.readAhead.preparation, .init(total: 1, ready: 1))
     }
 
     /// It's all here, so only the disk has to finish.
