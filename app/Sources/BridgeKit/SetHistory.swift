@@ -61,6 +61,8 @@ public final class SetHistory: ObservableObject {
     /// What to say even when saving works.
     private var notice: String?
     private var playing: [Int: Playing] = [:]
+    /// The computer they were heard with.
+    private var peer: String?
     private var lastUpdate: Date?
     private var lastSave = Date.distantPast
     private var isDirty = false
@@ -115,7 +117,11 @@ public final class SetHistory: ObservableObject {
         let passed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 2) } ?? 0
         lastUpdate = now
         // Without a connection there are no players to see, but they may well play on.
-        if status.up { update(status.players, passed, now) }
+        if status.up {
+            // Another computer has its own library, decks and mixer, even if the numbers are the same.
+            if status.peer != peer { (peer, playing, lastOnAir) = (status.peer, [:], nil) }
+            update(status.players, passed, now)
+        }
         if isDirty, now.timeIntervalSince(lastSave) >= 30 { save(at: now) }
     }
 
