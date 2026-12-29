@@ -57,6 +57,7 @@ final class PacketTests: XCTestCase {
         let udp = try XCTUnwrap(UDPPacket(frame))
         XCTAssertEqual(udp.source.description, "10.77.83.50")
         XCTAssertEqual([udp.sourcePort, udp.destinationPort], [50000, 50000])
+        XCTAssertEqual(udp.destination.description, "10.77.83.255")
         XCTAssertEqual(ProLink.name(frame), "CDJ-3000")
         XCTAssertNil(ProLink.name(Sample.unicast(Sample.deck, Sample.remote)))
     }

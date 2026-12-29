@@ -71,8 +71,8 @@ struct LoadWatch {
     private var last: [Player: Problem] = [:]
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
-        guard let udp = UDPPacket(frame), let transaction = udp.payload.uint32(at: 0),
-              let server = IPv4(frame.bytes(at: 30, count: 4)) else { return }
+        guard let udp = UDPPacket(frame), let transaction = udp.payload.uint32(at: 0) else { return }
+        let server = udp.destination
         let player = Player(deck: udp.source, port: udp.sourcePort)
         let caller = NFS.Caller(server: server, deck: udp.source, port: udp.sourcePort, transaction: transaction)
         guard let call = NFS.Call(udp.payload) else {
@@ -108,10 +108,9 @@ struct LoadWatch {
 
     mutating func fromRekordbox(_ frame: Bytes, now: TimeInterval) {
         guard let udp = UDPPacket(frame), udp.sourcePort == NFS.port, let transaction = udp.payload.uint32(at: 0),
-              let deck = IPv4(frame.bytes(at: 30, count: 4)),
-              case let caller = NFS.Caller(server: udp.source, deck: deck, port: udp.destinationPort, transaction: transaction),
+              case let caller = NFS.Caller(server: udp.source, deck: udp.destination, port: udp.destinationPort, transaction: transaction),
               let lookup = waiting[caller] else { return }
-        let player = Player(deck: deck, port: udp.destinationPort), status = NFS.status(udp.payload)
+        let player = Player(deck: udp.destination, port: udp.destinationPort), status = NFS.status(udp.payload)
         if status == 0 {
             // Anything else that worked is the answer to another request.
             guard let reply = NFS.LookupReply(udp.payload) else { return }

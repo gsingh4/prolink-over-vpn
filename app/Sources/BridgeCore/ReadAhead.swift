@@ -942,15 +942,14 @@ final class ReadAhead {
         var pair: Pair { Pair(server: serverIP, deck: deckIP) }
 
         init?(_ frame: Bytes, _ udp: UDPPacket) {
-            guard let deck = frame.source, let server = frame.destination,
-                  let serverIP = IPv4(frame.bytes(at: 30, count: 4)) else { return nil }
-            (self.deck, deckIP, self.server, self.serverIP) = (deck, udp.source, server, serverIP)
+            guard let deck = frame.source, let server = frame.destination else { return nil }
+            (self.deck, deckIP, self.server, serverIP) = (deck, udp.source, server, udp.destination)
         }
 
         /// From a frame that goes the other way.
         init?(reply frame: Bytes) {
-            guard let deck = frame.destination, let server = frame.source, let serverIP = IPv4(frame.bytes(at: 26, count: 4)),
-                  let deckIP = IPv4(frame.bytes(at: 30, count: 4)) else { return nil }
+            guard let deck = frame.destination, let server = frame.source, let serverIP = frame.sourceIP,
+                  let deckIP = frame.destinationIP else { return nil }
             (self.deck, self.deckIP, self.server, self.serverIP) = (deck, deckIP, server, serverIP)
         }
     }
@@ -1131,8 +1130,7 @@ struct FragmentBuffer {
                       isOurs: (_ from: UInt16, _ to: UInt16) -> Bool) -> (pass: [Bytes], complete: Datagram?) {
         guard frame.etherType == EtherType.ipv4, frame.count > 34, frame[23] == 17, // The last part can be tiny.
               let word = frame.uint16(at: 20), let length = frame.uint16(at: 16), let id = frame.uint16(at: 18),
-              let source = IPv4(frame.bytes(at: 26, count: 4)),
-              let destination = IPv4(frame.bytes(at: 30, count: 4)) else { return ([frame], nil) }
+              let source = frame.sourceIP, let destination = frame.destinationIP else { return ([frame], nil) }
         let start = 14 + Int(frame[14] & 0x0F) * 4, end = min(14 + Int(length), frame.count)
         guard start < end else { return ([frame], nil) }
         let body = Bytes(frame[start ..< end]), offset = Int(word & 0x1FFF) * 8, hasMore = word & 0x2000 != 0
