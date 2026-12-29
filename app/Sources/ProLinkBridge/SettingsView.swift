@@ -18,6 +18,8 @@ struct GeneralSettings: View {
         .background(GeometryReader { space in
             Color.clear.onChange(of: space.size.height, perform: onResize)
         })
+        // Until the window follows, it would be centred, and jump.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
     }
 
     private var status: some View {

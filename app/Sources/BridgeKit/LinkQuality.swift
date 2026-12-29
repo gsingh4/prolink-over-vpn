@@ -15,14 +15,20 @@ public struct LinkQuality: Equatable {
 
     public let rows: [Row]
 
-    /// How one computer is reached, or a row for each of several.
+    /// All there is to say about one computer, or a row for each of several.
     public init(_ links: [BridgeStatus.Link], names: [String: String], routes: [String: Route]) {
-        rows = links.count == 1 ? Self.details(routes[links[0].ip]) : links.map { Self.row($0, names, routes) }
+        rows = links.count == 1 ? Self.details(links[0], routes[links[0].ip]) : links.map { Self.row($0, names, routes) }
     }
 
-    /// The chart shows the rest.
-    private static func details(_ route: Route?) -> [Row] {
-        route.map { [Row(title: "Route", value: $0 == .direct ? "Direct" : "Relayed by Tailscale, may be slower")] } ?? []
+    private static func details(_ link: BridgeStatus.Link, _ route: Route?) -> [Row] {
+        var rows: [Row] = []
+        if let route {
+            rows.append(Row(title: "Route", value: route == .direct ? "Direct" : "Relayed by Tailscale, may be slower"))
+        }
+        if let speed = link.speed { rows.append(Row(title: "Speed", value: Self.speed(speed))) }
+        if let rtt = link.rtt { rows.append(Row(title: "Delay", value: delay(rtt))) }
+        rows.append(Row(title: "Loss", value: link.loss.map(loss) ?? "Measuring…"))
+        return rows
     }
 
     private static func row(_ link: BridgeStatus.Link, _ names: [String: String], _ routes: [String: Route]) -> Row {
@@ -36,7 +42,7 @@ public struct LinkQuality: Equatable {
 
     static func lossInSentence(_ share: Double) -> String { share == 0 ? "no loss" : "\(loss(share)) lost" }
 
-    public static func loss(_ share: Double) -> String {
+    static func loss(_ share: Double) -> String {
         if share == 0 { return "None" }
         return share < 0.001 ? "Under 0.1%" : String(format: "%.1f%%", share * 100)
     }

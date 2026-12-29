@@ -51,13 +51,13 @@ struct LinkHistoryView: View {
                             .font(.chart)
                             .monospacedDigit()
                     } else if history.computers.count == 1 || !isOpen {
-                        Text("Last 5 minutes")
+                        Text("Networking")
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isOpen ? "Hide link history" : "Show link history")
+            .accessibilityLabel(isOpen ? "Hide networking" : "Show networking")
             if history.computers.count > 1, isOpen, pointed == nil {
                 Picker("Computer", selection: Binding(get: { computer }, set: { chosen = $0 })) {
                     ForEach(history.computers, id: \.self) { Text(names[$0] ?? $0).tag($0) }

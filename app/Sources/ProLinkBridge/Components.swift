@@ -75,7 +75,7 @@ struct DeviceList: View {
     }
 }
 
-/// How the computers are reached. How good the link is shows in its history.
+/// How good the link is.
 struct LinkDetails: View {
     let link: LinkQuality
 
