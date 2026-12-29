@@ -42,7 +42,7 @@ public struct Summary: Equatable {
         self.detail = detail
     }
 
-    public init(phase: Phase, role: Role?, peer: String?) {
+    public init(phase: Phase, role: Role?, peer: String?, asksPassword: Bool = true) {
         let other = peer ?? "the other computer"
         let role = role ?? .decks
         switch phase {
@@ -53,7 +53,7 @@ public struct Summary: Equatable {
                 ? "Connect to use rekordbox on \(other)."
                 : "Connect to use this Mac's rekordbox on your decks.")
         case .starting:
-            self.init(.working, "Starting…", "macOS asks for your password first.")
+            self.init(.working, "Starting…", asksPassword ? "macOS asks for your password first." : "This takes a few seconds.")
         case .failed(let message):
             self.init(.attention, "Couldn't connect", message)
         case .running(let status):

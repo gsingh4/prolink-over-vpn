@@ -83,7 +83,8 @@ final class AppModel: ObservableObject {
         bridge.phase == .off && settings == nil ? .needsSetup : bridge.phase
     }
 
-    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name) }
+    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name,
+                                         asksPassword: bridge.asksPassword) }
 
     var devices: [BridgeStatus.Device] {
         if case .running(let status) = phase { return status.devices.sorted { $0.name < $1.name } }
@@ -140,7 +141,48 @@ final class AppModel: ObservableObject {
 
     var needsReconnect: Bool { phase.isActive && usedSettings != nil && settings != usedSettings }
 
+    /// Changes how the bridge starts. Nil in the gallery.
+    var launcher: AdminLauncher? { didSet { findHelper() } }
+    @Published private(set) var helperState = Helper.State.missing
+    @Published private(set) var isChangingHelper = false
+    @Published private(set) var helperError: String?
+
+    private func findHelper() {
+        guard let launcher else { return }
+        let state = launcher.helperState
+        if state != helperState { helperState = state }
+    }
+
+    /// Installs or removes what starts the bridge without a password.
+    func setHelper(installed: Bool, then next: @escaping (LaunchResult) -> Void = { _ in }) {
+        guard let launcher, !isChangingHelper else { return }
+        isChangingHelper = true
+        helperError = nil
+        let done: (LaunchResult) -> Void = { [weak self] result in
+            guard let self else { return }
+            self.isChangingHelper = false
+            if case .failed(let message) = result { self.helperError = message }
+            self.findHelper()
+            next(result)
+        }
+        if installed { launcher.installHelper(done: done) } else { launcher.removeHelper(done: done) }
+    }
+
     func connect() {
+        guard !phase.isActive, !isChangingHelper else { return }
+        findHelper()
+        // After an update of the app, the helper needs one too. That takes a password once.
+        guard helperState == .outdated else { return start() }
+        setHelper(installed: true) { [weak self] in
+            switch $0 {
+            case .started: self?.start()
+            case .cancelled: break
+            case .failed(let message): self?.bridge.fail("Can't update what connects without a password. \(message)")
+            }
+        }
+    }
+
+    private func start() {
         guard let settings else { return }
         usedSettings = settings
         hasSentPlaylist = false
@@ -171,6 +213,7 @@ final class AppModel: ObservableObject {
     /// still starting.
     func refresh(retries: Int = 5) {
         DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.main.async { self.findHelper() }
             let tailscale = Tailscale.current(), ports = EthernetPort.all()
             DispatchQueue.main.async {
                 self.update(tailscale, ports: ports)

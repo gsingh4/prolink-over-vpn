@@ -1,6 +1,32 @@
 import BridgeCore
 import Foundation
 
+/// What the helper said when asked to start a bridge, or that nobody wants to know
+/// anymore. Only the first counts, so once it's cancelled, the bridge gets no request.
+final class HelperAnswer {
+    private let lock = NSLock(), arrived = DispatchSemaphore(value: 0)
+    private var hasStarted: Bool?
+
+    /// Returns whether this was the first.
+    @discardableResult func give(_ hasStarted: Bool) -> Bool {
+        let isFirst = lock.withLock { () -> Bool in
+            guard self.hasStarted == nil else { return false }
+            self.hasStarted = hasStarted
+            return true
+        }
+        if isFirst { arrived.signal() }
+        return isFirst
+    }
+
+    @discardableResult func cancel() -> Bool { give(false) }
+
+    /// Whether the bridge has started. No answer in time is a no.
+    func wait(_ patience: TimeInterval) -> Bool {
+        if arrived.wait(timeout: .now() + patience) == .timedOut { cancel() }
+        return lock.withLock { hasStarted == true }
+    }
+}
+
 /// Listens for the bridge, which runs as root and reports back over a socket.
 /// Closing the socket is what tells the bridge to stop.
 public final class StatusSocket {
@@ -20,10 +46,45 @@ public final class StatusSocket {
         }
     }
 
+    /// Has the helper start a bridge, which reports back over a connection made here.
+    /// If this throws, that connection is closed, so a bridge that did start stops again.
+    /// Not for the main thread: it waits up to `patience` for the helper, or until `answer` is cancelled.
+    init(helper: NSXPCConnection, arguments: [String], patience: TimeInterval = 5, answer: HelperAnswer = HelperAnswer()) throws {
+        (path, listener) = ("", -1)
+        let request = try JSONEncoder().encode(arguments) + [0x0A]
+        var ends: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { throw POSIXError(.EMFILE) }
+        for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+        let theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+        Self.prepare(ends[0])
+
+        helper.remoteObjectInterface = NSXPCInterface(with: HelperRequests.self)
+        helper.resume()
+        defer { helper.invalidate() }
+        let proxy = helper.remoteObjectProxyWithErrorHandler { _ in answer.give(false) } as? HelperRequests
+        proxy?.start(theirs) { answer.give($0) }
+        let hasStarted = answer.wait(patience)
+        try? theirs.close()
+        guard hasStarted,
+              request.withUnsafeBytes({ write(ends[0], $0.baseAddress, $0.count) }) == request.count else {
+            Darwin.close(ends[0])
+            throw POSIXError(.ECONNREFUSED)
+        }
+        client = ends[0]
+    }
+
+    deinit { if client >= 0 { Darwin.close(client) } } // If it never got to `start`.
+
+    private static func prepare(_ connection: Int32) {
+        var on: Int32 = 1, patience = timeval(tv_sec: 0, tv_usec: 100_000)
+        setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     /// Waits for the bridge until closed. Calls back on the main queue.
     public func start(onMessage: @escaping (BridgeMessage) -> Void, onClose: @escaping () -> Void) {
         Thread.detachNewThread { [self] in
-            if waitForBridge() { readLines { message in DispatchQueue.main.async { onMessage(message) } } }
+            if listener < 0 || waitForBridge() { readLines { message in DispatchQueue.main.async { onMessage(message) } } }
             close()
             DispatchQueue.main.async { onClose() }
         }
@@ -57,7 +118,7 @@ public final class StatusSocket {
         if client >= 0 { shutdown(client, SHUT_RDWR) }
         guard !closed else { return }
         closed = true
-        unlink(path)
+        if !path.isEmpty { unlink(path) }
     }
 
     private var isClosed: Bool {
@@ -72,9 +133,7 @@ public final class StatusSocket {
             var descriptor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
             guard poll(&descriptor, 1, 200) > 0 else { continue }
             let accepted = accept(listener, nil, nil)
-            var on: Int32 = 1, patience = timeval(tv_sec: 0, tv_usec: 100_000)
-            setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-            setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+            Self.prepare(accepted)
             lock.lock()
             client = accepted
             lock.unlock()

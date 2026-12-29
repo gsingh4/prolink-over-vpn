@@ -18,14 +18,15 @@ public struct BridgeSettings: Equatable {
         self.readsAhead = readsAhead
     }
 
-    public func arguments(socket: String) -> [String] {
+    /// `socket` is where the bridge reports back, unless the helper starts it.
+    public func arguments(socket: String? = nil) -> [String] {
         var arguments = [role.rawValue]
         if role == .decks {
             arguments += ["--to", peerIP ?? "", "--dhcp", "auto"]
             if let port { arguments += ["--interface", port] }
             if readsAhead { arguments.append("--read-ahead") }
         }
-        return arguments + ["--status-socket", socket]
+        return arguments + (socket.map { ["--status-socket", $0] } ?? [])
     }
 }
 
@@ -50,32 +51,66 @@ public final class Bridge: ObservableObject {
     /// Called with every status, even if nothing changed.
     public var onStatus: (BridgeStatus) -> Void = { _ in }
 
+    /// Whether macOS asks for a password for this connection.
+    @Published public private(set) var asksPassword = true
     private let launch: Launcher
-    private let timeout: TimeInterval
+    private let helper: () -> NSXPCConnection?
+    private let timeout: TimeInterval, helperTimeout: TimeInterval
+    /// Counts the times the user connected.
+    private var attempt = 0
     private var socket: StatusSocket?
+    /// What we're waiting for, if we asked the helper.
+    private var helperAnswer: HelperAnswer?
     private var lastError: String?
     private var nextLine = 0
     private var hasReported = false
 
     /// `timeout` is how long the bridge has to report in once it has been launched.
+    /// `helper` gives a connection to the helper if it's ready, which saves launching.
+    /// If that doesn't answer within `helperTimeout`, the bridge is launched after all.
     /// `phase` is only for showing sample states.
-    public init(timeout: TimeInterval = 15, phase: Phase = .off, launch: @escaping Launcher) {
+    public init(timeout: TimeInterval = 15, phase: Phase = .off, helper: @escaping () -> NSXPCConnection? = { nil },
+                helperTimeout: TimeInterval = 5, launch: @escaping Launcher) {
         self.phase = phase
         self.timeout = timeout
+        self.helperTimeout = helperTimeout
         self.launch = launch
+        self.helper = helper
     }
 
     public func connect(_ settings: BridgeSettings) {
         guard !phase.isActive else { return }
+        attempt += 1
+        lastError = nil
+        hasReported = false
+        let connection = helper(), attempt = attempt, helperTimeout = helperTimeout
+        asksPassword = connection == nil
+        phase = .starting
+        guard let connection else { return start(settings) }
+        let answer = HelperAnswer()
+        helperAnswer = answer
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in // The app has to keep working meanwhile.
+            let served = try? StatusSocket(helper: connection, arguments: settings.arguments(), patience: helperTimeout,
+                                           answer: answer)
+            DispatchQueue.main.async {
+                guard let self, self.attempt == attempt, self.phase == .starting else {
+                    served?.close() // The user cancelled, so the bridge has to stop.
+                    return
+                }
+                self.asksPassword = served == nil
+                self.start(settings, served)
+            }
+        }
+    }
+
+    /// `served` leads to a bridge that the helper has started. Without it, this launches one.
+    private func start(_ settings: BridgeSettings, _ served: StatusSocket? = nil) {
         let socket: StatusSocket
-        do { socket = try StatusSocket() } catch {
+        do { socket = try served ?? StatusSocket() } catch {
             phase = .failed("Can't open a connection to the bridge: \(error.localizedDescription)")
             return
         }
         self.socket = socket
-        lastError = nil
-        hasReported = false
-        phase = .starting
         socket.start(onMessage: { [weak self, weak socket] message in
             guard let self, let socket, self.socket === socket else { return }
             self.receive(message)
@@ -83,7 +118,8 @@ public final class Bridge: ObservableObject {
             guard let self, let socket, self.socket === socket else { return }
             self.end(.failed(self.lastError ?? "The bridge stopped. See Activity in Settings for details."))
         })
-        launch(settings.arguments(socket: socket.path)) { [weak self, weak socket] result in
+        let start: Launcher = served == nil ? launch : { $1(.started) }
+        start(settings.arguments(socket: socket.path)) { [weak self, weak socket] result in
             guard let self, let socket, self.socket === socket else { return }
             switch result {
             case .started:
@@ -97,6 +133,9 @@ public final class Bridge: ObservableObject {
         }
     }
 
+    /// Shows why it can't even try to connect.
+    public func fail(_ message: String) { if !phase.isActive { phase = .failed(message) } }
+
     public func send(_ command: BridgeCommand) { socket?.send(command) }
 
     public func disconnect() {
@@ -108,6 +147,8 @@ public final class Bridge: ObservableObject {
         let ending = socket
         socket = nil
         ending?.close()
+        helperAnswer?.cancel() // If it's still waiting. A bridge that starts later finds the connection closed.
+        helperAnswer = nil
         self.phase = phase
     }
 
@@ -129,30 +170,80 @@ public final class Bridge: ObservableObject {
 
 /// Runs the bridge as root, after macOS asks for the user's password.
 public struct AdminLauncher {
-    let program: URL
+    public let program: URL
+    /// How the helper recognizes this app, or why it can't.
+    private let identity: Result<(app: String, tool: String), Error>
 
-    public init(program: URL) { self.program = program }
+    public init(program: URL) {
+        self.program = program
+        identity = Result { try CodeIdentity.current(tool: program) }
+    }
+
+    /// The bridge outlives this script, and reports back over its socket.
+    static let bridge = source(suffix: "</dev/null >/dev/null 2>&1 &", prompt: "ProLink Bridge needs your password to set up the network link.")
+    static let helper = source(suffix: "</dev/null", prompt: "ProLink Bridge needs your password to change how it connects.")
 
     // Arguments arrive separately and are quoted by AppleScript, so nothing in
     // them can be read as shell syntax by the root shell.
-    static let source = """
+    private static func source(suffix: String, prompt: String) -> String { """
     on run arguments
         set command to ""
         repeat with argument in arguments
             set command to command & quoted form of (argument as text) & " "
         end repeat
-        do shell script command & "</dev/null >/dev/null 2>&1 &" with prompt "ProLink Bridge needs your password to set up the network link." with administrator privileges
+        do shell script command & "\(suffix)" with prompt "\(prompt)" with administrator privileges
     end run
     """
+    }
 
     public func callAsFunction(_ arguments: [String], done: @escaping (LaunchResult) -> Void) {
+        run(Self.bridge, program, arguments, done: done)
+    }
+
+    public var helperState: Helper.State { Helper().state(current: program, app: (try? identity.get().app) ?? "") }
+
+    /// Nil if the helper isn't ready.
+    public func connectToHelper() -> NSXPCConnection? {
+        helperState == .ready ? NSXPCConnection(machServiceName: Helper.label, options: .privileged) : nil
+    }
+
+    /// Installs the helper so that it only listens to this app, and waits until that's done.
+    public func installHelper(done: @escaping (LaunchResult) -> Void) {
+        do {
+            let identity = try identity.get()
+            run(Self.helper, URL(fileURLWithPath: "/bin/sh"),
+                ["-c", Self.checked(in: "/private/var/root"), "sh", program.path, identity.tool,
+                 "install-helper", "--user", "\(getuid())", "--app", identity.app], done: done)
+        } catch { done(.failed(error.localizedDescription)) }
+    }
+
+    /// Has the helper remove itself, which works even if this app has changed.
+    public func removeHelper(done: @escaping (LaunchResult) -> Void) {
+        run(Self.helper, Helper().installed, ["remove-helper"], done: done)
+    }
+
+    /// Runs a program ($1) only if it meets a requirement ($2). Anything the user
+    /// runs could replace the app's files while the password is typed, so this
+    /// checks and runs a copy in a folder that only root can open.
+    static func checked(in folder: String) -> String { """
+    set -e
+    folder=$(/usr/bin/mktemp -d "\(folder)/prolink.XXXXXXXX")
+    trap '/bin/rm -rf "$folder"' EXIT
+    /bin/cp "$1" "$folder/prolink-bridge"
+    /usr/bin/codesign --verify --strict -R="$2" "$folder/prolink-bridge"
+    shift 2
+    "$folder/prolink-bridge" "$@"
+    """
+    }
+
+    private func run(_ source: String, _ program: URL, _ arguments: [String], done: @escaping (LaunchResult) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Self.run(program, arguments)
+            let result = Self.run(source, program, arguments)
             DispatchQueue.main.async { done(result) }
         }
     }
 
-    private static func run(_ program: URL, _ arguments: [String]) -> LaunchResult {
+    private static func run(_ source: String, _ program: URL, _ arguments: [String]) -> LaunchResult {
         do {
             try Command.output("/usr/bin/osascript", ["-e", source, program.path] + arguments)
             return .started

@@ -77,7 +77,8 @@ these, not literal values.
 
 - **General** has the status and main action first, then the choices. Hide
   choices that don't apply: only the Mac wired to the decks picks a computer.
-  Anything experimental is off by default, and says so underneath.
+  Anything experimental is off by default, and says so underneath. So does
+  anything that makes this Mac less strict, such as connecting without a password.
 - **Set** is what's playing, then the tracklists, newest first. The menu lists
   the players too, but without the tempo, which changes all the time.
 - **Prepare** fetches a playlist before a set. It says what to do next, like the
