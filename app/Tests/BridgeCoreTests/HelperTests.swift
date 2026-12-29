@@ -50,6 +50,7 @@ final class HelperTests: XCTestCase {
     func testOnlyBridgesCanBeRequested() throws {
         XCTAssertEqual(try Options(request: ["rekordbox"]).action, .rekordbox)
         XCTAssertNoThrow(try Options(request: ["decks", "--to", "100.64.0.1", "--dhcp", "auto", "--interface", "en7", "--read-ahead"]))
+        XCTAssertNoThrow(try Options(request: ["decks", "--to", "100.64.0.1", "--also", "100.64.0.2"]))
         for request in [[], ["rehearse"], ["remove-helper"], ["install-helper", "--user", "0", "--app", "anchor apple"],
                         ["serve", "--user", "0", "--app", "anchor apple"], ["answer"], ["--help"],
                         ["decks", "--to", "x", "--record", "/etc/x"], ["rekordbox", "--status-socket", "/tmp/x"],

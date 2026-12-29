@@ -210,6 +210,11 @@ final class LinkSimulation {
     }
 }
 
+extension ReadAhead {
+    func progress(of track: UInt32) -> Double? { progress(of: .init(server: LinkSimulation.server.ip, number: track)) }
+    func keep(_ loaded: [UInt32]) { keep(loaded.map { .init(server: LinkSimulation.server.ip, number: $0) }) }
+}
+
 struct SeededRandom: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
@@ -660,7 +665,7 @@ final class ReadAheadTests: XCTestCase {
                 side.fromPort(DatabaseSample.status(1, track: 1))
                 side.whileUp(now: now)
                 side.bridgeGap()
-                XCTAssertEqual(side.standIn.isActive, 2 ... 900 ~= second, "after \(second) s")
+                XCTAssertEqual(side.links[0].standIn.isActive, 2 ... 900 ~= second, "after \(second) s")
                 guard second == 600 else { continue }
                 XCTAssertTrue(0.01 ..< 1 ~= side.status().players.first?.fetched ?? 0)
                 let call = NFS.readCall(77, header: LinkSimulation.header, songs[1].handle, offset: 0, count: 8192)
@@ -897,7 +902,7 @@ final class ReadAheadTests: XCTestCase {
     func testDamagedTrackDoesNotCount() throws {
         let store = newStore(), song = track(1, size: 20_000)
         let identity = NFS.ReadReply(NFS.readReply(1, attributes: song.attributes, Bytes(song.content[..<8192])))!.identity
-        let key = TrackStore.Key(path: "/A", identity)
+        let key = TrackStore.Key(computer: "A", path: "/A", identity)
         func openFiles() -> Int { (0 ..< 1024).filter { fcntl($0, F_GETFD) >= 0 }.count }
         do {
             let writer = try store.writer(key, keeping: Date())
@@ -922,7 +927,7 @@ final class ReadAheadTests: XCTestCase {
         let store = newStore(), queue = DispatchQueue(label: "disk"), song = track(1, size: 100)
         store.queue = queue
         let identity = NFS.ReadReply(NFS.readReply(1, attributes: song.attributes, song.content))!.identity
-        let writer = try store.writer(TrackStore.Key(path: "/A", identity), keeping: Date())
+        let writer = try store.writer(TrackStore.Key(computer: "A", path: "/A", identity), keeping: Date())
         try writer.write(song.content, block: 0)
         queue.suspend()
         XCTAssertEqual(writer.finish(), .saving)
@@ -1098,6 +1103,24 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(readAhead.preparation?.isFull, true)
         store.removeAll()
         load(songs[3], 3, session, port: 40001) // It was open already.
+    }
+
+    /// Requests that can't be answered would only run out of retries.
+    func testAsksForNothingWhileRekordboxCannotAnswer() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead)
+        session.upload = 100_000
+        load(songs[1], 1, session, port: 40001)
+        session.loaded = [1]
+        readAhead.isReachable = { _ in false }
+        idle(session, 2) // For what is still on its way.
+        let reads = session.readsAtServer
+        idle(session, 5)
+        XCTAssertEqual(session.readsAtServer, reads)
+        XCTAssertLessThan(readAhead.progress(of: 1)!, 1)
+        readAhead.isReachable = { _ in true }
+        idle(session, 30)
+        XCTAssertEqual(readAhead.progress(of: 1), 1)
     }
 
     func testStopsFetchingSoonAfterTheLastReadUnlessLoaded() {
@@ -1696,7 +1719,7 @@ final class ReadAheadTests: XCTestCase {
                                    NFS.readReply(transaction, attributes: track.attributes, data), id: UInt16(transaction))
     }
 
-    private func mountCall() -> Bytes { call(4, program: 100_005, procedure: 1, to: 1048) }
+    func mountCall() -> Bytes { call(4, program: 100_005, procedure: 1, to: 1048) }
     private func lookupCall(transaction: UInt32) -> Bytes { NFSSample.lookup(transaction, in: NFSSample.root, "Song.wav") }
 
     private func lookupReply(_ track: LinkSimulation.Track, transaction: UInt32) -> Bytes {
@@ -1766,7 +1789,8 @@ final class RecordedLoadTests: XCTestCase {
                     loads[index].ready = time
                 }
                 if udp.destinationPort == NFS.port, let call = NFS.Call(udp.payload) {
-                    let caller = NFS.Caller(deck: udp.source, port: udp.sourcePort, transaction: call.transaction)
+                    let caller = NFS.Caller(server: NFSSample.serverIP, deck: udp.source, port: udp.sourcePort,
+                                            transaction: call.transaction)
                     guard calls[caller] == nil else { continue }
                     var step: LinkSimulation.Step
                     switch call.kind {
@@ -1804,7 +1828,7 @@ final class RecordedLoadTests: XCTestCase {
                 continue
             }
             guard datagram.sourcePort == NFS.port, let transaction = datagram.payload.uint32(at: 0), let call = calls.removeValue(
-                forKey: .init(deck: datagram.destination, port: datagram.destinationPort, transaction: transaction)) else { continue }
+                forKey: .init(server: NFSSample.serverIP, deck: datagram.destination, port: datagram.destinationPort, transaction: transaction)) else { continue }
             if let name = call.step.name {
                 guard let reply = NFS.LookupReply(datagram.payload) else { continue }
                 folders[call.step.handle, default: [:]][name] = reply.handle

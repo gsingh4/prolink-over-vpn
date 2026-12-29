@@ -62,11 +62,14 @@ public struct BridgeStatus: Codable, Equatable {
         public let isPlaying: Bool
         /// Whether the mixer says it can be heard. Not every mixer does.
         public let isOnAir: Bool
+        /// The device number of whatever has the track. Each has its own library.
+        public let source: Int
         /// How much of it has been fetched ahead, from 0 to 1. Nil without read-ahead.
         public var fetched: Double?
 
         public init(number: Int, track: UInt32, isFromRekordbox: Bool = true, title: String?, artist: String? = nil,
-                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false, fetched: Double? = nil) {
+                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false, source: Int = 0,
+                    fetched: Double? = nil) {
             self.number = number
             self.track = track
             self.isFromRekordbox = isFromRekordbox
@@ -75,6 +78,7 @@ public struct BridgeStatus: Codable, Equatable {
             self.bpm = bpm
             self.isPlaying = isPlaying
             self.isOnAir = isOnAir
+            self.source = source
             self.fetched = fetched
         }
 
@@ -93,17 +97,20 @@ public struct BridgeStatus: Codable, Equatable {
         public let missing: [String]
         /// Whether a deck has to load a track before this can start.
         public let isWaiting: Bool
+        /// Whether the rest may be on a computer that isn't connected.
+        public let isDisconnected: Bool
         /// Whether it stopped because the disk is full.
         public let isFull: Bool
         /// Whether it stopped because it can't write to the disk.
         public let hasDiskError: Bool
 
-        public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isFull: Bool = false,
-                    hasDiskError: Bool = false) {
+        public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isDisconnected: Bool = false,
+                    isFull: Bool = false, hasDiskError: Bool = false) {
             self.total = total
             self.ready = ready
             self.missing = missing
             self.isWaiting = isWaiting
+            self.isDisconnected = isDisconnected
             self.isFull = isFull
             self.hasDiskError = hasDiskError
         }
@@ -111,7 +118,27 @@ public struct BridgeStatus: Codable, Equatable {
         public var isDone: Bool { ready + missing.count >= total }
     }
 
-    /// Whether the two computers are connected.
+    /// One of several rekordbox computers.
+    public struct Link: Codable, Equatable {
+        public let ip: String
+        public let up: Bool
+        public let isBridgingGap: Bool
+        public let hasRekordbox: Bool
+        public let rtt: Int?
+        public let loss: Double?
+
+        public init(ip: String, up: Bool, isBridgingGap: Bool = false, hasRekordbox: Bool = true, rtt: Int? = nil, loss: Double? = nil) {
+            self.ip = ip
+            self.up = up
+            self.isBridgingGap = isBridgingGap
+            self.hasRekordbox = hasRekordbox
+            self.rtt = rtt
+            self.loss = loss
+        }
+    }
+
+    /// Whether this computer is connected to another. With several rekordbox
+    /// computers, one is enough, and `links` has the details.
     public var up: Bool
     /// Whether the bridge can't start until its problem is fixed.
     public var waiting: Bool
@@ -131,12 +158,14 @@ public struct BridgeStatus: Codable, Equatable {
     public var devices: [Device]
     public var players: [Player]
     public var preparation: Preparation?
+    /// Empty unless there are several rekordbox computers.
+    public var links: [Link]
     /// Most important first.
     public var problems: [Problem]
 
     public init(up: Bool, waiting: Bool = false, isBridgingGap: Bool = false, isRepeating: Bool = false, rtt: Int? = nil,
                 loss: Double? = nil, speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
-                preparation: Preparation? = nil, problems: [Problem] = []) {
+                preparation: Preparation? = nil, links: [Link] = [], problems: [Problem] = []) {
         self.up = up
         self.waiting = waiting
         self.isBridgingGap = isBridgingGap
@@ -148,6 +177,7 @@ public struct BridgeStatus: Codable, Equatable {
         self.devices = devices
         self.players = players
         self.preparation = preparation
+        self.links = links
         self.problems = problems
     }
 }

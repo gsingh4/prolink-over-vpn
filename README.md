@@ -118,6 +118,27 @@ update, copy `prolink_bridge.py` over, stop the old bridge, and start it again.
 Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
 36 ms round trip. The Windows side has not been tried.
 
+## Two rekordbox computers
+
+**Experimental.** Two people can share one set of decks, each with rekordbox on their
+own computer. Run the rekordbox side of the bridge on both. On the Mac wired to the
+decks, pick the other one as **Second rekordbox computer** in Settings, or add
+`--also NAME` in a terminal. In rekordbox, both click **LINK**.
+
+- The decks should list both, so you can choose which one to browse.
+- The two computers only see that the other's rekordbox is there. They can't reach
+  each other's files through the bridge.
+- They need different names in System Settings > General > Sharing.
+- The Mac wired to the decks needs this version of the bridge. The others can connect
+  with an older one, but it takes the other computer for a deck. That shows in its app,
+  and the other computer stays visible for a minute if the link drops.
+- To prepare a playlist from both, load a track from each on a deck first. A track only
+  counts as missing once both have been asked.
+- A prepared track only plays for the computer it came from, even if the other one has
+  the same file.
+
+It works in tests with simulated decks, but hasn't been tried with real ones.
+
 ## When the link drops
 
 Decks and rekordbox normally forget each other after a few quiet seconds, which

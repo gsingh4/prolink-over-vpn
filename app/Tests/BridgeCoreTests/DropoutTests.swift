@@ -83,6 +83,16 @@ final class DropoutTests: LoopbackTestCase {
                   left: ["rekordbox"])
     }
 
+    /// The bridge repeats its messages too, for the sake of the numbers they agree on.
+    func testTheOtherComputersRekordboxIsNotADeck() throws {
+        let side = try prepare(RekordboxSide()), second = Sample.announcement(Sample.router, "rekordbox", ip: "10.77.83.184")
+        run(side, for: 5, here: [rekordbox], there: [deck, second], linked: true)
+        let before = port.written.filter { $0 == second }.count
+        run(side, for: 20, here: [rekordbox], there: [], linked: false)
+        XCTAssertGreaterThan(port.written.filter { $0 == second }.count, before)
+        XCTAssertEqual(status(side).devices.map(\.ip).sorted(), ["10.77.83.183", "10.77.83.50"])
+    }
+
     /// The deck can go on playing it, so that's worth covering for longer.
     func testATrackThatIsPartlyHereWaitsForTheLink() throws {
         let side = try prepare(DecksSide(to: "", readAhead: true)), readAhead = try XCTUnwrap(side.readAhead), size = 2_000_000

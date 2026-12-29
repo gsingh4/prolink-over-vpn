@@ -162,6 +162,8 @@ final class LookupTests: XCTestCase {
                        .decks(to: "pc", interface: nil, dhcp: .auto, record: "f", readAhead: false))
         XCTAssertEqual(try Options(["decks", "--read-ahead", "--to", "pc"]).action,
                        .decks(to: "pc", interface: nil, dhcp: nil, record: nil, readAhead: true))
+        XCTAssertEqual(try Options(["decks", "--to", "pc", "--also", "mac"]).action,
+                       .decks(to: "pc", also: "mac", interface: nil, dhcp: nil, record: nil, readAhead: false))
         XCTAssertEqual(try Options(["decks", "--help"]).action, .help)
         for bad in [[], ["decks"], ["decks", "--to"], ["decks", "--to", "pc", "--dhcp", "maybe"],
                     ["rekordbox", "--to", "pc"], ["rekordbox", "--read-ahead"],
