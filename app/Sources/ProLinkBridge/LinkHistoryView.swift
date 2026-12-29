@@ -8,8 +8,6 @@ struct LinkHistoryView: View {
     /// Whether the bridge is running. Otherwise the chart stays as it was.
     let isLive: Bool
     @AppStorage("showsLinkHistory") private var isOpen = true
-    @AppStorage("showsLinkSpeed") private var showsSpeed = true
-    @AppStorage("showsLinkDelay") private var showsDelay = true
     @State private var chosen: String?
     @State private var pointed: CGPoint?
 
@@ -18,10 +16,10 @@ struct LinkHistoryView: View {
     var body: some View {
         if let computer, let latest = history.latest(of: computer) {
             let steps = history.steps(of: computer, until: isLive ? history.now : latest.time)
-            let chart = LinkChart(steps: steps, latest: isLive ? latest : nil, showsSpeed: showsSpeed, showsDelay: showsDelay, pointed: pointed)
+            let chart = LinkChart(steps: steps, latest: isLive ? latest : nil, pointed: pointed)
             Form {
                 VStack(alignment: .leading, spacing: Space.small) {
-                    header(computer, isLive ? latest : nil)
+                    header(computer)
                     if isOpen {
                         chart.onContinuousHover { phase in
                             if case .active(let point) = phase { pointed = point } else { pointed = nil }
@@ -33,7 +31,7 @@ struct LinkHistoryView: View {
         }
     }
 
-    private func header(_ computer: String, _ latest: LinkHistory.Step?) -> some View {
+    private func header(_ computer: String) -> some View {
         HStack(spacing: Space.small) {
             Button {
                 isOpen.toggle()
@@ -51,16 +49,11 @@ struct LinkHistoryView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isOpen ? "Hide networking" : "Show networking")
             Spacer(minLength: 0)
-            if isOpen {
-                let isOnlyOne = history.computers.count == 1 // Otherwise there's no room for the values.
-                if !isOnlyOne {
-                    Picker("Computer", selection: Binding(get: { computer }, set: { chosen = $0 })) {
-                        ForEach(history.computers, id: \.self) { Text(names[$0] ?? $0).tag($0) }
-                    }
-                    .labelsHidden()
+            if isOpen, history.computers.count > 1 {
+                Picker("Computer", selection: Binding(get: { computer }, set: { chosen = $0 })) {
+                    ForEach(history.computers, id: \.self) { Text(names[$0] ?? $0).tag($0) }
                 }
-                LineToggle(title: "Speed", value: isOnlyOne ? latest?.speed.map(LinkQuality.speed) : nil, line: .speed, isOn: $showsSpeed)
-                LineToggle(title: "Delay", value: isOnlyOne ? latest?.delay.map(LinkQuality.delay) : nil, line: .delay, isOn: $showsDelay)
+                .labelsHidden()
             }
         }
         .lineLimit(1)
@@ -87,42 +80,14 @@ private struct ChartTip: View {
     }
 }
 
-/// The two lines differ in shape, because their colour is the health of the link.
 private enum ChartLine {
     case speed, delay
 
     var style: StrokeStyle {
         StrokeStyle(lineWidth: 1.5, lineCap: self == .speed ? .round : .butt, lineJoin: .round, dash: self == .speed ? [] : [3, 2])
     }
-}
 
-/// Shows or hides a line, and says what it's at.
-private struct LineToggle: View {
-    let title: String, value: String?
-    let line: ChartLine
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Button { isOn.toggle() } label: {
-            HStack(spacing: Space.small) {
-                Path { $0.move(to: CGPoint(x: 0, y: 1)); $0.addLine(to: CGPoint(x: Size.chartKey, y: 1)) }
-                    .stroke(style: line.style)
-                    .frame(width: Size.chartKey, height: 2)
-                Text(title).strikethrough(!isOn)
-                if isOn, let value { Text(value).monospacedDigit().foregroundStyle(.secondary) }
-            }
-            .font(.chart)
-            .foregroundStyle(isOn ? .primary : .tertiary)
-            .padding(.horizontal, Space.small)
-            .padding(.vertical, Space.tight)
-            .background(.quaternary.opacity(isOn ? 1 : 0), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help(isOn ? "Hide \(title.lowercased())" : "Show \(title.lowercased())")
-        .accessibilityLabel(title)
-        .accessibilityValue([isOn ? "Shown" : "Hidden", value].compactMap { $0 }.joined(separator: ", "))
-    }
+    func color(_ health: LinkHealth) -> Color { self == .speed ? health.color : .chartDelay }
 }
 
 /// Delay reads on the left and speed on the right.
@@ -130,7 +95,6 @@ private struct LinkChart: View {
     let steps: [LinkHistory.Step?]
     /// How the link is right now, or nil if there is no connection.
     let latest: LinkHistory.Step?
-    let showsSpeed: Bool, showsDelay: Bool
     let pointed: CGPoint?
 
     private typealias Value = (share: Double, health: LinkHealth)
@@ -205,16 +169,14 @@ private struct LinkChart: View {
             context.fill(Path(CGRect(x: x(drop.lowerBound), y: plot.minY, width: x(drop.upperBound) - x(drop.lowerBound), height: plot.height)),
                          with: .color(LinkHealth.poor.color.opacity(0.2)))
         }
-        if showsSpeed {
-            let top = Self.roundUp(max(500_000, Double(steps.compactMap { $0?.speed }.max() ?? 0)))
-            text(LinkQuality.speed(Int(top)), plot.maxX + Space.small, plot.minY, .leading)
-            draw(.speed, steps.map { step in step?.speed.map { (Double($0) / top, step!.health) } }, context)
-        }
-        if showsDelay {
-            let top = Self.roundUp(max(100, Double(steps.compactMap { $0?.delay }.max() ?? 0)))
-            text(LinkQuality.delay(Int(top)), plot.minX - Space.small, plot.minY, .trailing)
-            draw(.delay, steps.map { step in step?.delay.map { (Double($0) / top, step!.delayHealth) } }, context)
-        }
+        let topSpeed = Self.roundUp(max(500_000, Double(steps.compactMap { $0?.speed }.max() ?? 0)))
+        text(LinkQuality.speed(Int(topSpeed)), plot.maxX + Space.small, plot.minY, .leading)
+        text("Speed", plot.maxX + Space.small, plot.midY, .leading)
+        draw(.speed, steps.map { step in step?.speed.map { (Double($0) / topSpeed, step!.health) } }, context)
+        let topDelay = Self.roundUp(max(100, Double(steps.compactMap { $0?.delay }.max() ?? 0)))
+        text(LinkQuality.delay(Int(topDelay)), plot.minX - Space.small, plot.minY, .trailing)
+        text("Delay", plot.minX - Space.small, plot.midY, .trailing)
+        draw(.delay, steps.map { step in step?.delay.map { (Double($0) / topDelay, .good) } }, context) // Always one colour.
         for (index, step) in steps.enumerated() {
             guard let health = step?.health else { continue }
             context.fill(Path(CGRect(x: x(index), y: Self.height - health.stripHeight, width: x(index + 1) - x(index) + 0.5,
@@ -226,7 +188,7 @@ private struct LinkChart: View {
         }
     }
 
-    /// In the colour of its health. Breaks where there's no value.
+    /// Breaks where there's no value.
     private func draw(_ line: ChartLine, _ values: [Value?], _ context: GraphicsContext) {
         func point(_ index: Int, _ share: Double) -> CGPoint {
             CGPoint(x: (x(index) + x(index + 1)) / 2, y: Self.plot.maxY - Self.plot.height * share)
@@ -249,9 +211,9 @@ private struct LinkChart: View {
         for piece in pieces {
             if line == .speed, let first = piece.points.first, let last = piece.points.last {
                 let area = [CGPoint(x: first.x, y: Self.plot.maxY)] + piece.points + [CGPoint(x: last.x, y: Self.plot.maxY)]
-                context.fill(Path { $0.addLines(area) }, with: .color(piece.health.color.opacity(0.15)))
+                context.fill(Path { $0.addLines(area) }, with: .color(line.color(piece.health).opacity(0.15)))
             }
-            context.stroke(Path { $0.addLines(piece.points) }, with: .color(piece.health.color), style: line.style)
+            context.stroke(Path { $0.addLines(piece.points) }, with: .color(line.color(piece.health)), style: line.style)
         }
     }
 }
