@@ -783,6 +783,35 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(bridge.routes, [:])
     }
 
+    func testIgnoresARouteFromAnEarlierConnection() {
+        var feed: StatusFeed?
+        let asked = expectation(description: "asked"), answer = DispatchSemaphore(value: 0), lock = NSLock()
+        var lookups = 0
+        let bridge = Bridge(timeout: 10, findRoutes: { _ in
+            let isFirst = lock.withLock { lookups += 1; return lookups == 1 }
+            guard isFirst else { return ["1": .direct] }
+            asked.fulfill()
+            answer.wait()
+            return ["1": .relayed]
+        }) { arguments, done in
+            feed = try! StatusFeed(path: arguments.last!)
+            feed!.send(.status(BridgeStatus(links: [up])))
+            done(.started)
+        }
+        bridge.connect(BridgeSettings(role: .decks))
+        wait(for: [asked], timeout: 10)
+        bridge.disconnect()
+        bridge.connect(BridgeSettings(role: .decks)) // To the same computer.
+        let deadline = Date().addingTimeInterval(10)
+        while bridge.routes.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(bridge.routes, ["1": .direct])
+        answer.signal() // Too late.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(bridge.routes, ["1": .direct])
+        bridge.disconnect()
+        withExtendedLifetime(feed) {}
+    }
+
     func testShowsWhyItCannotConnect() {
         let bridge = Bridge { _, _ in }
         bridge.fail("No.")

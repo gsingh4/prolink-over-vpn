@@ -82,6 +82,8 @@ public final class Bridge: ObservableObject {
     private var hasReported = false
     private var hasSentPlaylist = false
     private var linkedIPs: [String] = []
+    /// Counts the times those changed, even back to the same ones.
+    private var linkChanges = 0
     private var routeTimer: Timer?
 
     /// `timeout` is how long the bridge has to report in once it has been launched.
@@ -200,6 +202,7 @@ public final class Bridge: ObservableObject {
     private func follow(_ ips: [String]) {
         guard ips != linkedIPs else { return }
         linkedIPs = ips
+        linkChanges += 1
         routes = routes.filter { ips.contains($0.key) }
         routeTimer?.invalidate()
         guard !ips.isEmpty else { return }
@@ -209,11 +212,11 @@ public final class Bridge: ObservableObject {
 
     /// Asks here, because Tailscale may not answer the bridge, which runs as root.
     private func updateRoutes() {
-        let ips = linkedIPs, findRoutes = findRoutes
+        let ips = linkedIPs, linkChanges = linkChanges, findRoutes = findRoutes
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let routes = findRoutes(ips)
             DispatchQueue.main.async {
-                guard let self, ips == self.linkedIPs, routes != self.routes else { return } // They may have changed meanwhile.
+                guard let self, linkChanges == self.linkChanges, routes != self.routes else { return } // Or it answers too late.
                 self.routes = routes
             }
         }
@@ -237,8 +240,15 @@ public final class Bridge: ObservableObject {
     }
 }
 
+/// Installs and removes what starts the bridge without a password.
+public protocol HelperInstaller {
+    var helperState: Helper.State { get }
+    func installHelper(done: @escaping (LaunchResult) -> Void)
+    func removeHelper(done: @escaping (LaunchResult) -> Void)
+}
+
 /// Runs the bridge as root, after macOS asks for the user's password.
-public struct AdminLauncher {
+public struct AdminLauncher: HelperInstaller {
     public let program: URL
     /// How the helper recognizes this app, or why it can't.
     private let identity: Result<(app: String, tool: String), Error>
