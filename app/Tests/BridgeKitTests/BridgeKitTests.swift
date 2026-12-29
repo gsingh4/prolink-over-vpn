@@ -339,6 +339,47 @@ final class BridgeTests: XCTestCase {
         withExtendedLifetime(feed) {}
     }
 
+    /// A small file can still be too much for the bridge: its accents take twice the room there.
+    func testPlaylistThatIsTooLongForTheBridgeIsRefused() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m3u8")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func open(_ count: Int) throws -> Playlist {
+            let accents = String(repeating: "é", count: 200)
+            let text = (0 ..< count).map { "/Music/\(accents)\(10000 + $0).wav\n" }.joined()
+            let data = try XCTUnwrap(text.data(using: .isoLatin1))
+            XCTAssertLessThan(data.count, 10 << 20)
+            try data.write(to: file)
+            return try Playlist(contentsOf: file)
+        }
+        XCTAssertThrowsError(try open(45000)) { XCTAssertTrue($0.localizedDescription.contains("too long"), "\($0)") }
+        let size = try open(39000).command.line.count
+        XCTAssertTrue(BridgeCommand.longestLine * 9 / 10 ... BridgeCommand.longestLine ~= size)
+    }
+
+    func testTheLongestCommandReachesTheBridge() throws {
+        let room = BridgeCommand.longestLine - BridgeCommand.prepare([""]).line.count
+        let longest = BridgeCommand.prepare([String(repeating: "a", count: room)])
+        XCTAssertEqual(longest.line.count, BridgeCommand.longestLine)
+        let arrived = expectation(description: "commands")
+        var received: [BridgeCommand] = [], feed: StatusFeed?
+        let bridge = bridge {
+            feed = $0
+            $0.onCommand = {
+                received.append($0)
+                if $0 == .removePrepared { arrived.fulfill() }
+            }
+            $0.whenAppCloses {}
+            $0.send(.status(BridgeStatus(up: false)))
+        }
+        bridge.connect(BridgeSettings(role: .decks))
+        wait(bridge) { $0 != .starting }
+        [longest, .removePrepared].forEach(bridge.send)
+        wait(for: [arrived], timeout: 30)
+        XCTAssertTrue(received == [longest, .removePrepared]) // Too long to print.
+        bridge.disconnect()
+        withExtendedLifetime(feed) {}
+    }
+
     /// The bridge may be busy for a while. Then the command waits, all of it.
     func testCommandWaitsForABusyBridge() throws {
         let socket = try StatusSocket()

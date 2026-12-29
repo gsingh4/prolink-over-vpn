@@ -28,7 +28,13 @@ public struct Playlist: Equatable {
             throw BridgeError("This isn't a playlist.")
         }
         self.init(name: url.deletingPathExtension().lastPathComponent, tracks: try Self.tracks(in: text))
+        guard command.line.count <= BridgeCommand.longestLine else { // It can take more room there than in the file.
+            throw BridgeError("This playlist is too long. Split it into smaller ones in rekordbox.")
+        }
     }
+
+    /// Asks the bridge to prepare it.
+    public var command: BridgeCommand { .prepare(tracks.map(\.path)) }
 
     static func tracks(in text: String) throws -> [Track] {
         var tracks: [Track] = [], seen: Set<String> = [], title: String?

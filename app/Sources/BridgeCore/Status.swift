@@ -168,6 +168,9 @@ public enum BridgeCommand: Codable, Equatable {
     case prepare([String])
     case removePrepared
 
+    /// The bridge drops a longer line, so check before sending what may not fit.
+    public static let longestLine = 16 << 20
+
     public init?(line: Data) {
         guard let command = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
         self = command

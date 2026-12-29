@@ -129,7 +129,7 @@ final class AppModel: ObservableObject {
     private func sendPlaylist() {
         guard let playlist, !hasSentPlaylist else { return }
         hasSentPlaylist = true
-        bridge.send(.prepare(playlist.tracks.map(\.path)))
+        bridge.send(playlist.command)
     }
 
     /// How the link is doing, while there is one.
