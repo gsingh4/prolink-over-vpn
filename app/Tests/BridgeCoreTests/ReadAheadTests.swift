@@ -644,7 +644,7 @@ final class ReadAheadTests: XCTestCase {
     /// For 15 minutes, with only the parts that are here.
     func testTrackPlaysOnThroughADropout() throws {
         let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
-        let side = DecksSide(to: "", readAhead: true), readAhead = side.readAhead!, cable = FakePort()
+        let side = DecksSide(to: "", readAhead: true), readAhead = side.conversation.readAhead!, cable = FakePort()
         let toDeck = readAhead.toDeck, toRekordbox = readAhead.toRekordbox
         let session = library(songs, readAhead)
         session.upload = 60_000
@@ -663,7 +663,7 @@ final class ReadAheadTests: XCTestCase {
             for second in 1 ... 920 {
                 now += 1
                 side.fromPort(DatabaseSample.status(1, track: 1))
-                side.whileUp(now: now)
+                side.whileUp()
                 side.bridgeGap()
                 XCTAssertEqual(side.links[0].standIn.isActive, 2 ... 900 ~= second, "after \(second) s")
                 guard second == 600 else { continue }

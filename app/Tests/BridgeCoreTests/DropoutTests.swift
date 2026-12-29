@@ -30,7 +30,7 @@ final class DropoutTests: LoopbackTestCase {
                         there.forEach(side.fromTunnel)
                     }
                 }
-                if side.tunnel!.isUp { side.whileUp(now: now) }
+                if side.tunnel!.isUp { side.whileUp() }
                 side.bridgeGap()
             }
         }
@@ -95,10 +95,10 @@ final class DropoutTests: LoopbackTestCase {
 
     /// The deck can go on playing it, so that's worth covering for longer.
     func testATrackThatIsPartlyHereWaitsForTheLink() throws {
-        let side = try prepare(DecksSide(to: "", readAhead: true)), readAhead = try XCTUnwrap(side.readAhead), size = 2_000_000
+        let side = try prepare(DecksSide(to: "", readAhead: true)), size = 2_000_000
         let attributes = Bytes(repeating: 0, count: 20) + Bytes(UInt32(size)) + Bytes(repeating: 0, count: 44)
         var asked: [UDPPacket] = [], id: UInt16 = 0
-        readAhead.toRekordbox = { if let udp = UDPPacket($0), udp.sourcePort == ReadAhead.ownPort { asked.append(udp) } }
+        side.conversation.toRekordbox = { if let udp = UDPPacket($0), udp.sourcePort == ReadAhead.ownPort { asked.append(udp) } }
         /// Only what was asked before this, because each answer leads to more requests.
         func answer() {
             let calls = asked.compactMap { NFS.Call($0.payload) }
@@ -136,7 +136,7 @@ final class DropoutTests: LoopbackTestCase {
             for _ in 0 ..< 10 { answer() }
         }
         XCTAssertEqual(status(side).players.first?.fetched, 1)
-        XCTAssertEqual(readAhead.abandoned, 0)
+        XCTAssertEqual(side.conversation.readAhead?.abandoned, 0)
         run(1000, linked: false)
         XCTAssertFalse(status(side).isBridgingGap)
     }

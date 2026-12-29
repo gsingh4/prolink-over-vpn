@@ -14,3 +14,7 @@ _Avoid_: Current settings
 
 **Link**:
 The way to one other computer during a connection, whether or not it answers. The decks side has one for each rekordbox computer, so usually one. The rekordbox side always has one.
+
+**Conversation**:
+What the decks and rekordbox say to each other. The bridge passes it on, learns from it what is loaded and what failed, and with read-ahead takes part in it.
+_Avoid_: Traffic, when it's only this and not everything on the deck network

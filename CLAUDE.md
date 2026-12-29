@@ -47,11 +47,12 @@ SwiftPM targets in `app/Package.swift`:
 
 `Sides.swift` is the centre. `BridgeSide` has the shared loop, and `RekordboxSide` and `DecksSide` override its hooks (`fromPort`, `fromTunnel`, `whileUp`, `problems`). Frames come in through a `FramePort`: `BPFPort` on the decks' Ethernet port, or `MacVirtualAdapter`, a `feth` pair that rekordbox sees.
 
-**Threading:** all mutable state belongs to the serial `state` queue. Threads block outside it and enter it to handle what they got. Methods marked "On `state`" must be called there, and helpers such as `ReadAhead`, `StandIn`, `LoadWatch` and `PlayerWatch` aren't thread-safe on their own. Time comes from the injectable `clock`, which tests replace.
+**Threading:** all mutable state belongs to the serial `state` queue. Threads block outside it and enter it to handle what they got. Methods marked "On `state`" must be called there, and helpers such as `Conversation` and `StandIn` aren't thread-safe on their own. Time comes from the injectable `clock`, which tests replace.
 
-On the decks side, a frame from the wire goes through `DHCPServer`, `DeckFilter`, `StandIn`, the watchers and `ReadAhead`, then into the tunnel.
+On the decks side, a frame from the wire goes through `DHCPServer`, `DeckFilter`, `StandIn` and `Conversation`, then into the tunnel.
 
 - `DeckFilter` is the privacy boundary: only devices that have sent a Pro DJ Link packet are visible to the remote computer.
+- `Conversation` passes on what the decks and rekordbox say to each other, on both sides. It holds `LoadWatch`, `PlayerWatch` and `ReadAhead`, and the rules between them.
 - `ReadAhead` answers the decks' 8 KB NFS reads from memory, and from `TrackStore` on disk for prepared playlists. Only on with `--read-ahead`.
 - `StandIn` repeats the other end's regular messages while the link is down, so that devices don't drop each other.
 - `LoadWatch` and `PlayerWatch` only observe, to explain failed loads and to show what is playing.

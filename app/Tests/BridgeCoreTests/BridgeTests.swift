@@ -128,11 +128,11 @@ final class TunnelTests: LoopbackTestCase {
 
     /// Twice as long as the deck's silence would allow, because the track is loaded.
     func testStatusTellsHowMuchOfALoadedTrackIsHere() throws {
-        let side = DecksSide(to: "", readAhead: true), readAhead = try XCTUnwrap(side.readAhead), size = 2_000_000
+        let side = DecksSide(to: "", readAhead: true), size = 2_000_000
         var now: TimeInterval = 100, sent: [UDPPacket] = []
         side.tunnel = decks
         side.clock = { now }
-        readAhead.toRekordbox = { frame in
+        side.conversation.toRekordbox = { frame in
             if let udp = UDPPacket(frame), udp.sourcePort == ReadAhead.ownPort { sent.append(udp) }
         }
         func answer(_ payload: Bytes) {
@@ -163,7 +163,7 @@ final class TunnelTests: LoopbackTestCase {
                 answer(NFS.readReply(call.transaction, attributes: attributes, Bytes(repeating: 1, count: min(count, size - offset))))
             }
             _ = fetched()
-            side.whileUp(now: now)
+            side.whileUp()
         }
         XCTAssertEqual(fetched(), [1, nil])
     }
@@ -222,17 +222,17 @@ final class SideTests: XCTestCase {
             XCTAssertEqual(side.loadProblems()[0].name, "Music SSD")
             rekordbox(DatabaseSample.segment(DatabaseSample.item(1, 0x04, 5, "Title"), at: 0))
             deck(DatabaseSample.status(1, track: 5))
-            XCTAssertEqual(side.players.current(now: now).map(\.name), ["Title"])
+            XCTAssertEqual(side.conversation.players.map(\.name), ["Title"])
         }
     }
 
     /// rekordbox never sees a lookup that read-ahead answers, but the load is fine.
     func testAnswersFromReadAheadAreNotFailedLoads() throws {
-        let side = DecksSide(to: "", readAhead: true), readAhead = try XCTUnwrap(side.readAhead)
+        let side = DecksSide(to: "", readAhead: true)
         side.tunnel = try Tunnel(bind: loopback)
         side.clock = { self.now }
         var sent: [Bytes] = []
-        readAhead.toRekordbox = { sent.append($0) }
+        side.conversation.toRekordbox = { sent.append($0) }
         func tellPath(_ name: String, at sequence: UInt32) -> Int {
             let data = DatabaseSample.item(1, DatabaseStreams.Item.path, 5, "/Users/\(name)")
             side.fromTunnel(DatabaseSample.segment(data, at: sequence))

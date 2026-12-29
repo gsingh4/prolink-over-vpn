@@ -193,7 +193,7 @@ final class TwoComputersTests: LoopbackTestCase {
             let calls = lock.withLock { asked[index] }
             XCTAssertTrue(calls.contains { $0.sourcePort == ReadAhead.ownPort })
         }
-        XCTAssertGreaterThan(decks.state.sync { decks.readAhead!.answered }, 3)
+        XCTAssertGreaterThan(decks.state.sync { decks.conversation.readAhead!.answered }, 3)
     }
 
     func testOneCarriesOnWhenTheOtherDrops() {
@@ -266,11 +266,12 @@ final class TwoComputersTests: LoopbackTestCase {
             BridgeSide.Link(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9)))
         }
         side.fromPort(Sample.announcement(Sample.deck, ip: "\(NFSSample.deckIP)"))
+        (side.conversation.toDeck, side.conversation.toRekordbox) = ({ _ in }, { _ in })
         for index in 0 ..< 2 {
             let (link, transaction) = (side.links[index], UInt32(index + 1))
             func fail() {
-                side.watchDeck(to(index, NFSSample.lookup(transaction, in: NFSSample.root, "Song.wav")))
-                side.watchRekordbox(from(index, NFSSample.failed(transaction, 2)))
+                side.conversation.fromDeck(to(index, NFSSample.lookup(transaction, in: NFSSample.root, "Song.wav")))
+                side.conversation.fromRekordbox(from(index, NFSSample.failed(transaction, 2)))
             }
             fail()
             XCTAssertEqual(side.loadProblems().map(\.computer), [nil]) // It hasn't said where it is.
@@ -511,13 +512,21 @@ final class TwoComputersTests: LoopbackTestCase {
         let side = DecksSide(to: "", readAhead: true), names = ["127.0.0.2", "127.0.0.3"]
         side.port = FakePort()
         side.links = try names.map { .init(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4($0)!, port: 9))) }
-        let computer = try XCTUnwrap(side.readAhead).computer
+        let computer = try XCTUnwrap(side.conversation.readAhead).computer
         for index in 0 ..< 2 { side.fromTunnel(hello(index), side.links[index]) }
         XCTAssertEqual(macs.map(computer), names)
         side.links = [.init(try Tunnel(bind: loopback, peer: Endpoint(ip: IPv4(names[0])!, port: 9)))]
         let renamed = MAC(Bytes([0x02, 0, 0, 0, 0, 0x77]))!
         side.fromTunnel(Sample.announcement(renamed, "rekordbox", ip: "\(addresses[0])"), side.links[0])
         XCTAssertEqual(computer(renamed), names[0])
+    }
+
+    func testAComputerWithoutAnAddressIsToldApartByItsNetworkCard() throws {
+        let side = DecksSide(to: "", readAhead: true)
+        side.port = FakePort()
+        side.links = try (0 ..< 2).map { _ in .init(try Tunnel(bind: loopback)) }
+        for index in 0 ..< 2 { side.fromTunnel(hello(index), side.links[index]) }
+        XCTAssertEqual(macs.map(try XCTUnwrap(side.conversation.readAhead).computer), macs.map { "\($0)" })
     }
 
     /// Both have a file with the same path, size and date, but with other audio in it.
@@ -697,7 +706,8 @@ final class TwoComputersTests: LoopbackTestCase {
             XCTAssertEqual(tunnel.roundTrip, Int(delay * 1000))
             side.links.append(.init(tunnel))
         }
-        side.watchDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
+        side.conversation.toRekordbox = { _ in }
+        side.conversation.fromDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
         now += 3
         XCTAssertEqual(side.loadProblems(), [])
         now += 1.5
