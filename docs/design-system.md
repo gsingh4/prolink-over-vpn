@@ -60,15 +60,20 @@ these, not literal values.
 | `MenuHeader` | First item in the menu | A `StatusSummary` aligned with the menu's text. |
 | `DeviceList` | Decks and rekordbox that have joined | Name and address. |
 | `LinkDetails` | Delay, loss, speed and route | Plain facts, never a warning. Hidden until the computers are connected. |
+| `PlayerRow` | What a player has loaded | Playing or paused, track and tempo. Read by VoiceOver as one item. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
 
 ## Settings window
 
 ![Settings, light](settings-light.png)
 ![Settings, dark](settings-dark.png)
+![Set, light](set-light.png)
+![Set, dark](set-dark.png)
 
 - **General** has the status and main action first, then the choices. Hide
   choices that don't apply: only the Mac wired to the decks picks a computer.
+- **Set** is what's playing, then the tracklists, newest first. The menu lists
+  the players too, but without the tempo, which changes all the time.
 - **Activity** is the full log, for working out a problem.
 - Changes save at once. If the link is running, say that it needs reconnecting.
 

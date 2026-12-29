@@ -14,7 +14,8 @@ if arguments.count == 3, arguments[1] == "--render-gallery" {
         fatalError("prolink-bridge is missing. Build the app with build.sh.")
     }
     let launcher = AdminLauncher(program: program)
-    let delegate = AppDelegate(model: AppModel(bridge: Bridge { launcher($0, done: $1) }))
+    let history = URL.applicationSupportDirectory.appending(path: "com.gsingh4.prolink-bridge/history.json")
+    let delegate = AppDelegate(model: AppModel(bridge: Bridge { launcher($0, done: $1) }, history: SetHistory(file: history)))
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     app.run()

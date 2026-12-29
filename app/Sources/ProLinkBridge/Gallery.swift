@@ -9,6 +9,20 @@ enum Gallery {
     static let deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "10.77.83.129", kind: .deck)
     static let rekordbox = BridgeStatus.Device(name: "rekordbox", ip: "10.77.83.183", kind: .rekordbox)
 
+    static let players = [
+        BridgeStatus.Player(number: 1, track: 1, title: "Night Drive", artist: "Sample Artist", bpm: 126, isPlaying: true, isOnAir: true),
+        BridgeStatus.Player(number: 2, track: 2, title: "Harbour Lights", artist: "Another Artist", bpm: 125.4),
+    ]
+    static let history: [SetHistory.Entry] = {
+        let names = ["First Artist – Opening", "Second Artist – Slow Build (Extended Mix)", "Third Artist – Low Tide",
+                     "Another Artist – Morning Glass", "Sample Artist – Night Drive"]
+        let start = DateComponents(calendar: .current, year: 2026, month: 12, day: 26, hour: 21, minute: 4).date!
+        return names.enumerated().map { index, name in
+            let started = start.addingTimeInterval(Double(index) * 327)
+            return SetHistory.Entry(started: started, ended: started.addingTimeInterval(360), name: name)
+        }
+    }()
+
     static let phases: [Phase] = [
         .needsSetup, .off, .starting,
         .running(BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])),
@@ -28,9 +42,12 @@ enum Gallery {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             try save(StatusGallery(), appearance, folder.appendingPathComponent("status-\(name).png"))
-            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, loss: 0, speed: 163_000, devices: [deck, rekordbox]))
+            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, loss: 0, speed: 163_000, devices: [deck, rekordbox],
+                                                    players: players))
             let settings = SettingsWindow(model: sampleModel(linked)).window!
             try save(settings, appearance, folder.appendingPathComponent("settings-\(name).png"))
+            let set = SettingsWindow(model: sampleModel(linked), tab: 1).window!
+            try save(set, appearance, folder.appendingPathComponent("set-\(name).png"))
         }
     }
 
@@ -39,7 +56,8 @@ enum Gallery {
         defaults.removePersistentDomain(forName: "prolink-gallery")
         let model = AppModel(bridge: Bridge(phase: phase) { _, _ in }, defaults: defaults,
                              peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
-                             ports: [EthernetPort(id: "en7", name: "USB LAN")], route: .direct)
+                             ports: [EthernetPort(id: "en7", name: "USB LAN")], route: .direct,
+                             history: SetHistory(file: nil, entries: history))
         model.role = .decks
         model.peerID = "studio"
         return model

@@ -44,6 +44,8 @@ final class SummaryTests: XCTestCase {
 
     func testMessagesSurviveTheTrip() {
         let status = BridgeStatus(up: true, rtt: 36, loss: 0.01, speed: 5, peer: "100.64.0.1", devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
+                                  players: [.init(number: 1, track: 5, title: "夜", artist: "A", bpm: 130.25, isPlaying: true, isOnAir: true),
+                                            .init(number: 2, track: 6, isFromRekordbox: false, title: nil)],
                                   problems: [.init(.oldAddress, "text", name: "XDJ-XZ")])
         for message in [.status(status), .log(time: "1", text: "a\nb"), .error("No")] as [BridgeMessage] {
             XCTAssertEqual(message.line.filter { $0 == 0x0A }.count, 1)
@@ -57,6 +59,229 @@ final class SummaryTests: XCTestCase {
                        ["rekordbox", "--status-socket", "/s"])
         XCTAssertEqual(BridgeSettings(role: .decks, peerIP: "1.2.3.4", port: "en7").arguments(socket: "/s"),
                        ["decks", "--to", "1.2.3.4", "--dhcp", "auto", "--interface", "en7", "--status-socket", "/s"])
+    }
+}
+
+final class SetHistoryTests: XCTestCase {
+    private var history = SetHistory(file: nil), now = Date(timeIntervalSince1970: 1_000_000)
+    /// The other computer.
+    private var peer = "100.64.0.1"
+
+    private func player(_ number: Int, _ track: UInt32, playing: Bool = true, onAir: Bool = true, title: String? = "") -> BridgeStatus.Player {
+        .init(number: number, track: track, title: title.map { $0.isEmpty ? "Track \(track)" : $0 }, isPlaying: playing, isOnAir: onAir)
+    }
+
+    private func dropOut(_ seconds: Int) {
+        for _ in 0 ..< seconds {
+            history.update(BridgeStatus(up: false, peer: peer), at: now)
+            now += 1
+        }
+    }
+
+    private func play(_ seconds: Int, _ players: BridgeStatus.Player...) {
+        for _ in 0 ..< seconds {
+            history.update(BridgeStatus(up: true, peer: peer, players: players), at: now)
+            now += 1
+        }
+    }
+
+    func testTracklistOfAMix() {
+        play(60, player(1, 1), player(2, 2, playing: false))
+        play(20, player(1, 1), player(2, 2, onAir: false)) // Cueing it up.
+        play(100, player(1, 1), player(2, 2))
+        play(3700, player(1, 3, playing: false), player(2, 2))
+        play(40, player(1, 3), player(2, 2, playing: false))
+        XCTAssertEqual(history.sets.map(\.tracklist), ["00:00 Track 1\n01:20 Track 2\n1:04:40 Track 3\n"])
+    }
+
+    func testShortPlaysDoNotCount() {
+        play(25, player(1, 1))
+        play(25, player(1, 2))
+        XCTAssertEqual(history.entries, [])
+        play(10, player(1, 2, playing: false)) // Paused, then carries on.
+        play(10, player(1, 2))
+        XCTAssertEqual(history.entries.map(\.name), ["Track 2"])
+    }
+
+    func testMixerThatDoesNotSayWhatIsOnAir() {
+        play(40, player(1, 1, onAir: false))
+        XCTAssertEqual(history.entries.count, 1)
+        play(1, player(1, 1)) // This one does say.
+        play(40, player(1, 2, onAir: false))
+        XCTAssertEqual(history.entries.count, 1)
+        history.start() // Connected again, maybe to other decks.
+        play(40, player(1, 2, onAir: false))
+        XCTAssertEqual(history.entries.count, 2)
+        play(1, player(1, 2))
+        play(Int(SetHistory.pause), player(1, 3, onAir: false))
+        XCTAssertEqual(history.entries.count, 2)
+        play(40, player(1, 3, onAir: false)) // It has said nothing for an hour.
+        XCTAssertEqual(history.entries.count, 3)
+    }
+
+    func testTrackThatPlaysThroughADropoutIsOneEntry() {
+        play(40, player(1, 1))
+        dropOut(300)
+        play(3) // Connected, but the player hasn't been heard yet.
+        play(40, player(1, 1))
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries[0].ended.timeIntervalSince(history.entries[0].started), 382)
+        dropOut(20)
+        play(40, player(1, 2)) // Another one was loaded meanwhile.
+        XCTAssertEqual(history.entries.map(\.name), ["Track 1", "Track 2"])
+        play(15) // Taken out.
+        play(40, player(1, 2))
+        XCTAssertEqual(history.entries.count, 3)
+        dropOut(Int(SetHistory.pause) + 60)
+        play(40, player(1, 2)) // The next day, say.
+        XCTAssertEqual(history.sets.map(\.entries.count), [1, 3])
+    }
+
+    /// Libraries number their tracks in the same way.
+    func testTheSameNumberOnAnotherComputerIsAnotherTrack() {
+        for isReconnected in [true, false] { // The decks' side can also change while this one keeps waiting for it.
+            history = SetHistory(file: nil)
+            peer = "100.64.0.1"
+            play(40, player(1, 42, title: "A"))
+            let first = history.entries
+            if isReconnected { history.start() }
+            peer = "100.64.0.2"
+            dropOut(5)
+            play(29, player(1, 42, title: "B"))
+            XCTAssertEqual(history.entries, first)
+            play(11, player(1, 42, title: "B"))
+            XCTAssertEqual(history.entries.map(\.name), ["A", "B"])
+            XCTAssertEqual(history.entries[0], first[0])
+        }
+    }
+
+    func testTimeOnAnotherComputerDoesNotCount() {
+        play(20, player(1, 42))
+        peer = "100.64.0.2"
+        play(20, player(1, 42))
+        XCTAssertEqual(history.entries, [])
+    }
+
+    /// Whether by itself or by hand, and even if another one was tried in between.
+    func testReconnectingToTheSameComputerCarriesOn() {
+        play(40, player(1, 42))
+        history.start()
+        peer = "100.64.0.2"
+        dropOut(20) // Never connected.
+        history.start()
+        peer = "100.64.0.1"
+        dropOut(5)
+        play(40, player(1, 42))
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries[0].ended.timeIntervalSince(history.entries[0].started), 104)
+    }
+
+    func testAnotherComputersMixerMayNotSayWhatIsOnAir() {
+        play(40, player(1, 1))
+        peer = "100.64.0.2"
+        play(40, player(1, 2, onAir: false))
+        XCTAssertEqual(history.entries.count, 2)
+    }
+
+    func testDropoutDoesNotCountAsPlaying() {
+        play(20, player(1, 1))
+        dropOut(60)
+        play(5, player(1, 1))
+        XCTAssertEqual(history.entries, [])
+        play(10, player(1, 1))
+        XCTAssertEqual(history.entries.count, 1)
+    }
+
+    func testTimeWithoutTheBridgeDoesNotCount() {
+        play(5, player(1, 1))
+        now += 600
+        play(5, player(1, 1))
+        XCTAssertEqual(history.entries, [])
+    }
+
+    func testNameThatArrivesLate() {
+        play(40, player(1, 1, title: nil))
+        XCTAssertEqual(history.entries.map(\.name), ["Unknown track"])
+        play(1, player(1, 1))
+        XCTAssertEqual(history.entries.map(\.name), ["Track 1"])
+    }
+
+    func testLongPauseStartsANewSet() {
+        play(40, player(1, 1))
+        now += SetHistory.pause + 60
+        play(40, player(1, 2))
+        XCTAssertEqual(history.sets.map { $0.entries.map(\.name) }, [["Track 2"], ["Track 1"]])
+        history.remove(history.sets[0])
+        play(40, player(1, 2)) // Still playing, but deleted.
+        XCTAssertEqual(history.entries.map(\.name), ["Track 1"])
+    }
+
+    func testSurvivesARestart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("app/history.json")
+        history = SetHistory(file: file)
+        play(40, player(1, 1))
+        history.save()
+        XCTAssertEqual(SetHistory(file: file).entries, history.entries)
+        try Data("nonsense".utf8).write(to: file)
+        XCTAssertEqual(SetHistory(file: file).entries, [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
+        for (number, text) in [(2, "more nonsense"), (3, "even more")] { // None of them replaces another.
+            try Data(text.utf8).write(to: file)
+            history = SetHistory(file: file)
+            history.save()
+            XCTAssertTrue(try XCTUnwrap(history.problem).contains("\(file.lastPathComponent).unreadable.\(number)")) // Even once it can be saved.
+            XCTAssertNil(SetHistory(file: file).problem)
+            XCTAssertEqual(try String(contentsOfFile: file.path + ".unreadable.\(number)", encoding: .utf8), text)
+        }
+        XCTAssertEqual(try String(contentsOfFile: file.path + ".unreadable", encoding: .utf8), "nonsense")
+    }
+
+    func testSaysWhenItCannotSaveAndTriesAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            chmod(folder.path, 0o700)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("history.json")
+        history = SetHistory(file: file)
+        chmod(folder.path, 0o500)
+        play(40, player(1, 1))
+        XCTAssertNotNil(history.problem)
+        chmod(folder.path, 0o700)
+        play(31, player(1, 1, playing: false))
+        XCTAssertNil(history.problem)
+        XCTAssertEqual(SetHistory(file: file).entries, history.entries)
+        chmod(folder.path, 0o500)
+        history.remove(history.sets[0])
+        XCTAssertNotNil(history.problem)
+        chmod(folder.path, 0o700)
+        XCTAssertEqual(SetHistory(file: file).entries.count, 1)
+        now = Date() // Deleting goes by the real time.
+        play(31, player(1, 1, playing: false)) // Nothing new to save, but the last time failed.
+        XCTAssertNil(history.problem)
+        XCTAssertEqual(SetHistory(file: file).entries, [])
+
+        // One that can be neither read nor moved stays as it is.
+        try Data("nonsense".utf8).write(to: file)
+        chmod(folder.path, 0o500)
+        history = SetHistory(file: file)
+        XCTAssertNotNil(history.problem)
+        chmod(folder.path, 0o700)
+        play(40, player(1, 1))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "nonsense")
+    }
+
+    func testKeepsTheLatest() {
+        let old = (0 ..< SetHistory.mostEntries).map {
+            SetHistory.Entry(started: Date(timeIntervalSince1970: Double($0)), ended: Date(timeIntervalSince1970: Double($0)), name: "\($0)")
+        }
+        history = SetHistory(file: nil, entries: old)
+        play(40, player(1, 1))
+        XCTAssertEqual(history.entries.count, SetHistory.mostEntries)
+        XCTAssertEqual([history.entries.first?.name, history.entries.last?.name], ["1", "Track 1"])
     }
 }
 

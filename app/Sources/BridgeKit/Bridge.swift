@@ -43,6 +43,8 @@ public final class Bridge: ObservableObject {
 
     @Published public private(set) var phase: Phase = .off
     @Published public private(set) var log: [LogLine] = []
+    /// Called with every status, even if nothing changed.
+    public var onStatus: (BridgeStatus) -> Void = { _ in }
 
     private let launch: Launcher
     private let timeout: TimeInterval
@@ -108,6 +110,7 @@ public final class Bridge: ObservableObject {
         switch message {
         case .status(let status):
             if phase != .running(status) { phase = .running(status) }
+            onStatus(status)
         case .log(let time, let text):
             log.append(LogLine(id: nextLine, time: time, text: text))
             nextLine += 1
