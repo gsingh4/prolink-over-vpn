@@ -24,7 +24,8 @@ public final class Rehearsal {
         for name in [Self.wire, Self.wireFar] { try Command.ifconfig(name, "up") }
 
         let here = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
-        let remote = RekordboxSide(), decks = DecksSide(to: "")
+        let options = DecksOptions(to: "", also: nil, interface: nil, dhcp: nil, record: nil, readAhead: false)
+        let remote = RekordboxSide(), decks = DecksSide(options)
         let remoteTunnel = try Tunnel(bind: here)
         remote.tunnel = remoteTunnel
         decks.tunnel = try Tunnel(bind: here, peer: remoteTunnel.socket.local)

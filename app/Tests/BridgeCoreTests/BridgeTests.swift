@@ -169,6 +169,12 @@ final class TunnelTests: LoopbackTestCase {
     }
 }
 
+extension DecksSide {
+    convenience init(to peer: String, dhcp: DHCPMode? = nil, readAhead: Bool = false) {
+        self.init(DecksOptions(to: peer, also: nil, interface: nil, dhcp: dhcp, record: nil, readAhead: readAhead))
+    }
+}
+
 extension BridgeSide {
     func fromTunnel(_ frame: Bytes) { fromTunnel(frame, links[0]) }
 }

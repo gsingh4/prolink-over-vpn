@@ -1,10 +1,47 @@
+/// What `prolink-bridge decks` can be told.
+public struct DecksOptions: Equatable {
+    public let to: String
+    public let also: String?
+    public let interface: String?
+    public let dhcp: DecksSide.DHCPMode?
+    public let record: String?
+    public let readAhead: Bool
+
+    /// Has no defaults, so that a new option doesn't compile until `helperMayStart` deals with it.
+    public init(to: String, also: String?, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool) {
+        self.to = to
+        self.also = also
+        self.interface = interface
+        self.dhcp = dhcp
+        self.record = record
+        self.readAhead = readAhead
+    }
+
+    /// The command line that asks for these.
+    public var arguments: [String] {
+        var arguments = ["decks", "--to", to]
+        if let dhcp { arguments += ["--dhcp", dhcp.rawValue] }
+        if let also { arguments += ["--also", also] }
+        if let interface { arguments += ["--interface", interface] }
+        if let record { arguments += ["--record", record] }
+        if readAhead { arguments.append("--read-ahead") }
+        return arguments
+    }
+
+    /// Whether the helper may start this. It runs as root, so not with a path,
+    /// which `record` is. Only what is passed on here is allowed.
+    var helperMayStart: Bool {
+        self == DecksOptions(to: to, also: also, interface: interface, dhcp: dhcp, record: nil, readAhead: readAhead)
+    }
+}
+
 /// What the prolink-bridge command was asked to do.
 public struct Options: Equatable {
     public enum Action: Equatable {
         case help
         case rehearse
         case rekordbox
-        case decks(to: String, also: String? = nil, interface: String?, dhcp: DecksSide.DHCPMode?, record: String?, readAhead: Bool)
+        case decks(DecksOptions)
         /// For the app; see Helper.
         case serve(user: UInt32, app: String), answer, installHelper(user: UInt32, app: String), removeHelper
     }
@@ -40,7 +77,8 @@ public struct Options: Equatable {
     public init(request: [String]) throws {
         try self.init(request)
         switch action {
-        case .rekordbox where statusSocket == nil, .decks(_, _, _, _, nil, _) where statusSocket == nil: break
+        case .rekordbox where statusSocket == nil: break
+        case .decks(let decks) where statusSocket == nil && decks.helperMayStart: break
         default: throw BridgeError("The helper only starts the bridge.")
         }
     }
@@ -80,8 +118,8 @@ public struct Options: Equatable {
             guard let peer = values["--to"] else { throw BridgeError("decks needs --to NAME.") }
             let mode = values["--dhcp"].map(DecksSide.DHCPMode.init)
             if case .some(nil) = mode { throw BridgeError("--dhcp can be on or auto.") }
-            action = .decks(to: peer, also: values["--also"], interface: values["--interface"], dhcp: mode ?? nil, record: values["--record"],
-                            readAhead: values["--read-ahead"] != nil)
+            action = .decks(DecksOptions(to: peer, also: values["--also"], interface: values["--interface"], dhcp: mode ?? nil,
+                                         record: values["--record"], readAhead: values["--read-ahead"] != nil))
         case "serve", "install-helper":
             guard let user = values["--user"].flatMap(UInt32.init) else { throw BridgeError("--user needs a user ID.") }
             guard let app = values["--app"] else { throw BridgeError("--app needs a code signing requirement.") }

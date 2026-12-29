@@ -465,13 +465,12 @@ public final class DecksSide: BridgeSide {
     var routerAnswers: () -> Bool = { false }
     var routerCheckInterval: TimeInterval = 30
 
-    public init(to peer: String, also other: String? = nil, interface: String? = nil, dhcp: DHCPMode? = nil, record: String? = nil,
-                readAhead: Bool = false) {
-        peerNames = [peer] + (other.map { [$0] } ?? [])
-        self.interface = interface
-        mode = dhcp
-        recordPath = record
-        self.readAhead = readAhead ? ReadAhead() : nil
+    public init(_ options: DecksOptions) {
+        peerNames = [options.to] + (options.also.map { [$0] } ?? [])
+        interface = options.interface
+        mode = options.dhcp
+        recordPath = options.record
+        readAhead = options.readAhead ? ReadAhead() : nil
         super.init()
         self.readAhead?.store = TrackStore()
         self.readAhead?.toDeck = { [weak self] frame in
