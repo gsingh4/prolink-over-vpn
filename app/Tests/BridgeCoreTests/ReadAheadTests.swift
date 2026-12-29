@@ -207,6 +207,14 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertLessThanOrEqual(session.readsAtServer, 125) // The track has 123 blocks.
     }
 
+    /// That reply isn't a whole block, so it isn't kept. It still says how big the track is.
+    func testALoadCanStartInTheMiddleOfABlock() {
+        let song = track(1, size: 1_000_003), session = simulation([song])
+        session.read([5000, 13_192, 21_384, 999_999].map { Step(handle: song.handle, offset: $0, count: 8192) }, port: 40000)
+        session.run()
+        XCTAssertEqual(session.readAhead?.answered, 3) // All but the first.
+    }
+
     func testSurvivesLoss() {
         let song = track(1, size: 1_000_000), session = simulation([song])
         session.loss = 0.03
