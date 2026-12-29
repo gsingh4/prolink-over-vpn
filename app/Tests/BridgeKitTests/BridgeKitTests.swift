@@ -163,6 +163,8 @@ final class SummaryTests: XCTestCase {
 
 final class SetHistoryTests: XCTestCase {
     private var history = SetHistory(file: nil), now = Date(timeIntervalSince1970: 1_000_000)
+    /// The other computer.
+    private var peer = "100.64.0.1"
 
     private func player(_ number: Int, _ track: UInt32, playing: Bool = true, onAir: Bool = true, title: String? = "") -> BridgeStatus.Player {
         .init(number: number, track: track, title: title.map { $0.isEmpty ? "Track \(track)" : $0 }, isPlaying: playing, isOnAir: onAir)
@@ -170,14 +172,14 @@ final class SetHistoryTests: XCTestCase {
 
     private func dropOut(_ seconds: Int) {
         for _ in 0 ..< seconds {
-            history.update(BridgeStatus(links: [off]), role: .decks, at: now)
+            history.update(BridgeStatus(links: [.init(ip: peer, up: false)]), role: .decks, at: now)
             now += 1
         }
     }
 
     private func play(_ seconds: Int, _ players: BridgeStatus.Player...) {
         for _ in 0 ..< seconds {
-            history.update(BridgeStatus(links: [up], players: players), role: .decks, at: now)
+            history.update(BridgeStatus(links: [.init(ip: peer, up: true)], players: players), role: .decks, at: now)
             now += 1
         }
     }
@@ -189,9 +191,38 @@ final class SetHistoryTests: XCTestCase {
             let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
             for second in 0 ..< 60 {
                 now += 1
-                history.update(BridgeStatus(links: [.init(ip: "1", up: second < 10, isBridgingGap: second >= 10)], players: [player]), role: role, at: now)
+                let link = BridgeStatus.Link(ip: "1", up: second < 10, isBridgingGap: second >= 10, isRepeating: second >= 10)
+                history.update(BridgeStatus(links: [link], players: [player]), role: role, at: now)
             }
             XCTAssertEqual(history.entries.count, count)
+        }
+    }
+
+    func testADropoutIsNotAnotherComputer() {
+        play(20, player(1, 1))
+        for _ in 0 ..< 15 {
+            history.update(BridgeStatus(links: [.init(ip: peer, up: false, isBridgingGap: true, isRepeating: true)], players: [player(1, 1)]),
+                           role: .decks, at: now)
+            now += 1
+        }
+        XCTAssertEqual(history.entries.count, 1)
+    }
+
+    /// Repeating starts before the link counts as down, so the same goes for those seconds.
+    func testTheFirstSecondsOfADropoutDoNotCountEither() {
+        for (role, count) in [(Role.rekordbox, 0), (.decks, 1)] {
+            history = SetHistory(file: nil)
+            for second in 0 ..< 35 { // Heard for 27 s before the link dropped.
+                now += 1
+                let link = BridgeStatus.Link(ip: "1", up: second < 32, isBridgingGap: second >= 32, isRepeating: second >= 28)
+                history.update(BridgeStatus(links: [link], players: [player(1, 1)]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, count)
+            for _ in 0 ..< 5 { // Back again, and still playing.
+                now += 1
+                history.update(BridgeStatus(links: [up], players: [player(1, 1)]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, 1)
         }
     }
 
@@ -253,6 +284,70 @@ final class SetHistoryTests: XCTestCase {
             play(40, .init(number: 1, track: 1, title: "From \(source)", isPlaying: true, isOnAir: true, source: source))
         }
         XCTAssertEqual(history.entries.map(\.name), ["From 17", "From 18"])
+    }
+
+    /// Libraries number their tracks in the same way.
+    func testTheSameNumberOnAnotherComputerIsAnotherTrack() {
+        for isReconnected in [true, false] { // The decks' side can also change while this one keeps waiting for it.
+            history = SetHistory(file: nil)
+            peer = "100.64.0.1"
+            play(40, player(1, 42, title: "A"))
+            let first = history.entries
+            if isReconnected { history.start() }
+            peer = "100.64.0.2"
+            dropOut(5)
+            play(29, player(1, 42, title: "B"))
+            XCTAssertEqual(history.entries, first)
+            play(11, player(1, 42, title: "B"))
+            XCTAssertEqual(history.entries.map(\.name), ["A", "B"])
+            XCTAssertEqual(history.entries[0], first[0])
+        }
+    }
+
+    func testTimeOnAnotherComputerDoesNotCount() {
+        play(20, player(1, 42))
+        peer = "100.64.0.2"
+        play(20, player(1, 42))
+        XCTAssertEqual(history.entries, [])
+    }
+
+    /// Whether by itself or by hand, and even if another one was tried in between.
+    func testReconnectingToTheSameComputerCarriesOn() {
+        play(40, player(1, 42))
+        history.start()
+        peer = "100.64.0.2"
+        dropOut(20) // Never connected.
+        history.start()
+        peer = "100.64.0.1"
+        dropOut(5)
+        play(40, player(1, 42))
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries[0].ended.timeIntervalSince(history.entries[0].started), 104)
+    }
+
+    func testAnotherComputersMixerMayNotSayWhatIsOnAir() {
+        play(40, player(1, 1))
+        peer = "100.64.0.2"
+        play(40, player(1, 2, onAir: false))
+        XCTAssertEqual(history.entries.count, 2)
+    }
+
+    func testOneOfTwoComputersComingOrGoingIsNotAnotherOne() {
+        let ips = ["100.64.0.1", "100.64.0.2"]
+        func play(_ seconds: Int, _ up: [Bool]) {
+            for _ in 0 ..< seconds {
+                history.update(BridgeStatus(links: zip(ips, up).map { .init(ip: $0, up: $1) }, players: [player(1, 42)]), role: .decks, at: now)
+                now += 1
+            }
+        }
+        play(10, [true]) // Then the other one is added.
+        play(10, [true, true])
+        play(5, [false, true])
+        play(10, [true, true])
+        XCTAssertEqual(history.entries.count, 1)
+        peer = ips[1] // It may have the first one's number now.
+        self.play(40, player(1, 42))
+        XCTAssertEqual(history.entries.count, 2)
     }
 
     func testDropoutDoesNotCountAsPlaying() {
@@ -396,6 +491,47 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(received, commands)
         bridge.disconnect()
         bridge.send(.removePrepared) // Nobody there, and no crash.
+        withExtendedLifetime(feed) {}
+    }
+
+    /// A small file can still be too much for the bridge: its accents take twice the room there.
+    func testPlaylistThatIsTooLongForTheBridgeIsRefused() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m3u8")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func open(_ count: Int) throws -> Playlist {
+            let accents = String(repeating: "é", count: 200)
+            let text = (0 ..< count).map { "/Music/\(accents)\(10000 + $0).wav\n" }.joined()
+            let data = try XCTUnwrap(text.data(using: .isoLatin1))
+            XCTAssertLessThan(data.count, 10 << 20)
+            try data.write(to: file)
+            return try Playlist(contentsOf: file)
+        }
+        XCTAssertThrowsError(try open(45000)) { XCTAssertTrue($0.localizedDescription.contains("too long"), "\($0)") }
+        let size = try open(39000).command.line.count
+        XCTAssertTrue(BridgeCommand.longestLine * 9 / 10 ... BridgeCommand.longestLine ~= size)
+    }
+
+    func testTheLongestCommandReachesTheBridge() throws {
+        let room = BridgeCommand.longestLine - BridgeCommand.prepare([""]).line.count
+        let longest = BridgeCommand.prepare([String(repeating: "a", count: room)])
+        XCTAssertEqual(longest.line.count, BridgeCommand.longestLine)
+        let arrived = expectation(description: "commands")
+        var received: [BridgeCommand] = [], feed: StatusFeed?
+        let bridge = bridge {
+            feed = $0
+            $0.onCommand = {
+                received.append($0)
+                if $0 == .removePrepared { arrived.fulfill() }
+            }
+            $0.whenAppCloses {}
+            $0.send(.status(BridgeStatus(links: [off])))
+        }
+        bridge.connect(BridgeSettings(role: .decks))
+        wait(bridge) { $0 != .starting }
+        [longest, .removePrepared].forEach(bridge.send)
+        wait(for: [arrived], timeout: 30)
+        XCTAssertTrue(received == [longest, .removePrepared]) // Too long to print.
+        bridge.disconnect()
         withExtendedLifetime(feed) {}
     }
 
@@ -670,6 +806,65 @@ final class BridgeTests: XCTestCase {
         bridge.disconnect()
         wait(for: [stopped], timeout: 5)
         XCTAssertEqual(bridge.phase, .off)
+    }
+
+    func testOnlyTheFirstAnswerCounts() {
+        let cancelled = HelperAnswer(), started = HelperAnswer(), late = HelperAnswer()
+        XCTAssertTrue(cancelled.cancel())
+        XCTAssertFalse(cancelled.give(true))
+        XCTAssertFalse(cancelled.wait(5))
+        XCTAssertTrue(started.give(true))
+        XCTAssertFalse(started.cancel())
+        XCTAssertTrue(started.wait(5))
+        XCTAssertFalse(late.wait(0.01))
+        XCTAssertFalse(late.give(true))
+    }
+
+    /// Whoever cancels in time can be sure that the bridge has nothing to do.
+    func testNoRequestIsSentOnceCancelled() {
+        for round in 0 ..< 100 {
+            let slow = SlowHelper(delay: 0), answer = HelperAnswer(), asked = DispatchSemaphore(value: 0)
+            let closed = expectation(description: "closed")
+            var received: Data?, socket: StatusSocket?
+            slow.onRequest = { _ in asked.signal() }
+            slow.onStart = { connection in
+                received = connection.readDataToEndOfFile()
+                closed.fulfill()
+            }
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                socket = try? StatusSocket(helper: slow.connect(), arguments: ["rekordbox"], answer: answer)
+                done.signal()
+            }
+            XCTAssertEqual(asked.wait(timeout: .now() + 5), .success)
+            usleep(UInt32(round % 20) * 10)
+            let isInTime = answer.cancel()
+            XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+            XCTAssertEqual(socket == nil, isInTime)
+            socket = nil // This closes it.
+            wait(for: [closed], timeout: 5)
+            XCTAssertEqual(received, isInTime ? Data() : Data("[\"rekordbox\"]\n".utf8))
+        }
+    }
+
+    /// Whichever comes first. Thread Sanitizer would notice if one could read what the other is writing.
+    func testCancellingWhileTheHelperAnswers() {
+        for round in 0 ..< 100 {
+            let slow = SlowHelper(delay: 0), asked = DispatchSemaphore(value: 0), closed = expectation(description: "closed")
+            slow.onRequest = { _ in asked.signal() }
+            slow.onStart = { connection in
+                let received = connection.readDataToEndOfFile()
+                XCTAssertTrue([Data(), Data("[\"rekordbox\"]\n".utf8)].contains(received)) // All of it, or nothing.
+                closed.fulfill()
+            }
+            let bridge = Bridge(helper: slow.connect) { _, _ in XCTFail("asked for a password") }
+            bridge.connect(BridgeSettings(role: .rekordbox))
+            XCTAssertEqual(asked.wait(timeout: .now() + 5), .success)
+            usleep(UInt32(round % 20) * 10)
+            bridge.disconnect()
+            wait(for: [closed], timeout: 5)
+            XCTAssertEqual(bridge.phase, .off)
+        }
     }
 
     func testHelperRefusesOtherRequests() throws {
