@@ -9,11 +9,6 @@ final class DropoutTests: LoopbackTestCase {
     private let rekordbox = Sample.announcement(Sample.remote, "rekordbox", ip: "10.77.83.183")
     private let deck = Sample.announcement(Sample.deck), player = DatabaseSample.status(1, track: 42)
 
-    override func tearDown() {
-        port.fail() // Ends the thread that reads it.
-        super.tearDown()
-    }
-
     private func surroundings(peer: Endpoint?) throws -> Surroundings {
         let tunnel = try Tunnel(bind: loopback, peer: peer)
         tunnel.clock = { [unowned self] in now }
@@ -21,10 +16,10 @@ final class DropoutTests: LoopbackTestCase {
     }
 
     private func decksSide(readAhead: Bool = false) throws -> DecksSide {
-        try DecksSide(readAhead: readAhead, in: surroundings(peer: other)).started()
+        try DecksSide(readAhead: readAhead, in: surroundings(peer: other)).started(in: self)
     }
 
-    private func rekordboxSide() throws -> RekordboxSide { try RekordboxSide(in: surroundings(peer: nil)).started() }
+    private func rekordboxSide() throws -> RekordboxSide { try RekordboxSide(in: surroundings(peer: nil)).started(in: self) }
 
     /// The devices here always speak, and those at the other end while the link is up.
     private func run(_ side: BridgeSide, for seconds: Int, here: [Bytes], there: [Bytes], linked: Bool) {
@@ -56,23 +51,28 @@ final class DropoutTests: LoopbackTestCase {
     private func check(_ side: BridgeSide, here: [Bytes], there: [Bytes], address: String, left: [String]) {
         run(side, for: 5, here: here, there: there, linked: true)
         XCTAssertFalse(answersForAddress(side, address))
+        XCTAssertFalse(status(side).isRepeating)
+        run(side, for: 3, here: here, there: there, linked: false) // Not long enough to count as down.
+        XCTAssertTrue(status(side).up)
+        XCTAssertTrue(status(side).isRepeating)
+        XCTAssertFalse(status(side).isBridgingGap)
         run(side, for: 40, here: here, there: there, linked: false) // Far longer than devices count as here.
         XCTAssertFalse(status(side).up)
-        XCTAssertTrue(status(side).isBridgingGap)
+        XCTAssertTrue(status(side).isBridgingGap && status(side).isRepeating)
         XCTAssertEqual(Set(status(side).devices.map(\.name)), ["CDJ-3000", "rekordbox"])
         XCTAssertEqual(status(side).players.map(\.track), [42])
         XCTAssertTrue(answersForAddress(side, address))
 
         run(side, for: 2, here: here, there: there, linked: true)
         XCTAssertTrue(status(side).up)
-        XCTAssertFalse(status(side).isBridgingGap)
+        XCTAssertFalse(status(side).isBridgingGap || status(side).isRepeating)
         XCTAssertFalse(answersForAddress(side, address))
         let repeated = port.written.count
         run(side, for: 1, here: [], there: [], linked: true)
         XCTAssertEqual(port.written.count, repeated)
 
         run(side, for: 75, here: here, there: there, linked: false) // Too long.
-        XCTAssertFalse(status(side).isBridgingGap)
+        XCTAssertFalse(status(side).isBridgingGap || status(side).isRepeating)
         XCTAssertEqual(status(side).devices.map(\.name), left)
         XCTAssertFalse(answersForAddress(side, address))
     }

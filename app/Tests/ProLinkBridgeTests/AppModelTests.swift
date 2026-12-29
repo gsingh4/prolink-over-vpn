@@ -177,6 +177,23 @@ final class AppModelTests: XCTestCase {
 
     private func rows(_ model: AppModel) -> [[String]] { model.computersToConnect.map { $0.map(\.id) } }
 
+    func testConnectsWithTheChoicesFromWhenConnectWasPressed() {
+        let helper = OutdatedHelper()
+        var launched: [[String]] = []
+        let model = model { arguments, _ in launched.append(arguments) }
+        model.launcher = helper
+        model.connect()
+        XCTAssertEqual(launched, [])
+        model.peerID = "ben" // While macOS asks for the password.
+        model.port = "en9"
+        helper.finish?(.started)
+        XCTAssertEqual(model.bridge.settings?.peerIP, "100.64.0.1")
+        XCTAssertEqual(launched.map { Array($0.prefix(3)) }, [["decks", "--to", "100.64.0.1"]])
+        XCTAssertFalse(launched.joined().contains("en9"))
+        XCTAssertTrue(model.needsReconnect)
+        model.disconnect()
+    }
+
     func testRenamedComputerNeedsNoReconnect() {
         let model = linkedModel()
         model.update(Tailscale(isRunning: true, peers: Self.peers("new-name")), ports: [])
@@ -184,4 +201,13 @@ final class AppModelTests: XCTestCase {
         model.disconnect()
         XCTAssertEqual(model.summary.detail, "Connect to use rekordbox on new-name.")
     }
+}
+
+/// Needs an update, which takes until the test finishes it.
+private final class OutdatedHelper: HelperInstaller {
+    var helperState = Helper.State.outdated
+    var finish: ((LaunchResult) -> Void)?
+
+    func installHelper(done: @escaping (LaunchResult) -> Void) { finish = done }
+    func removeHelper(done: @escaping (LaunchResult) -> Void) {}
 }

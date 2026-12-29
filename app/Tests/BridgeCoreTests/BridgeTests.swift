@@ -78,7 +78,7 @@ final class TunnelTests: LoopbackTestCase {
         for readAhead in [false, true] {
             var now: TimeInterval = 100, isConnected = true
             decks.clock = { start + (isConnected ? 0 : Tunnel.timeout + 1) }
-            let side = try DecksSide(readAhead: readAhead, in: .fake(tunnels: [decks], clock: { now })).started()
+            let side = try DecksSide(readAhead: readAhead, in: .fake(tunnels: [decks], clock: { now })).started(in: self)
             side.fromPort(Sample.announcement(Sample.deck))
             side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
             side.fromPort(NFSSample.lookup(1, in: NFSSample.root, "Volumes"))
@@ -99,7 +99,7 @@ final class TunnelTests: LoopbackTestCase {
     }
 
     func testOldCopyOnTheOtherComputerIsReported() throws {
-        let side = try DecksSide(in: .fake(tunnels: [decks])).started()
+        let side = try DecksSide(in: .fake(tunnels: [decks])).started(in: self)
         XCTAssertNotEqual(side.problems().first?.code, .version)
         remote.send(.helloReply, number: 0) // As version 2 did.
         decks.poll()
@@ -112,7 +112,7 @@ final class TunnelTests: LoopbackTestCase {
         for hasDropped in [false, true] {
             let start = ProcessInfo.processInfo.systemUptime
             var now = start
-            let side = try DecksSide(in: .fake(tunnels: [decks], clock: { now })).started()
+            let side = try DecksSide(in: .fake(tunnels: [decks], clock: { now })).started(in: self)
             decks.clock = { hasDropped ? now : start }
             side.fromPort(Sample.announcement(Sample.deck))
             side.fromTunnel(Sample.announcement(Sample.remote, "rekordbox", ip: "\(NFSSample.serverIP)"))
@@ -127,7 +127,7 @@ final class TunnelTests: LoopbackTestCase {
     /// Twice as long as the deck's silence would allow, because the track is loaded.
     func testStatusTellsHowMuchOfALoadedTrackIsHere() throws {
         var now: TimeInterval = 100, sent: [UDPPacket] = []
-        let side = try DecksSide(readAhead: true, in: .fake(tunnels: [decks], clock: { now })).started(), size = 2_000_000
+        let side = try DecksSide(readAhead: true, in: .fake(tunnels: [decks], clock: { now })).started(in: self), size = 2_000_000
         side.conversation.toRekordbox = { frame in
             if let udp = UDPPacket(frame), udp.sourcePort == ReadAhead.ownPort { sent.append(udp) }
         }
@@ -174,7 +174,7 @@ final class SideTests: XCTestCase {
     }
 
     func testDecksSideExplainsEachStage() throws {
-        let side = try DecksSide(dhcp: .on, in: surroundings).started()
+        let side = try DecksSide(dhcp: .on, in: surroundings).started(in: self)
         XCTAssertEqual(side.problems().map(\.code), [.noDecks])
         see(side, Sample.deck, "169.254.223.189")
         XCTAssertEqual(side.problems().map(\.code), [.oldAddress])
@@ -189,7 +189,7 @@ final class SideTests: XCTestCase {
 
     /// Both ends see the same thing, so whoever is at either one can fix it.
     func testBothSidesExplainAFailedLoad() throws {
-        for side in try [DecksSide(in: surroundings).started(), RekordboxSide(in: surroundings).started()] as [BridgeSide] {
+        for side in try [DecksSide(in: surroundings).started(in: self), RekordboxSide(in: surroundings).started(in: self)] as [BridgeSide] {
             let isDecks = side is DecksSide
             let deck: (Bytes) -> Void = { isDecks ? side.fromPort($0) : side.fromTunnel($0) }
             let rekordbox: (Bytes) -> Void = { isDecks ? side.fromTunnel($0) : side.fromPort($0) }
@@ -210,7 +210,7 @@ final class SideTests: XCTestCase {
 
     /// rekordbox never sees a lookup that read-ahead answers, but the load is fine.
     func testAnswersFromReadAheadAreNotFailedLoads() throws {
-        let side = try DecksSide(readAhead: true, in: surroundings).started()
+        let side = try DecksSide(readAhead: true, in: surroundings).started(in: self)
         var sent: [Bytes] = []
         side.conversation.toRekordbox = { sent.append($0) }
         func tellPath(_ name: String, at sequence: UInt32) -> Int {
@@ -235,7 +235,7 @@ final class SideTests: XCTestCase {
     }
 
     func testRekordboxSideExplainsEachStage() throws {
-        let side = try RekordboxSide(in: surroundings).started()
+        let side = try RekordboxSide(in: surroundings).started(in: self)
         XCTAssertEqual(side.problems().map(\.code), [.noDecks])
         see(side, Sample.deck, "10.77.83.50")
         XCTAssertEqual(side.problems().map(\.code), [.noRekordbox])
@@ -251,8 +251,7 @@ final class SideTests: XCTestCase {
             if router { cable.connectRouter() }
             var surroundings = Surroundings.fake(cable)
             if router { surroundings.routerPatience = 3 }
-            let side = try DecksSide(dhcp: mode, in: surroundings).started()
-            defer { side.stop() }
+            let side = try DecksSide(dhcp: mode, in: surroundings).started(in: self)
             return side.state.sync { side.dhcp != nil }
         }
         XCTAssertTrue(try hasServer(.auto, router: false))
@@ -266,8 +265,7 @@ final class SideTests: XCTestCase {
         let cable = FakePort()
         var surroundings = Surroundings.fake(cable)
         surroundings.routerPatience = 0.1 // Long enough to hear the answer, but starting waits for it four times.
-        let side = try DecksSide(dhcp: .auto, in: surroundings).started()
-        defer { side.stop() }
+        let side = try DecksSide(dhcp: .auto, in: surroundings).started(in: self)
         XCTAssertNotNil(side.state.sync { side.dhcp })
         cable.connectRouter()
         waitUntil { side.state.sync { side.dhcp == nil } }

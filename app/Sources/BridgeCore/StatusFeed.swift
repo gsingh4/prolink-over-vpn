@@ -34,7 +34,6 @@ public final class StatusFeed {
     }
 
     private var handler: (BridgeCommand) -> Void = { _ in }
-    private static let longestCommand = 16 << 20
 
     /// Runs `stop` on another thread once the app has gone.
     public func whenAppCloses(_ stop: @escaping () -> Void) {
@@ -51,7 +50,7 @@ public final class StatusFeed {
                     pending = Data(lines.removeLast())
                     lines.compactMap { BridgeCommand(line: Data($0)) }.forEach(onCommand)
                 }
-                if pending.count > Self.longestCommand { pending = Data() }
+                if pending.count > BridgeCommand.longestLine { pending = Data() }
             }
             stop()
         }

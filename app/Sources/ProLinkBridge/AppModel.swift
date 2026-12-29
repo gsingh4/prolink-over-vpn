@@ -146,7 +146,7 @@ final class AppModel: ObservableObject {
     var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settings?.arguments() } ?? false }
 
     /// Changes how the bridge starts. Nil in the gallery.
-    var launcher: AdminLauncher? { didSet { findHelper() } }
+    var launcher: HelperInstaller? { didSet { findHelper() } }
     @Published private(set) var helperState = Helper.State.missing
     @Published private(set) var isChangingHelper = false
     @Published private(set) var helperError: String?
@@ -173,13 +173,14 @@ final class AppModel: ObservableObject {
     }
 
     func connect() {
-        guard !phase.isActive, !isChangingHelper else { return }
+        guard !phase.isActive, !isChangingHelper, let settings else { return }
         findHelper()
         // After an update of the app, the helper needs one too. That takes a password once.
-        guard helperState == .outdated else { return start() }
+        // The choices can change meanwhile, but this connection is for the ones from now.
+        guard helperState == .outdated else { return start(settings) }
         setHelper(installed: true) { [weak self] in
             switch $0 {
-            case .started: self?.start()
+            case .started: self?.start(settings)
             case .cancelled: break
             case .failed(let message): self?.bridge.fail("Can't update what connects without a password. \(message)")
             }
@@ -194,8 +195,7 @@ final class AppModel: ObservableObject {
         connect()
     }
 
-    private func start() {
-        guard let settings else { return }
+    private func start(_ settings: BridgeSettings) {
         history.start()
         bridge.connect(settings)
     }

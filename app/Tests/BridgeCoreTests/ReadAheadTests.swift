@@ -48,6 +48,9 @@ final class LinkSimulation {
     var isFailing = false
     /// Names that rekordbox never answers for, as while macOS asks for permission.
     var silent: Set<String> = []
+    /// Cuts replies to our own requests for this part of the track in half, this many times.
+    var short: (offset: Int, times: Int)?
+    private(set) var shortReplies = 0
     /// Called with the data that answered a step.
     var onReply: (Step, NFS.ReadReply) -> Void = { _, _ in }
     private(set) var now: TimeInterval = 0
@@ -138,7 +141,12 @@ final class LinkSimulation {
             // rekordbox answers a read at the very end with an error, too.
             if !isFailing, let track = tracks[handle], offset < track.content.count {
                 let end = min(offset + count, track.content.count)
-                reply = NFS.readReply(call.transaction, attributes: track.attributes, Bytes(track.content[offset ..< end]))
+                var data = Bytes(track.content[offset ..< end])
+                if udp.sourcePort == ReadAhead.ownPort, let short, short.offset == offset, shortReplies < short.times {
+                    shortReplies += 1
+                    data.removeLast(data.count / 2)
+                }
+                reply = NFS.readReply(call.transaction, attributes: track.attributes, data)
             } else {
                 reply += [0, 0, 0, 5]
             }
@@ -265,6 +273,14 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertLessThanOrEqual(session.readsAtServer, 125) // The track has 123 blocks.
     }
 
+    /// That reply isn't a whole block, so it isn't kept. It still says how big the track is.
+    func testALoadCanStartInTheMiddleOfABlock() {
+        let song = track(1, size: 1_000_003), session = simulation([song])
+        session.read([5000, 13_192, 21_384, 999_999].map { Step(handle: song.handle, offset: $0, count: 8192) }, port: 40000)
+        session.run()
+        XCTAssertEqual(session.readAhead?.answered, 3) // All but the first.
+    }
+
     func testSurvivesLoss() {
         let song = track(1, size: 1_000_000), session = simulation([song])
         session.loss = 0.03
@@ -323,6 +339,41 @@ final class ReadAheadTests: XCTestCase {
             XCTAssertEqual(readAhead.cachedBytes, 0)
             session.read(wholeTrack(new), port: 40001)
             session.run()
+        }
+    }
+
+    /// Replies can overtake each other. One to a read from before must not fill the new track's cache.
+    func testALateReplyDoesNotEndUpInTheNextTrack() {
+        let old = track(1, size: 400_000), new = track(1, size: 400_000, modified: 2, salt: 77)
+        enum Change: CaseIterable { case mount, lookup, lookupBeforeAnyReply }
+        for change in Change.allCases {
+            let readAhead = ReadAhead()
+            var buffer = FragmentBuffer(), answers: [UInt32: Bytes] = [:]
+            readAhead.toDeck = {
+                guard let datagram = buffer.add($0, now: 0, isOurs: { _, _ in false }).complete,
+                      let transaction = datagram.payload.uint32(at: 0) else { return }
+                answers[transaction] = NFS.ReadReply(datagram.payload)?.data
+            }
+            let late = change == .lookup ? 3 : 0
+            if change == .lookup { // Then the old track is known, and only a repeated read goes to rekordbox.
+                readAhead.fromDeck(readCall(9, old, block: 0), now: 0)
+                readReply(9, old, block: 0).forEach { readAhead.fromRekordbox($0, now: 0.1) }
+                readAhead.fromDeck(readCall(10, old, block: late), now: 0.1)
+            }
+            readAhead.fromDeck(readCall(10, old, block: late), now: 0.2)
+            if change == .mount {
+                readAhead.fromDeck(mountCall(), now: 0.3)
+            } else {
+                readAhead.fromRekordbox(lookupReply(new, transaction: 5), now: 0.3)
+            }
+            readAhead.fromDeck(readCall(11, new, block: late), now: 0.4)
+            readReply(10, old, block: late).forEach { readAhead.fromRekordbox($0, now: 0.5) }
+            readAhead.fromDeck(readCall(12, new, block: late), now: 0.6)
+            XCTAssertNil(answers[12], "\(change): answered from the old track")
+
+            readReply(11, new, block: late).forEach { readAhead.fromRekordbox($0, now: 0.7) }
+            readAhead.fromDeck(readCall(13, new, block: late), now: 0.8)
+            XCTAssertEqual(answers[13], Bytes(new.content[late * 8192 ..< (late + 1) * 8192]), "\(change)")
         }
     }
 
@@ -415,6 +466,28 @@ final class ReadAheadTests: XCTestCase {
             (readAhead.toRekordbox, readAhead.toDeck) = (send, toDeck)
         }
         XCTAssertEqual(session.readsAtServer, 2 * wholeTrack(huge).count)
+    }
+
+    /// Asking for the same piece without end would take up the link while a track plays.
+    func testLeavesATrackToRekordboxIfAPieceStaysShort() {
+        let song = track(1, size: 400_000), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.short = (offset: 5 * 8192, times: .max)
+        session.read((0 ..< 200).map { _ in Step(handle: song.handle, offset: 0, count: 8192, pause: 0.1) }, port: 40000)
+        session.run()
+        XCTAssertLessThanOrEqual(session.shortReplies, 6)
+        XCTAssertEqual(readAhead.abandoned, 1)
+        session.read(wholeTrack(song), port: 40001) // Checks that the deck still gets all of it.
+        session.run()
+    }
+
+    func testAsksAgainForAShortPiece() {
+        let song = track(1, size: 400_003), readAhead = ReadAhead(), session = simulation([song], readAhead: readAhead)
+        session.short = (offset: 5 * 8192, times: 2)
+        session.read(wholeTrack(song), port: 40000)
+        session.run()
+        XCTAssertEqual(session.shortReplies, 2)
+        XCTAssertEqual(readAhead.abandoned, 0)
+        XCTAssertEqual(readAhead.cachedBytes, 400_003) // The last piece is short too, but that's all there is.
     }
 
     func testOnlyAnswersReadsSentToTheFileServer() {
@@ -574,7 +647,7 @@ final class ReadAheadTests: XCTestCase {
         let cable = FakePort(), peer = Endpoint(ip: loopback.ip, port: 9), tunnel = try Tunnel(bind: loopback, peer: peer)
         var now: TimeInterval = 0
         tunnel.clock = { now }
-        let side = try DecksSide(readAhead: true, in: .fake(cable, tunnels: [tunnel], clock: { now })).started()
+        let side = try DecksSide(readAhead: true, in: .fake(cable, tunnels: [tunnel], clock: { now })).started(in: self)
         let readAhead = side.conversation.readAhead!
         let toDeck = readAhead.toDeck, toRekordbox = readAhead.toRekordbox
         let session = library(songs, readAhead)
@@ -798,6 +871,21 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(readAhead.preparation, .init(total: 1, ready: 1))
     }
 
+    func testPreparingAsksAgainForAShortPiece() {
+        for (times, ready) in [(2, 2), (6, 1)] {
+            let songs = [track(1, size: 50_000), track(2, size: 200_000, salt: 1), track(3, size: 50_000, salt: 2)]
+            let readAhead = ReadAhead(), session = library(songs, readAhead)
+            readAhead.store = newStore()
+            session.short = (offset: 20 * 8192, times: times) // Only the first has that many.
+            readAhead.prepare(["/Music/Söng 1", "/Music/Söng 2"])
+            idle(session, 5)
+            XCTAssertEqual(session.shortReplies, times)
+            XCTAssertEqual(readAhead.preparation, .init(total: 2, ready: ready, missing: ready == 2 ? [] : ["/Music/Söng 1"]))
+            session.short = nil
+            load(songs[1], 1, session, port: 40001) // Checks the content.
+        }
+    }
+
     func testDiskErrorIsNotAFullDisk() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("prolink-\(UUID())")
         try Data().write(to: file) // Where the folder should go.
@@ -813,7 +901,7 @@ final class ReadAheadTests: XCTestCase {
     func testDamagedTrackDoesNotCount() throws {
         let store = newStore(), song = track(1, size: 20_000)
         let identity = NFS.ReadReply(NFS.readReply(1, attributes: song.attributes, Bytes(song.content[..<8192])))!.identity
-        let key = TrackStore.Key(path: "/A", identity)
+        let key = TrackStore.Key(computer: "A", path: "/A", identity)
         func openFiles() -> Int { (0 ..< 1024).filter { fcntl($0, F_GETFD) >= 0 }.count }
         do {
             let writer = try store.writer(key, keeping: Date())
@@ -838,7 +926,7 @@ final class ReadAheadTests: XCTestCase {
         let store = newStore(), queue = DispatchQueue(label: "disk"), song = track(1, size: 100)
         store.queue = queue
         let identity = NFS.ReadReply(NFS.readReply(1, attributes: song.attributes, song.content))!.identity
-        let writer = try store.writer(TrackStore.Key(path: "/A", identity), keeping: Date())
+        let writer = try store.writer(TrackStore.Key(computer: "A", path: "/A", identity), keeping: Date())
         try writer.write(song.content, block: 0)
         queue.suspend()
         XCTAssertEqual(writer.finish(), .saving)
@@ -1212,6 +1300,16 @@ final class ReadAheadTests: XCTestCase {
         session.after(0.12) { session.isFailing = false }
         load(songs[1], 1, session, port: 40001, wait: 0.095)
         XCTAssertEqual(readAhead.headStarts, 2)
+        XCTAssertEqual(readAhead.abandoned, 1)
+        XCTAssertGreaterThan(readAhead.answered - answered, 3)
+    }
+
+    func testDeckOpensATrackWhileTheHeadStartGetsShortPieces() {
+        let songs = [track(1, size: 100_000), track(2, size: 2_000_000, salt: 5)]
+        let readAhead = ReadAhead(), session = library(songs, readAhead), answered = readAhead.answered
+        session.short = (offset: 0, times: 6)
+        load(songs[1], 1, session, port: 40001, wait: 0.095)
+        XCTAssertEqual(session.shortReplies, 6)
         XCTAssertEqual(readAhead.abandoned, 1)
         XCTAssertGreaterThan(readAhead.answered - answered, 3)
     }
@@ -1606,6 +1704,18 @@ final class ReadAheadTests: XCTestCase {
         let payload = [transaction, 0, 2, program, 2, procedure, 0, 0, 0, 0].flatMap { Bytes($0) }
         return UDPPacket.build(from: Sample.deck, LinkSimulation.deck.ip, 40000, to: Sample.remote,
                                LinkSimulation.server.ip, port, payload)
+    }
+
+    private func readCall(_ transaction: UInt32, _ track: LinkSimulation.Track, block: Int) -> Bytes {
+        UDPPacket.build(from: Sample.deck, LinkSimulation.deck.ip, 40000, to: Sample.remote, LinkSimulation.server.ip, NFS.port,
+                        NFS.readCall(transaction, header: LinkSimulation.header, track.handle, offset: block * 8192, count: 8192))
+    }
+
+    private func readReply(_ transaction: UInt32, _ track: LinkSimulation.Track, block: Int) -> [Bytes] {
+        let data = Bytes(track.content[block * 8192 ..< min((block + 1) * 8192, track.content.count)])
+        return UDPPacket.fragments(from: Sample.remote, LinkSimulation.server.ip, NFS.port, to: Sample.deck,
+                                   LinkSimulation.deck.ip, 40000,
+                                   NFS.readReply(transaction, attributes: track.attributes, data), id: UInt16(transaction))
     }
 
     func mountCall() -> Bytes { call(4, program: 100_005, procedure: 1, to: 1048) }

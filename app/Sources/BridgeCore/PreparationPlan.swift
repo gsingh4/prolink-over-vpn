@@ -48,10 +48,13 @@ struct PreparationPlan<File> {
         (total, pending, unanswered) = (paths.count, paths.map { Item(path: $0) }, known)
     }
 
+    /// Whether there is anything left to do.
+    var hasWork: Bool { failure == nil && !pending.isEmpty }
+
     /// What to do now. `reachable` are the computers that can be asked, and
     /// `isAllHere` is whether only the disk has to finish with `file`.
     mutating func next(reachable: Set<IPv4>, isAllHere: Bool, now: TimeInterval) -> Step {
-        guard failure == nil else { return .wait }
+        guard hasWork else { return .wait }
         guard let server else {
             guard let (index, server) = choose(from: reachable, now: now) else { return .wait }
             (current, self.server, unreachableSince) = (index, server, nil)
@@ -113,6 +116,9 @@ struct PreparationPlan<File> {
 
     /// Looks for the track under way again, such as when its file was lost.
     mutating func startAgain() { (current, server, file) = (nil, nil, nil) }
+
+    /// This computer's files may have changed. A track from another is still fine.
+    mutating func restarted(_ server: IPv4) { if self.server == server { startAgain() } }
 
     /// The disk is full or failed, so nothing more happens until there is another list.
     mutating func stop(_ failure: TrackStore.Failure) {

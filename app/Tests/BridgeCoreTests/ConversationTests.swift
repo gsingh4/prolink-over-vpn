@@ -159,7 +159,7 @@ final class ConversationTests: XCTestCase {
         let peer = Endpoint(ip: loopback.ip, port: 9), tunnels = try (0 ..< 2).map { _ in try Tunnel(bind: loopback, peer: peer) }
         let side = DecksSide(readAhead: true, computers: 2, in: .fake(tunnels: tunnels))
         XCTAssertEqual(side.conversation.computers(), 1) // Before it has started.
-        try side.start()
+        _ = try side.started(in: self)
         XCTAssertEqual(side.conversation.computers(), 2)
         for link in side.links {
             XCTAssertFalse(side.conversation.isReachable(NFSSample.serverIP))
