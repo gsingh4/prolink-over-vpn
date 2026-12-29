@@ -19,6 +19,8 @@ public class BridgeSide {
 
         init(_ tunnel: Tunnel) { self.tunnel = tunnel }
 
+        /// The other computer's address, or empty if it hasn't called yet.
+        var ip: String { tunnel.peer.map { "\($0.ip)" } ?? "" }
         /// Whether the other computer said something just now.
         var isTalking: Bool { tunnel.silence < StandIn.patience }
         fileprivate var isBridgingGap: Bool { !tunnel.isUp && standIn.isActive }
@@ -156,21 +158,16 @@ public class BridgeSide {
 
     /// On `state`.
     func status() -> BridgeStatus {
-        let now = clock(), link = links.first { $0.tunnel.isUp }?.tunnel, up = link != nil
-        let isBridgingGap = links.contains(where: \.isBridgingGap)
-        let details: [BridgeStatus.Link] = links.count < 2 ? [] : links.map { link in
+        let now = clock()
+        var status = BridgeStatus(links: links.map { link in
             let tunnel = link.tunnel, up = tunnel.isUp
-            return BridgeStatus.Link(ip: tunnel.peer.map { "\($0.ip)" } ?? "", up: up, isBridgingGap: link.isBridgingGap,
-                                     hasRekordbox: hasRekordbox(link), rtt: up ? tunnel.roundTrip : nil,
-                                     loss: up ? tunnel.meter.loss(now: now) : nil)
-        }
-        return BridgeStatus(up: up, waiting: waiting != nil, isBridgingGap: isBridgingGap,
-                            isRepeating: links.contains(where: \.standIn.isActive), rtt: link?.roundTrip,
-                            loss: link?.meter.loss(now: now), speed: link?.meter.speed(now: now),
-                            peer: link?.peer.map { "\($0.ip)" }, devices: present(),
-                            players: up || isBridgingGap ? loadedPlayers() : [],
-                            preparation: preparation(), links: details,
-                            problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
+            return .init(ip: link.ip, up: up, isBridgingGap: link.isBridgingGap, isRepeating: link.standIn.isActive,
+                         hasRekordbox: hasRekordbox(link), rtt: up ? tunnel.roundTrip : nil,
+                         loss: up ? tunnel.meter.loss(now: now) : nil, speed: up ? tunnel.meter.speed(now: now) : nil)
+        }, waiting: waiting != nil, devices: present(), preparation: preparation())
+        if status.up || status.isBridgingGap { status.players = loadedPlayers() }
+        status.problems = waiting.map { [$0] } ?? (status.up ? problems() + loadProblems() : [])
+        return status
     }
 
     /// Players that have a track. On `state`.
@@ -197,18 +194,22 @@ public class BridgeSide {
     /// Why a track isn't loading. On `state`.
     func loadProblems() -> [BridgeStatus.Problem] {
         guard let failure = loadFailure() else { return [] }
-        let name = failure.name
+        let name = failure.name, computer = computer(of: failure.server)
         switch failure.reason {
         case .missingDrive:
             return [.init(.missingDrive, "a track didn't load: the drive \(name) isn't connected to the rekordbox computer",
-                          name: name)]
+                          name: name, computer: computer)]
         case .missingFile:
             return [.init(.missingFile, "a track didn't load: rekordbox can't find \(name). It was moved or deleted",
-                          name: name)]
+                          name: name, computer: computer)]
         case .blocked:
             return [.init(.blocked, "a track isn't loading: rekordbox can't open \(name). If its computer asks for "
-                + "permission, allow it", name: name)]
+                + "permission, allow it", name: name, computer: computer)]
         }
+    }
+
+    private func warn(_ problem: BridgeStatus.Problem) {
+        Log.write("WARNING: " + (links.count > 1 ? problem.computer.map { "\($0): " } ?? "" : "") + problem.text)
     }
 
     /// Tells the app, if there is one, how things stand. On `state`.
@@ -228,6 +229,9 @@ public class BridgeSide {
 
     /// Whether the rekordbox with this address can answer now. On `state`.
     func isReachable(_ server: IPv4) -> Bool { links.contains(where: \.isTalking) }
+
+    /// The Tailscale address of the computer whose rekordbox has this address, if it's known. On `state`.
+    func computer(of server: IPv4) -> String? { nil }
 
     /// The answer to an ARP request, if a link is down and its devices can't. On `state`.
     func standInAnswer(_ frame: Bytes) -> Bytes? { links.lazy.compactMap { $0.standIn.answer(frame) }.first }
@@ -296,7 +300,7 @@ public class BridgeSide {
             nextStatus = now + 1
             report()
             let failure = loadFailure()
-            if failure != reportedFailure, isUp { loadProblems().forEach { Log.write("WARNING: \($0.text)") } }
+            if failure != reportedFailure, isUp { loadProblems().forEach(warn) }
             reportedFailure = failure
             for player in players.current(now: now) where player.isPlaying && reportedTracks[player.number] != player.name {
                 reportedTracks[player.number] = player.name
@@ -307,14 +311,14 @@ public class BridgeSide {
             nextReport = now + 30
             guard isUp else { return }
             for link in links where link.wasUp {
-                let tunnel = link.tunnel, peer = links.count > 1 ? tunnel.peer.map { "\($0.ip): " } ?? "" : ""
+                let tunnel = link.tunnel, peer = links.count > 1 ? "\(link.ip): " : ""
                 Log.write(peer + (tunnel.roundTrip.map { "Round trip \($0) ms, " } ?? "")
                     + (tunnel.meter.loss(now: now).map { String(format: "lost %.1f%%, ", $0 * 100) } ?? "")
                     + "up to \(tunnel.meter.topSpeed(now: now) / 1000) KB/s, "
                     + "sent \(tunnel.sent / 1000) KB, received \(tunnel.received / 1000) KB")
             }
             if let extra = extraReport() { Log.write(extra) }
-            for problem in problems() { Log.write("WARNING: \(problem.text)") }
+            problems().forEach(warn)
         }
     }
 
@@ -327,13 +331,12 @@ public class BridgeSide {
         }
         guard tunnel.isUp != link.wasUp else { return }
         link.wasUp.toggle()
-        let peer = tunnel.peer.map { "\($0.ip)" } ?? ""
         guard link.wasUp else {
             link.lostAt = now - tunnel.silence
-            return Log.write("Lost the connection" + (links.count > 1 ? " to \(peer)" : "") + "; retrying"
+            return Log.write("Lost the connection" + (links.count > 1 ? " to \(link.ip)" : "") + "; retrying"
                 + (link.standIn.isActive ? ". Meanwhile, devices here still see the ones at the other end" : ""))
         }
-        Log.write("Connected to \(peer)" + (link.lostAt.map { " again after \(Int((now - $0).rounded())) s" } ?? ""))
+        Log.write("Connected to \(link.ip)" + (link.lostAt.map { " again after \(Int((now - $0).rounded())) s" } ?? ""))
         guard !hasConnected else { return }
         hasConnected = true
         connected()
@@ -666,6 +669,8 @@ public final class DecksSide: BridgeSide {
         servers[server]?.isTalking ?? (super.isReachable(server) && links.allSatisfy(\.isTalking))
     }
 
+    override func computer(of server: IPv4) -> String? { servers[server]?.ip }
+
     override func hasRekordbox(_ link: Link) -> Bool {
         let now = clock()
         return devices.contains { mac, seen in
@@ -676,7 +681,7 @@ public final class DecksSide: BridgeSide {
     override func problems() -> [BridgeStatus.Problem] {
         if let (link, theirs) = links.lazy.compactMap({ link in link.tunnel.peerVersion.map { (link, $0) } }).first(where: { $1 != Tunnel.version }) {
             return [.init(.version, "the other computer runs version \(theirs) of the bridge, but this one runs version "
-                + "\(Tunnel.version). Install this one there and restart it", name: link.tunnel.peer.map { "\($0.ip)" } ?? "")]
+                + "\(Tunnel.version). Install this one there and restart it", computer: link.ip)]
         }
         let decks = present(.deck)
         var found: [BridgeStatus.Problem] = decks.compactMap { deck in

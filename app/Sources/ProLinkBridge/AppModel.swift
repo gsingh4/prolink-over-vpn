@@ -102,8 +102,7 @@ final class AppModel: ObservableObject {
     /// How the link is doing, while there is one.
     var link: LinkQuality? {
         guard case .running(let status) = phase, status.up else { return nil }
-        if !status.links.isEmpty { return LinkQuality(status.links, names: shownSettings?.names ?? [:], routes: bridge.routes) }
-        return LinkQuality(status, route: status.peer.flatMap { bridge.routes[$0] })
+        return LinkQuality(status.links, names: shownSettings?.names ?? [:], routes: bridge.routes)
     }
 
     /// Whether the choices would start the bridge differently. A computer's new name doesn't.

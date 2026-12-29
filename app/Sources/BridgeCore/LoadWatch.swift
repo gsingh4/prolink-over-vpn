@@ -17,6 +17,8 @@ struct LoadWatch {
 
         let reason: Reason
         let name: String
+        /// The address of the rekordbox that was asked.
+        let server: IPv4
     }
 
     /// How long rekordbox can take over a lookup before we say that something is wrong.
@@ -42,7 +44,6 @@ struct LoadWatch {
 
     private struct Problem {
         let failure: Failure
-        let server: IPv4
         let since: TimeInterval
         /// What an answer led to, if one came, but late.
         var answer: Place?
@@ -83,7 +84,7 @@ struct LoadWatch {
             waiting = waiting.filter { $0.value.server != server }
             paths = paths.filter { $0.key.server != server }
             found = found.mapValues { $0.filter { $0.key.server != server } }
-            last = last.filter { $0.value.server != server }
+            last = last.filter { $0.value.failure.server != server }
         case .lookup(let sent, let name, _):
             let parent = given(Place(server: server, handle: sent))
             if last[player]?.answer == parent { last[player] = nil } // It was just in time.
@@ -123,7 +124,7 @@ struct LoadWatch {
                 // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
                 hasLoaded(player, asked: lookup.since)
             } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
-                last[player] = Problem(failure: Self.blocked(lookup), server: lookup.server, since: now, answer: place)
+                last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: place)
                 stopWaiting(player, before: lookup.since)
             }
         } else if player.isBridge {
@@ -131,10 +132,10 @@ struct LoadWatch {
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
-            let failure = Failure(reason: isDrive ? .missingDrive : .missingFile, name: Self.name(lookup))
-            last[player] = Problem(failure: failure, server: lookup.server, since: now)
+            let failure = Failure(reason: isDrive ? .missingDrive : .missingFile, name: Self.name(lookup), server: lookup.server)
+            last[player] = Problem(failure: failure, since: now)
         } else {
-            last[player] = Problem(failure: Self.blocked(lookup), server: lookup.server, since: now)
+            last[player] = Problem(failure: Self.blocked(lookup), since: now)
         }
         if status != 0 { stopWaiting(player, before: lookup.since) }
         waiting[caller] = nil
@@ -150,7 +151,7 @@ struct LoadWatch {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
         last = last.filter { now - $0.value.since < Self.memory }
         let slow = waiting.filter { $0.key.port != ReadAhead.ownPort && isSlow($0.value, now) }.values
-            .map { Problem(failure: Self.blocked($0), server: $0.server, since: $0.since + Self.patience + roundTrip) }
+            .map { Problem(failure: Self.blocked($0), since: $0.since + Self.patience + roundTrip) }
         return (slow + last.values).max { $0.since < $1.since }?.failure
     }
 
@@ -175,7 +176,7 @@ struct LoadWatch {
         lookup.path.split(separator: "/").last.map(String.init) ?? lookup.path
     }
 
-    private static func blocked(_ lookup: Lookup) -> Failure { Failure(reason: .blocked, name: name(lookup)) }
+    private static func blocked(_ lookup: Lookup) -> Failure { Failure(reason: .blocked, name: name(lookup), server: lookup.server) }
 
     /// Safe to show: names come from the network.
     private static func readable(_ name: String) -> String {

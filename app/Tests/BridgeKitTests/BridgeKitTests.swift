@@ -3,6 +3,8 @@ import Combine
 import XCTest
 @testable import BridgeKit
 
+private let up = BridgeStatus.Link(ip: "1", up: true), off = BridgeStatus.Link(ip: "1", up: false)
+
 final class SummaryTests: XCTestCase {
     private func summary(_ status: BridgeStatus, _ role: Role = .decks) -> Summary {
         Summary(phase: .running(status), settings: BridgeSettings(role: role, names: ["1": "studio-mac"]))
@@ -10,24 +12,24 @@ final class SummaryTests: XCTestCase {
 
     func testLinkedNamesTheDeckAndComputer() {
         let deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "10.77.83.129", kind: .deck)
-        XCTAssertEqual(summary(BridgeStatus(up: true, devices: [deck])),
+        XCTAssertEqual(summary(BridgeStatus(links: [up], devices: [deck])),
                        Summary(.ready, "Linked", "XDJ-XZ can play from studio-mac."))
     }
 
     func testProblemWinsOverConnectionState() {
-        let status = BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])
+        let status = BridgeStatus(waiting: true, problems: [.init(.noCable)])
         XCTAssertEqual(summary(status).title, "Plug in the decks")
     }
 
     func testFailedLoadSaysWhereToFixIt() {
-        let status = BridgeStatus(up: true, problems: [.init(.missingDrive, name: "Music SSD")])
+        let status = BridgeStatus(links: [up], problems: [.init(.missingDrive, name: "Music SSD")])
         XCTAssertEqual(summary(status).title, "Connect Music SSD")
         XCTAssertTrue(summary(status).detail.contains("studio-mac"))
         XCTAssertTrue(summary(status, .rekordbox).detail.contains("this Mac"))
-        let missing = summary(BridgeStatus(up: true, problems: [.init(.missingFile, name: "Song.wav")]))
+        let missing = summary(BridgeStatus(links: [up], problems: [.init(.missingFile, name: "Song.wav")]))
         XCTAssertEqual(missing.title, "Track not found")
         XCTAssertTrue(missing.detail.contains("Song.wav"))
-        let blocked = summary(BridgeStatus(up: true, problems: [.init(.blocked, name: "Downloads")]))
+        let blocked = summary(BridgeStatus(links: [up], problems: [.init(.blocked, name: "Downloads")]))
         XCTAssertEqual(blocked.title, "Can't open Downloads")
         XCTAssertFalse(blocked.detail.contains("macOS")) // rekordbox may be on Windows.
     }
@@ -35,9 +37,8 @@ final class SummaryTests: XCTestCase {
     func testTwoComputersInWords() {
         let names = ["1": "ann-mac", "2": "ben-mac"], deck = BridgeStatus.Device(name: "XDJ-XZ", ip: "3", kind: .deck)
         func summary(_ first: BridgeStatus.Link, _ second: BridgeStatus.Link) -> Summary {
-            let status = BridgeStatus(up: first.up || second.up, isBridgingGap: first.isBridgingGap || second.isBridgingGap,
-                                      devices: [deck], links: [first, second])
-            return Summary(phase: .running(status), settings: BridgeSettings(role: .decks, names: names))
+            Summary(phase: .running(BridgeStatus(links: [first, second], devices: [deck])),
+                    settings: BridgeSettings(role: .decks, names: names))
         }
         let ann = BridgeStatus.Link(ip: "1", up: true, rtt: 12, loss: 0)
         XCTAssertEqual(summary(ann, .init(ip: "2", up: true)).detail, "XDJ-XZ can play from ann-mac and ben-mac.")
@@ -55,6 +56,26 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(rows, [.init(title: "ann-mac", value: "12 ms, no loss, direct"), .init(title: "ben-mac", value: "Not connected")])
     }
 
+    /// The advice is about the computer with the problem, or all of them if that isn't known.
+    func testProblemNamesItsComputer() {
+        func detail(_ code: ProblemCode, _ computer: String?) -> String {
+            let status = BridgeStatus(links: [up, .init(ip: "2", up: true)], problems: [.init(code, name: "SSD", computer: computer)])
+            return Summary(phase: .running(status), settings: BridgeSettings(role: .decks, names: ["1": "ann-mac", "2": "ben-mac"])).detail
+        }
+        for code in [ProblemCode.missingDrive, .missingFile, .blocked, .version] {
+            XCTAssertTrue(detail(code, "2").contains("ben-mac"), "\(code)")
+            XCTAssertFalse(detail(code, "2").contains("ann-mac"), "\(code)")
+            XCTAssertTrue(detail(code, nil).contains("ann-mac and ben-mac"), "\(code)")
+        }
+    }
+
+    /// The decks' computer has an address, but the app doesn't know its name.
+    func testDropoutOnTheRekordboxSide() {
+        let gone = BridgeStatus(links: [.init(ip: "100.64.0.9", up: false, isBridgingGap: true)])
+        XCTAssertEqual(Summary(phase: .running(gone), settings: BridgeSettings(role: .rekordbox)),
+                       Summary(.attention, "Connection dropped", "Reconnecting to the other computer."))
+    }
+
     func testReadsAPlaylistFromRekordbox() throws {
         let text = "\u{FEFF}#EXTM3U\r\n#EXTINF:210,An Artist - A Title, Part 2\r\n/Users/dj/Music/A Title.mp3\r\n"
             + "\r\n/Volumes/SSD/B.wav\r\n/Volumes/SSD/B.wav\r\nfile:///Music/C%20D.aiff\r\nE.mp3"
@@ -69,14 +90,13 @@ final class SummaryTests: XCTestCase {
     func testPreparationInWords() {
         let playlist = Playlist(name: "Saturday", tracks: (1 ... 4).map { .init(path: "/\($0)", name: "\($0)") })
         func summary(_ preparation: BridgeStatus.Preparation?, up: Bool = true, ahead: Bool = true) -> PreparationSummary {
-            PreparationSummary(playlist, readsAhead: ahead, status: BridgeStatus(up: up, preparation: preparation))
+            PreparationSummary(playlist, readsAhead: ahead, status: BridgeStatus(links: [.init(ip: "1", up: up)], preparation: preparation))
         }
         XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: nil).detail, "Connect to start.")
         XCTAssertTrue(summary(nil, ahead: false).detail.hasPrefix("Turn on Load tracks ahead"))
         XCTAssertEqual(summary(.init(total: 4, ready: 0, isWaiting: true)).detail, "Load any track from rekordbox on a deck to start.")
         XCTAssertEqual(summary(.init(total: 4, ready: 1, isDisconnected: true)).detail, "Waiting for the other computer.")
-        let two = BridgeStatus(up: true, preparation: .init(total: 4, ready: 1, isWaiting: true),
-                               links: [.init(ip: "1", up: true), .init(ip: "2", up: true)])
+        let two = BridgeStatus(links: [up, .init(ip: "2", up: true)], preparation: .init(total: 4, ready: 1, isWaiting: true))
         XCTAssertEqual(PreparationSummary(playlist, readsAhead: true, status: two).detail,
                        "Load a track from each rekordbox computer on a deck, so both can be searched.")
         let half = summary(.init(total: 4, ready: 1, missing: ["/2"]))
@@ -92,7 +112,7 @@ final class SummaryTests: XCTestCase {
     func testDropoutInWords() {
         let full = BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: 1)
         let summaries = [[], [full]].map {
-            Summary(phase: .running(BridgeStatus(up: false, isBridgingGap: true, players: $0)),
+            Summary(phase: .running(BridgeStatus(links: [.init(ip: "1", up: false, isBridgingGap: true)], players: $0)),
                     settings: BridgeSettings(role: .decks, names: ["1": "studio-mac"]))
         }
         XCTAssertEqual(summaries.map(\.title), ["Connection dropped", "Connection dropped"])
@@ -107,7 +127,7 @@ final class SummaryTests: XCTestCase {
 
     func testLinkQualityInWords() {
         func rows(_ loss: Double?, _ speed: Int, _ route: Route?) -> [String] {
-            LinkQuality(BridgeStatus(up: true, rtt: 36, loss: loss, speed: speed), route: route).rows.map(\.value)
+            LinkQuality([.init(ip: "1", up: true, rtt: 36, loss: loss, speed: speed)], names: [:], routes: route.map { ["1": $0] } ?? [:]).rows.map(\.value)
         }
         XCTAssertEqual(rows(nil, 900, nil), ["36 ms", "Measuring…", "Idle"])
         XCTAssertEqual(rows(0, 163_000, .direct), ["36 ms", "None", "163 KB/s", "Direct"])
@@ -116,10 +136,11 @@ final class SummaryTests: XCTestCase {
     }
 
     func testMessagesSurviveTheTrip() {
-        let status = BridgeStatus(up: true, rtt: 36, loss: 0.01, speed: 5, peer: "100.64.0.1", devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
+        let status = BridgeStatus(links: [.init(ip: "100.64.0.1", up: true, rtt: 36, loss: 0.01, speed: 5)],
+                                  devices: [.init(name: "XDJ-XZ", ip: "10.0.0.1", kind: .deck)],
                                   players: [.init(number: 1, track: 5, title: "夜", artist: "A", bpm: 130.25, isPlaying: true, isOnAir: true),
                                             .init(number: 2, track: 6, isFromRekordbox: false, title: nil)],
-                                  problems: [.init(.oldAddress, "text", name: "XDJ-XZ")])
+                                  problems: [.init(.oldAddress, "text", name: "XDJ-XZ"), .init(.missingDrive, name: "SSD", computer: "100.64.0.1")])
         for message in [.status(status), .log(time: "1", text: "a\nb"), .error("No")] as [BridgeMessage] {
             XCTAssertEqual(message.line.filter { $0 == 0x0A }.count, 1)
             XCTAssertEqual(BridgeMessage(line: message.line.dropLast()), message)
@@ -151,14 +172,14 @@ final class SetHistoryTests: XCTestCase {
 
     private func dropOut(_ seconds: Int) {
         for _ in 0 ..< seconds {
-            history.update(BridgeStatus(up: false, peer: peer), role: .decks, at: now)
+            history.update(BridgeStatus(links: [.init(ip: peer, up: false)]), role: .decks, at: now)
             now += 1
         }
     }
 
     private func play(_ seconds: Int, _ players: BridgeStatus.Player...) {
         for _ in 0 ..< seconds {
-            history.update(BridgeStatus(up: true, peer: peer, players: players), role: .decks, at: now)
+            history.update(BridgeStatus(links: [.init(ip: peer, up: true)], players: players), role: .decks, at: now)
             now += 1
         }
     }
@@ -170,18 +191,18 @@ final class SetHistoryTests: XCTestCase {
             let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
             for second in 0 ..< 60 {
                 now += 1
-                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, isRepeating: second >= 10, players: [player]),
-                               role: role, at: now)
+                let link = BridgeStatus.Link(ip: "1", up: second < 10, isBridgingGap: second >= 10, isRepeating: second >= 10)
+                history.update(BridgeStatus(links: [link], players: [player]), role: role, at: now)
             }
             XCTAssertEqual(history.entries.count, count)
         }
     }
 
-    /// The status doesn't name the other computer until the link is back.
     func testADropoutIsNotAnotherComputer() {
         play(20, player(1, 1))
         for _ in 0 ..< 15 {
-            history.update(BridgeStatus(up: false, isBridgingGap: true, isRepeating: true, players: [player(1, 1)]), role: .decks, at: now)
+            history.update(BridgeStatus(links: [.init(ip: peer, up: false, isBridgingGap: true, isRepeating: true)], players: [player(1, 1)]),
+                           role: .decks, at: now)
             now += 1
         }
         XCTAssertEqual(history.entries.count, 1)
@@ -193,13 +214,13 @@ final class SetHistoryTests: XCTestCase {
             history = SetHistory(file: nil)
             for second in 0 ..< 35 { // Heard for 27 s before the link dropped.
                 now += 1
-                history.update(BridgeStatus(up: second < 32, isBridgingGap: second >= 32, isRepeating: second >= 28,
-                                            players: [player(1, 1)]), role: role, at: now)
+                let link = BridgeStatus.Link(ip: "1", up: second < 32, isBridgingGap: second >= 32, isRepeating: second >= 28)
+                history.update(BridgeStatus(links: [link], players: [player(1, 1)]), role: role, at: now)
             }
             XCTAssertEqual(history.entries.count, count)
             for _ in 0 ..< 5 { // Back again, and still playing.
                 now += 1
-                history.update(BridgeStatus(up: true, players: [player(1, 1)]), role: role, at: now)
+                history.update(BridgeStatus(links: [up], players: [player(1, 1)]), role: role, at: now)
             }
             XCTAssertEqual(history.entries.count, 1)
         }
@@ -311,14 +332,11 @@ final class SetHistoryTests: XCTestCase {
         XCTAssertEqual(history.entries.count, 2)
     }
 
-    /// With two computers, `peer` is the first one that's there.
     func testOneOfTwoComputersComingOrGoingIsNotAnotherOne() {
         let ips = ["100.64.0.1", "100.64.0.2"]
         func play(_ seconds: Int, _ up: [Bool]) {
             for _ in 0 ..< seconds {
-                let links = zip(ips, up).map { BridgeStatus.Link(ip: $0, up: $1) }
-                history.update(BridgeStatus(up: true, peer: links.first(where: \.up)?.ip, players: [player(1, 42)],
-                                            links: links.count > 1 ? links : []), role: .decks, at: now)
+                history.update(BridgeStatus(links: zip(ips, up).map { .init(ip: $0, up: $1) }, players: [player(1, 42)]), role: .decks, at: now)
                 now += 1
             }
         }
@@ -464,7 +482,7 @@ final class BridgeTests: XCTestCase {
                 if received.count == commands.count { arrived.fulfill() }
             }
             $0.whenAppCloses {}
-            $0.send(.status(BridgeStatus(up: false)))
+            $0.send(.status(BridgeStatus(links: [off])))
         }
         bridge.connect(BridgeSettings(role: .decks))
         wait(bridge) { $0 != .starting }
@@ -506,7 +524,7 @@ final class BridgeTests: XCTestCase {
                 if $0 == .removePrepared { arrived.fulfill() }
             }
             $0.whenAppCloses {}
-            $0.send(.status(BridgeStatus(up: false)))
+            $0.send(.status(BridgeStatus(links: [off])))
         }
         bridge.connect(BridgeSettings(role: .decks))
         wait(bridge) { $0 != .starting }
@@ -550,16 +568,16 @@ final class BridgeTests: XCTestCase {
             feed = $0
             $0.whenAppCloses { stopped.fulfill() }
             $0.send(.log(time: "12:00", text: "Hello"))
-            $0.send(.status(BridgeStatus(up: false)))
+            $0.send(.status(BridgeStatus(links: [off])))
         }
         bridge.connect(BridgeSettings(role: .rekordbox))
         XCTAssertEqual(bridge.phase, .starting)
-        wait(bridge) { $0 == .running(BridgeStatus(up: false)) }
+        wait(bridge) { $0 == .running(BridgeStatus(links: [off])) }
         XCTAssertEqual(bridge.log.map(\.text), ["Hello"])
         bridge.disconnect()
         XCTAssertEqual(bridge.phase, .off)
         wait(for: [stopped], timeout: 5)
-        feed?.send(.status(BridgeStatus(up: true))) // Too late, and harmless.
+        feed?.send(.status(BridgeStatus(links: [up]))) // Too late, and harmless.
     }
 
     /// Launches the program that ships in the app. Without root it can only
@@ -886,10 +904,10 @@ final class BridgeTests: XCTestCase {
         var feed: StatusFeed?
         let stopping = bridge {
             feed = $0
-            $0.send(.status(BridgeStatus(up: false)))
+            $0.send(.status(BridgeStatus(links: [off])))
         }
         stopping.connect(settings)
-        wait(stopping) { $0 == .running(BridgeStatus(up: false)) }
+        wait(stopping) { $0 == .running(BridgeStatus(links: [off])) }
         XCTAssertEqual(stopping.settings, settings)
         feed = nil // The bridge stops by itself.
         wait(stopping) { !$0.isActive }
@@ -904,7 +922,7 @@ final class BridgeTests: XCTestCase {
             feed = $0
             $0.onCommand = { command in DispatchQueue.main.async { received.append(command) } }
             $0.whenAppCloses {}
-            $0.send(.status(BridgeStatus(up: false)))
+            $0.send(.status(BridgeStatus(links: [off])))
         }
         func waitForCommands(_ count: Int) {
             let deadline = Date().addingTimeInterval(10)
@@ -913,9 +931,9 @@ final class BridgeTests: XCTestCase {
         bridge.prepare(playlist) // Before there is a connection.
         for connection in 1 ... 2 {
             bridge.connect(BridgeSettings(role: .decks, readsAhead: true))
-            wait(bridge) { $0 == .running(BridgeStatus(up: false)) }
-            feed?.send(.status(BridgeStatus(up: true)))
-            wait(bridge) { $0 == .running(BridgeStatus(up: true)) }
+            wait(bridge) { $0 == .running(BridgeStatus(links: [off])) }
+            feed?.send(.status(BridgeStatus(links: [up])))
+            wait(bridge) { $0 == .running(BridgeStatus(links: [up])) }
             waitForCommands(connection)
             XCTAssertEqual(received, Array(repeating: .prepare(["/a"]), count: connection))
             if connection == 1 { bridge.disconnect() }
@@ -939,7 +957,7 @@ final class BridgeTests: XCTestCase {
             return Dictionary(uniqueKeysWithValues: ips.map { ($0, .direct) })
         }) { arguments, done in
             feed = try! StatusFeed(path: arguments.last!)
-            feed!.send(.status(BridgeStatus(up: false)))
+            feed!.send(.status(BridgeStatus(links: [off])))
             done(.started)
         }
         func waitForRoutes(_ routes: [String: Route]) {
@@ -948,10 +966,10 @@ final class BridgeTests: XCTestCase {
             XCTAssertEqual(bridge.routes, routes)
         }
         bridge.connect(BridgeSettings(role: .decks))
-        wait(bridge) { $0 == .running(BridgeStatus(up: false)) }
-        feed?.send(.status(BridgeStatus(up: true, peer: "1")))
+        wait(bridge) { $0 == .running(BridgeStatus(links: [off])) }
+        feed?.send(.status(BridgeStatus(links: [up])))
         waitForRoutes(["1": .direct])
-        feed?.send(.status(BridgeStatus(up: true, links: [.init(ip: "1", up: false), .init(ip: "2", up: true)])))
+        feed?.send(.status(BridgeStatus(links: [off, .init(ip: "2", up: true)])))
         waitForRoutes([:])
         wait(for: [asked], timeout: 10)
         bridge.disconnect()
@@ -972,7 +990,7 @@ final class BridgeTests: XCTestCase {
             return ["1": .relayed]
         }) { arguments, done in
             feed = try! StatusFeed(path: arguments.last!)
-            feed!.send(.status(BridgeStatus(up: true, peer: "1")))
+            feed!.send(.status(BridgeStatus(links: [up])))
             done(.started)
         }
         bridge.connect(BridgeSettings(role: .decks))

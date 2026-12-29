@@ -59,13 +59,11 @@ public struct Summary: Equatable {
             self.init(.attention, "Couldn't connect", message)
         case .running(let status):
             if let problem = status.problems.first {
-                self.init(problem: problem, role: role, other: names[problem.name] ?? other)
-            } else if status.isBridgingGap, status.up,
-                      let gone = Self.names(of: status.links.filter(\.isBridgingGap), names),
+                self.init(problem: problem, role: role, other: problem.computer.flatMap { names[$0] } ?? other)
+            } else if let gone = Self.names(of: status.links.filter(\.isBridgingGap), names),
                       let here = Self.names(of: status.links.filter { $0.up && $0.hasRekordbox }, names) {
                 self.init(.attention, "\(gone) dropped out", "Reconnecting. \(Self.decks(in: status)) can still play from \(here).")
-            } else if status.isBridgingGap {
-                let gone = Self.names(of: status.links.filter(\.isBridgingGap), names) ?? other
+            } else if let gone = Self.names(of: status.links.filter(\.isBridgingGap), names) {
                 self.init(.attention, "Connection dropped", status.players.contains { $0.fetched == 1 }
                     ? "Reconnecting to \(gone). Fully loaded tracks should keep playing."
                     : "Reconnecting to \(gone).")
@@ -118,7 +116,7 @@ public struct Summary: Equatable {
     }
 
     private static func names(of links: [BridgeStatus.Link], _ names: [String: String]) -> String? {
-        links.isEmpty ? nil : ListFormatter.localizedString(byJoining: links.map { names[$0.ip] ?? $0.ip })
+        links.isEmpty ? nil : ListFormatter.localizedString(byJoining: links.map { names[$0.ip] ?? "the other computer" })
     }
 
     private static func decks(in status: BridgeStatus) -> String {

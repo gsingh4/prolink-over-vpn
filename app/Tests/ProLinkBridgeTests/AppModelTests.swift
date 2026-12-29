@@ -26,7 +26,7 @@ final class AppModelTests: XCTestCase {
     private func linkedModel() -> AppModel {
         let model = model { [self] arguments, done in
             feed = try! StatusFeed(path: arguments.last!)
-            feed!.send(.status(BridgeStatus(up: true, peer: "100.64.0.1")))
+            feed!.send(.status(BridgeStatus(links: [.init(ip: "100.64.0.1", up: true)])))
             done(.started)
         }
         model.connect()

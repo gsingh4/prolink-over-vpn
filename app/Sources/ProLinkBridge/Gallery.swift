@@ -28,27 +28,30 @@ enum Gallery {
         Playlist.Track(path: "/\($0 + 1)", name: "Sample Artist – \($1)")
     })
 
+    private static let link = BridgeStatus.Link(ip: "100.64.0.1", up: true, rtt: 36, loss: 0, speed: 163_000)
+    private static let off = BridgeStatus.Link(ip: "100.64.0.1", up: false)
+
     static let phases: [Phase] = [
         .needsSetup, .off, .starting,
-        .running(BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])),
-        .running(BridgeStatus(up: false)),
-        .running(BridgeStatus(up: true, problems: [.init(.noDecks)])),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.noRekordbox)])),
-        .running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox])),
-        .running(BridgeStatus(up: false, isBridgingGap: true, players: players)),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.oldAddress, name: "XDJ-XZ")])),
-        .running(BridgeStatus(up: true, problems: [.init(.version)])),
+        .running(BridgeStatus(waiting: true, problems: [.init(.noCable)])),
+        .running(BridgeStatus(links: [off])),
+        .running(BridgeStatus(links: [link], problems: [.init(.noDecks)])),
+        .running(BridgeStatus(links: [link], devices: [deck], problems: [.init(.noRekordbox)])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox])),
+        .running(BridgeStatus(links: [.init(ip: "100.64.0.1", up: false, isBridgingGap: true)], players: players)),
+        .running(BridgeStatus(links: [link], devices: [deck], problems: [.init(.oldAddress, name: "XDJ-XZ")])),
+        .running(BridgeStatus(links: [link], problems: [.init(.version)])),
         .failed("The bridge didn't start. Try again."),
-        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.missingDrive, name: "Music SSD")])),
-        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.missingFile, name: "Night Drive.wav")])),
-        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.blocked, name: "Downloads")])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox], problems: [.init(.missingDrive, name: "Music SSD")])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox], problems: [.init(.missingFile, name: "Night Drive.wav")])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox], problems: [.init(.blocked, name: "Downloads")])),
     ]
 
     static func render(to folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             try save(StatusGallery(), appearance, folder.appendingPathComponent("status-\(name).png"))
-            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, loss: 0, speed: 163_000, peer: "100.64.0.1", devices: [deck, rekordbox],
+            let linked = Phase.running(BridgeStatus(links: [link], devices: [deck, rekordbox],
                                                     players: players,
                                                     preparation: .init(total: 4, ready: 2, missing: ["/3"])))
             let settings = SettingsWindow(model: sampleModel(linked)).window!
