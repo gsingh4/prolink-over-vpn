@@ -75,6 +75,7 @@ these, not literal values.
 - After six rows, the rest move to **More Computers**. Settings can leave computers out.
 - While connected, **Disconnect** replaces the list, so nobody switches computers and
   stops the music by accident.
+- The row for both computers needs both to be online and shown, like any other row.
 - If there's nothing to list, say why in its place.
 - The Mac that runs rekordbox has no computer to choose, so it has a plain **Connect**.
 

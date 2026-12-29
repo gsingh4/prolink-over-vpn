@@ -59,13 +59,14 @@ final class AppModel: ObservableObject {
     /// Whether the menu offers computers to connect to. Not during a connection, because switching would stop the music.
     var offersComputers: Bool { role == .decks && !phase.isActive }
 
-    /// The rows of computers in the menu, each with the ones it connects to: first the
-    /// choices, then every online computer on its own.
+    /// The rows of computers in the menu, each with the ones it connects to: first both
+    /// choices if there are two, then every computer on its own. Only has computers that
+    /// are online and not hidden.
     var computersToConnect: [[Peer]] {
         guard offersComputers, !tailscaleIsOff else { return [] } // Then it isn't known who is online.
         let shown = peers.filter { $0.online && showsInMenu($0) }
         let single = (shown.filter { $0.id == peerID } + shown.filter { $0.id != peerID }).map { [$0] }
-        guard let peer, let otherPeer, peer.online || otherPeer.online else { return single }
+        guard let peer, let otherPeer, shown.contains(peer), shown.contains(otherPeer) else { return single }
         return [[peer, otherPeer]] + single
     }
 

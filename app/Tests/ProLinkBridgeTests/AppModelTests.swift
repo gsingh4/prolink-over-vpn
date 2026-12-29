@@ -140,6 +140,34 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(rows(next).count, 3)
     }
 
+    func testMenuOffersBothComputersOnlyIfBothAreShown() {
+        let model = model { _, _ in }
+        let ann = model.peers[0], ben = model.peers[1]
+        model.otherPeerID = "ben"
+        model.setShowsInMenu(false, ben)
+        XCTAssertEqual(rows(model), [["ann"]])
+        model.setShowsInMenu(false, ann)
+        XCTAssertEqual(rows(model), [])
+        XCTAssertEqual(model.noComputersReason, "Online computers are hidden in Settings")
+        model.setShowsInMenu(true, ben)
+        XCTAssertEqual(rows(model), [["ben"]])
+        model.setShowsInMenu(true, ann)
+        XCTAssertEqual(rows(model), [["ann", "ben"], ["ann"], ["ben"]])
+    }
+
+    func testMenuOffersBothComputersOnlyIfBothAreOnline() {
+        let model = model { _, _ in }
+        let ann = model.peers[0], ben = model.peers[1]
+        func offline(_ peer: Peer) -> Peer { Peer(id: peer.id, name: peer.name, ip: peer.ip, online: false) }
+        model.otherPeerID = "ben"
+        model.update(Tailscale(isRunning: true, peers: [ann, offline(ben)]), ports: [])
+        XCTAssertEqual(rows(model), [["ann"]])
+        model.update(Tailscale(isRunning: true, peers: [ben, offline(ann)]), ports: [])
+        XCTAssertEqual(rows(model), [["ben"]])
+        model.update(Tailscale(isRunning: true, peers: [ann, ben]), ports: [])
+        XCTAssertEqual(rows(model), [["ann", "ben"], ["ann"], ["ben"]]) // Both are still chosen.
+    }
+
     func testMenuOffersNoComputersOnTheRekordboxSide() {
         let model = model { _, _ in }
         model.role = .rekordbox
