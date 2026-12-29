@@ -52,6 +52,9 @@ these, not literal values.
 | `Font.statusTitle` | Headline | What is happening |
 | `Font.statusDetail` | Callout | What to do about it |
 | `Font.log` | Caption, monospaced | Activity |
+| `Size.chart…` | 64, 32, 24, 8 | Heights in the link history: speed, delay, loss, strip |
+| `Font.chart` | Caption | Text in the link history |
+| `LinkHealth.color` | Muted green, yellow and red | The link history only |
 | `Tone.color` | System colours | The status glyph only |
 
 ## Components
@@ -63,7 +66,8 @@ these, not literal values.
 | `StatusSummary` | The current state | The only place status is explained. Read by VoiceOver as one item. |
 | `MenuHeader` | First item in the menu | A `StatusSummary` aligned with the menu's text. |
 | `DeviceList` | Decks and rekordbox that have joined | Name and address. |
-| `LinkDetails` | Delay, loss, speed and route | Plain facts, never a warning. Hidden until the computers are connected. |
+| `LinkDetails` | The route, or a row for each of several computers | Plain facts, never a warning. Hidden until the computers are connected. |
+| `LinkHistoryView` | Speed, delay and loss over time | Colour is the health of the link, never a low speed. The strip is taller where it's worse, so it reads without colour. Stays after disconnecting. |
 | `PlayerRow` | What a player has loaded | Playing or paused, track, how much is here when loading ahead, and tempo. Read by VoiceOver as one item. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
 
@@ -87,7 +91,7 @@ these, not literal values.
 ![Prepare, light](prepare-light.png)
 ![Prepare, dark](prepare-dark.png)
 
-- **General** has the status and main action first, then the choices. Hide
+- **General** has the status and main action first, then the link history, then the choices. It scrolls if the screen is too small. Hide
   choices that don't apply: only the Mac wired to the decks picks a computer.
   Anything experimental is off by default, and says so underneath. So does
   anything that makes this Mac less strict, such as connecting without a password.

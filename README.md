@@ -191,6 +191,18 @@ The app's Settings, and the log every 30 seconds, show how the link is doing:
   starts relayed and becomes direct after a few seconds. Activity in the app
   doesn't list this, but the terminal does when it changes.
 
+Settings draws the first three over the last 5 minutes, hour or 4 hours, until you quit
+the app. Point at the chart for the numbers at that moment. Over a longer time, it shows
+the worst of every 20 or 80 seconds. The colours are about whether the link can carry
+tracks, so a low speed is fine when nothing is loading:
+
+| | Good (green) | Fair (yellow) | Poor (red) |
+| --- | --- | --- | --- |
+| Delay | Up to 100 ms | Up to 200 ms | More |
+| Loss | Up to 1% | Up to 3% | More, or the connection dropped |
+
+These limits are estimates, and haven't been tried with real decks yet.
+
 **Experimental:** the bridge can load tracks ahead, before the decks ask for
 them. Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7
 times faster. Tracks were also ready to play 1.6 to 1.9 seconds after rekordbox

@@ -42,6 +42,15 @@ final class AppModelTests: XCTestCase {
         return model
     }
 
+    /// The chart stays after disconnecting, to see what went wrong.
+    func testLinkHistoryOutlastsTheConnection() {
+        let model = linkedModel()
+        XCTAssertEqual(model.linkHistory.computers, ["100.64.0.1"])
+        model.disconnect()
+        XCTAssertEqual(model.linkHistory.computers, ["100.64.0.1"])
+        XCTAssertEqual(model.computerNames["100.64.0.1"], "ann-mac")
+    }
+
     func testCancelledConnectionLeavesTheChoices() {
         let model = model { _, done in done(.cancelled) }
         model.connect()

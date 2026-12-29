@@ -8,6 +8,7 @@ import ServiceManagement
 final class AppModel: ObservableObject {
     let bridge: Bridge
     let history: SetHistory
+    let linkHistory: LinkHistory
     private let defaults: UserDefaults
     private var bridgeChanges: AnyCancellable?
 
@@ -31,9 +32,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginItemError: String?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
-         history: SetHistory = SetHistory(file: nil)) {
+         history: SetHistory = SetHistory(file: nil), linkHistory: LinkHistory = LinkHistory()) {
         self.bridge = bridge
         self.history = history
+        self.linkHistory = linkHistory
         self.defaults = defaults
         readsAhead = defaults.bool(forKey: "readsAhead")
         hiddenPeerIDs = Set(defaults.stringArray(forKey: "hiddenPeerIDs") ?? [])
@@ -49,7 +51,10 @@ final class AppModel: ObservableObject {
         if let id = otherPeerID, !self.peers.contains(where: { $0.id == id }), let ip = defaults.string(forKey: "otherPeerIP") {
             self.peers.append(Peer(id: id, name: defaults.string(forKey: "otherPeerName") ?? id, ip: ip, online: false))
         }
-        bridge.onStatus = { [weak self] in self?.history.update($0, role: self?.bridge.settings?.role) }
+        bridge.onStatus = { [weak self] in
+            self?.history.update($0, role: self?.bridge.settings?.role)
+            self?.linkHistory.update($0)
+        }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
 
@@ -141,6 +146,11 @@ final class AppModel: ObservableObject {
         return LinkQuality(status.links, names: shownSettings?.names ?? [:], routes: bridge.routes)
     }
 
+    /// What to call the computers in the link history, by address.
+    var computerNames: [String: String] {
+        Dictionary(peers.map { ($0.ip, $0.name) }) { name, _ in name }.merging(shownSettings?.names ?? [:]) { _, name in name }
+    }
+
     /// Whether the choices would start the bridge differently. A computer's new name doesn't.
     var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settings?.arguments() } ?? false }
 
@@ -196,6 +206,7 @@ final class AppModel: ObservableObject {
     private func start() {
         guard let settings else { return }
         history.start()
+        linkHistory.start()
         bridge.connect(settings)
     }
 

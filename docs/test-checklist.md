@@ -30,6 +30,8 @@ tab before you disconnect.
 - [ ] Click **LINK** in rekordbox. You can browse its tracks from a deck.
 - [ ] General shows delay, loss, speed and route. Give it a minute or two: each appears once
       it's known, and loss says **Measuring…** until then.
+- [ ] The chart shows a bump in speed for each load, and stays green while nothing loads.
+      Turn Tailscale off on the other computer for 20 seconds: the chart marks the dropout.
 - [ ] Load a track from rekordbox, not from a USB stick, on each player and play it. The
       menu and the Set tab name both. Note how long the loads take.
 - [ ] After 30 seconds of playing with its fader up, the track is in the Set tab's

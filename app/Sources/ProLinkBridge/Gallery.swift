@@ -24,6 +24,22 @@ enum Gallery {
         }
     }()
 
+    /// Five minutes with three loads, a slowdown and a dropout.
+    static let linkHistory: LinkHistory = {
+        var now = DateComponents(calendar: .current, year: 2026, month: 12, day: 26, hour: 22, minute: 40).date!
+        let history = LinkHistory { now }
+        for second in 0 ..< 300 {
+            now += 1
+            let ripple = Double(second * 37 % 11) / 11
+            let trouble = max(0, 1 - abs(Double(second) - 170) / 30)
+            let loads = [20 ..< 55, 130 ..< 178, 235 ..< 265].contains { $0.contains(second) }
+            let speed = loads ? (1_050_000 + ripple * 150_000) * (1 - 0.7 * trouble) : 9000
+            history.update(BridgeStatus(links: [.init(ip: "100.64.0.1", up: !(178 ..< 190).contains(second), rtt: 34 + Int(ripple * 6 + trouble * 220),
+                                                      loss: trouble * 0.045, speed: Int(speed))]))
+        }
+        return history
+    }()
+
     static let playlist = Playlist(name: "Saturday", tracks: ["Opening", "Slow Build", "Low Tide", "Morning Glass"].enumerated().map {
         Playlist.Track(path: "/\($0 + 1)", name: "Sample Artist – \($1)")
     })
@@ -69,7 +85,7 @@ enum Gallery {
         let model = AppModel(bridge: Bridge(phase: phase, routes: ["100.64.0.1": .direct]) { _, _ in }, defaults: defaults,
                              peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
                              ports: [EthernetPort(id: "en7", name: "USB LAN")],
-                             history: SetHistory(file: nil, entries: history))
+                             history: SetHistory(file: nil, entries: history), linkHistory: linkHistory)
         model.bridge.prepare(playlist)
         model.role = .decks
         model.peerID = "studio"
@@ -90,7 +106,11 @@ enum Gallery {
         guard let content = window.contentView else { return }
         let view = content.superview ?? content // With the title bar, if there is one.
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        // Sharp even on a display that isn't Retina.
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        bitmap.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: url)
     }

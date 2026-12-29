@@ -4,8 +4,19 @@ import SwiftUI
 
 struct GeneralSettings: View {
     @ObservedObject var model: AppModel
+    /// Scrolls beyond this, for small screens.
+    var tallest = CGFloat.infinity
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            form
+            ScrollView { form }
+        }
+        .frame(width: Size.settingsWidth)
+        .frame(maxHeight: tallest)
+    }
+
+    private var form: some View {
         Form {
             Section {
                 StatusSummary(summary: model.summary)
@@ -20,6 +31,8 @@ struct GeneralSettings: View {
                     ConnectButton(model: model)
                 }
             }
+
+            LinkHistoryView(history: model.linkHistory, names: model.computerNames, isLive: model.status != nil)
 
             Section {
                 Picker("This Mac", selection: $model.role) {
@@ -201,7 +214,7 @@ struct ActivityView: View {
 final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let model: AppModel
 
-    init(model: AppModel, tab: Int = 0) {
+    init(model: AppModel, tab: Int = 0, tallest: CGFloat = .infinity) {
         self.model = model
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
@@ -214,7 +227,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             tabs.addTabViewItem(item)
         }
-        add("General", "gearshape", GeneralSettings(model: model))
+        add("General", "gearshape", GeneralSettings(model: model, tallest: tallest))
         add("Set", "music.note.list", SetView(model: model, history: model.history))
         add("Prepare", "square.and.arrow.down", PrepareView(model: model))
         add("Activity", "list.bullet.rectangle", ActivityView(bridge: model.bridge))
@@ -230,6 +243,12 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
 
     /// Picks up changes made elsewhere, such as turning Tailscale on.
     func windowDidBecomeKey(_ notification: Notification) { model.refresh() }
+
+    /// The chart appears once there's a link, and the window grows down. Keeps that on the screen.
+    func windowDidResize(_ notification: Notification) {
+        guard let window, let screen = window.screen?.visibleFrame, window.frame.minY < screen.minY else { return }
+        window.setFrameOrigin(NSPoint(x: window.frame.minX, y: min(screen.minY, screen.maxY - window.frame.height)))
+    }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 

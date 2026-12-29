@@ -20,6 +20,8 @@ enum Size {
     /// Lines up with the text of standard menu items.
     static let menuInset: CGFloat = 14
     static let settingsWidth: CGFloat = 480
+    /// The title bar and tabs of the settings window.
+    static let settingsBar: CGFloat = 80
     static let activityHeight: CGFloat = 320
     static let setHeight: CGFloat = 400
     static let prepareHeight: CGFloat = 260
@@ -27,6 +29,13 @@ enum Size {
     static let menuName = 38
     /// Computers in the menu before the rest move to a submenu.
     static let menuComputers = 6
+    static let chartSpeed: CGFloat = 64
+    static let chartDelay: CGFloat = 32
+    static let chartLoss: CGFloat = 24
+    /// The strip under the chart where the link is poor.
+    static let chartStrip: CGFloat = 8
+    /// Room for the numbers beside the chart.
+    static let chartScale: CGFloat = 56
     static let computerListWidth: CGFloat = 320
     static let computerListHeight: CGFloat = 300
 }
@@ -35,6 +44,38 @@ extension Font {
     static let statusTitle = Font.headline
     static let statusDetail = Font.callout
     static let log = Font.system(.caption, design: .monospaced)
+    static let chart = Font.caption
+}
+
+extension Color {
+    static let chartGrid = Color(nsColor: .separatorColor)
+
+    init(light: UInt32, dark: UInt32) {
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
+}
+
+extension LinkHealth {
+    /// Muted, because the chart is always there, and mostly green.
+    var color: Color {
+        switch self {
+        case .good: return Color(light: 0x37816A, dark: 0x5FA088)
+        case .fair: return Color(light: 0xB98B3A, dark: 0xD3B16C)
+        case .poor: return Color(light: 0xA14A48, dark: 0xBF6B66)
+        }
+    }
+
+    var stripHeight: CGFloat {
+        switch self {
+        case .good: return Size.chartStrip * 0.4
+        case .fair: return Size.chartStrip * 0.7
+        case .poor: return Size.chartStrip
+        }
+    }
 }
 
 extension Tone {
