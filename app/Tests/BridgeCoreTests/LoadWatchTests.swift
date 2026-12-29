@@ -177,6 +177,74 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertNil(watch.failure(now: 7))
     }
 
+    /// The deck gave up on a track when its answer got lost. Once it has another, that's old news.
+    func testAnUnansweredLookupEndsWithThePlayersNextTrack() {
+        enum Next: CaseIterable { case found, read, missing, blocked }
+        for next in Next.allCases {
+            setUp()
+            let folder = walk("Users"), others = walk("Users", port: 40001)
+            watch.fromDeck(NFSSample.lookup(100, in: folder, "Lost.wav"), now: 1) // Never answered.
+            watch.fromDeck(NFSSample.lookup(101, in: others, "Waiting.wav", port: 40001), now: 1.1) // Nor is this one.
+            let hasFailed = next == .missing || next == .blocked
+            if hasFailed {
+                fail(folder, "Gone.wav", next == .missing ? 2 : 13, at: 1.5)
+            } else {
+                watch.fromDeck(NFSSample.lookup(102, in: folder, "New.wav"), now: 1.5)
+                // One that isn't known to be a file only counts once it's read.
+                watch.fromRekordbox(NFSSample.found(102, handle: 90, isFile: next == .found), now: 1.6)
+                if next == .read { watch.fromDeck(NFSSample.read(103, NFSSample.handle(90)), now: 1.7) }
+            }
+            XCTAssertEqual(watch.failure(now: 5)?.name, "Waiting.wav", "\(next)")
+            watch.fromRekordbox(NFSSample.found(101, handle: 91, port: 40001, isFile: true), now: 5)
+            watch.fromDeck(NFSSample.read(104, NFSSample.handle(91), port: 40001), now: 5)
+            XCTAssertEqual(watch.failure(now: 5)?.name, hasFailed ? "Gone.wav" : nil, "\(next)")
+        }
+    }
+
+    /// The deck may still use a late answer. Then nothing is left to warn about.
+    func testAnUnansweredLookupEndsWithALateAnswerToo() {
+        let folder = walk("Users"), others = walk("Users", port: 40001)
+        watch.fromDeck(NFSSample.lookup(100, in: folder, "Lost.wav"), now: 1) // Never answered.
+        watch.fromDeck(NFSSample.lookup(101, in: folder, "Slow"), now: 1.5)
+        watch.fromDeck(NFSSample.lookup(102, in: others, "Waiting.wav", port: 40001), now: 1.6) // Nor is this one.
+        watch.fromRekordbox(NFSSample.found(101, handle: 90), now: 5.6)
+        XCTAssertEqual(watch.failure(now: 5.7)?.name, "Slow")
+        watch.fromDeck(NFSSample.lookup(103, in: NFSSample.handle(90), "New.wav"), now: 5.8)
+        XCTAssertEqual(watch.failure(now: 5.9)?.name, "Waiting.wav")
+        watch.fromRekordbox(NFSSample.failed(102, 2, port: 40001), now: 6)
+        watch.fromDeck(NFSSample.read(104, walk("Users", "Other.wav", at: 6, port: 40001), port: 40001), now: 6.1)
+        XCTAssertNil(watch.failure(now: 6.2))
+    }
+
+    /// Such as when a player asks for its next track before the last one is read.
+    func testALaterLookupIsStillWaitedFor() {
+        let folder = walk("Users")
+        watch.fromDeck(NFSSample.lookup(100, in: folder, "New.wav"), now: 1)
+        watch.fromDeck(NFSSample.lookup(101, in: folder, "Next.wav"), now: 1.1) // Never answered.
+        watch.fromRekordbox(NFSSample.found(100, handle: 90, isFile: true), now: 1.2)
+        watch.fromDeck(NFSSample.read(102, NFSSample.handle(90)), now: 1.3)
+        XCTAssertEqual(watch.failure(now: 5)?.name, "Next.wav")
+    }
+
+    func testTheLatestProblemIsShown() {
+        watch.fromDeck(NFSSample.lookup(100, in: walk("Users"), "Lost.wav"), now: 0) // Shown from 2.5 s on.
+        XCTAssertEqual(watch.failure(now: 3)?.name, "Lost.wav")
+        fail(walk("Users", at: 4, port: 40001), "Gone.wav", at: 4, port: 40001)
+        XCTAssertEqual(watch.failure(now: 5)?.name, "Gone.wav")
+    }
+
+    /// Those don't say which player they're for, so another player's own lookup has to stay.
+    func testABridgesLookupOnlyEndsItsOwn() {
+        let folder = walk("Users")
+        watch.fromDeck(NFSSample.lookup(100, in: folder, "Waiting.wav"), now: 1)
+        watch.fromDeck(NFSSample.lookup(101, in: folder, "Lost.wav", port: ReadAhead.ownPort), now: 1.1)
+        walk("Users", "New.wav", at: 2, port: ReadAhead.ownPort)
+        XCTAssertEqual(watch.failure(now: 5)?.name, "Waiting.wav")
+        watch.fromDeck(NFSSample.lookup(102, in: folder, "Lost too.wav", port: ReadAhead.ownPort), now: 5)
+        walk("Users", "Other.wav", at: 6)
+        XCTAssertNil(watch.failure(now: 10))
+    }
+
     /// The other computer never sees the player read a track that read-ahead already has.
     func testBothEndsClearItWithReadAhead() {
         var atDecks = LoadWatch(), atRekordbox = LoadWatch(), readsAtRekordbox = 0
@@ -239,11 +307,32 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertEqual(readsAtRekordbox, 1) // The second time, it was here already.
     }
 
-    /// The bridge's own lookups don't say which player they're for.
-    func testTrackThatTheBridgeFindsClearsIt() {
+    /// It looks for tracks that no deck may ever open, and doesn't say which player they're for.
+    func testTracksThatTheBridgeFindsChangeNothing() {
         fail(walk("Volumes"), "Music SSD")
-        walk("Users", "New.wav", at: 1, port: ReadAhead.ownPort)
-        XCTAssertNil(watch.failure(now: 1))
+        let track = walk("Users", "New.wav", at: 1, port: ReadAhead.ownPort)
+        XCTAssertEqual(watch.failure(now: 1)?.name, "Music SSD")
+        watch.fromDeck(NFSSample.read(200, track, port: ReadAhead.ownPort), now: 2)
+        XCTAssertEqual(watch.failure(now: 2)?.name, "Music SSD")
+        // The deck asks for the file itself when it opens it, but read-ahead answers for the folder.
+        watch.fromDeck(NFSSample.lookup(201, in: NFSSample.handle(number - 1), "New.wav"), now: 3)
+        watch.fromRekordbox(NFSSample.found(201, handle: number, isFile: true), now: 3.1)
+        XCTAssertNil(watch.failure(now: 4))
+    }
+
+    /// If a deck wants it too, it asks for itself.
+    func testTracksThatTheBridgeCannotFindAreNotFailedLoads() {
+        let own = ReadAhead.ownPort, volumes = walk("Volumes", port: own)
+        for status in [UInt32(2), 13] {
+            fail(volumes, "Music SSD", status, port: own)
+            XCTAssertNil(watch.failure(now: 1), "\(status)")
+        }
+        watch.fromDeck(NFSSample.lookup(200, in: volumes, "Music SSD", port: own), now: 1)
+        XCTAssertNil(watch.failure(now: 10)) // Not answered yet.
+        watch.fromRekordbox(NFSSample.found(200, handle: 90, port: own), now: 11)
+        XCTAssertNil(watch.failure(now: 11)) // Late.
+        fail(volumes, "Other SSD", at: 12) // A deck, in a folder that only the bridge has looked up.
+        XCTAssertEqual(watch.failure(now: 13), .init(reason: .missingDrive, name: "Other SSD"))
     }
 
     /// The deck may have given up on a track that took too long to find.

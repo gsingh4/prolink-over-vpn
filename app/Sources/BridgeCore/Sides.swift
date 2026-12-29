@@ -161,9 +161,9 @@ public class BridgeSide {
         let now = clock()
         var status = BridgeStatus(links: links.map { link in
             let tunnel = link.tunnel, up = tunnel.isUp
-            return .init(ip: link.ip, up: up, isBridgingGap: link.isBridgingGap, hasRekordbox: hasRekordbox(link),
-                         rtt: up ? tunnel.roundTrip : nil, loss: up ? tunnel.meter.loss(now: now) : nil,
-                         speed: up ? tunnel.meter.speed(now: now) : nil)
+            return .init(ip: link.ip, up: up, isBridgingGap: link.isBridgingGap, isRepeating: link.standIn.isActive,
+                         hasRekordbox: hasRekordbox(link), rtt: up ? tunnel.roundTrip : nil,
+                         loss: up ? tunnel.meter.loss(now: now) : nil, speed: up ? tunnel.meter.speed(now: now) : nil)
         }, waiting: waiting != nil, devices: present(), preparation: preparation())
         if status.up || status.isBridgingGap { status.players = loadedPlayers() }
         status.problems = waiting.map { [$0] } ?? (status.up ? problems() + loadProblems() : [])
@@ -484,6 +484,8 @@ public final class DecksSide: BridgeSide {
         }
         self.readAhead?.isReachable = { [weak self] in self?.isReachable($0) ?? false }
         self.readAhead?.computers = { [weak self] in max(self?.links.count ?? 1, 1) }
+        // Its network card's address comes from its name, which can change, or be another computer's next time.
+        self.readAhead?.computer = { [weak self] mac in (self?.owners[mac]?.link.tunnel.peer?.ip).map { "\($0)" } ?? "\(mac)" }
         routerAnswers = { [weak self] in self?.probeForRouter() ?? true }
     }
 
