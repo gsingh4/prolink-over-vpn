@@ -31,9 +31,19 @@ struct GeneralSettings: View {
                     Picker("rekordbox computer", selection: $model.peerID) {
                         if model.peer == nil { Text("Choose…").tag(model.peerID) }
                         ForEach(model.peers) { peer in
-                            Text(peer.online ? peer.name : "\(peer.name) (offline)").tag(String?.some(peer.id))
+                            Text(peer.label).tag(String?.some(peer.id))
                         }
                     }
+                    Picker(selection: $model.otherPeerID) {
+                        Text("None").tag(String?.none)
+                        ForEach(model.peers.filter { $0.id != model.peerID }) { peer in
+                            Text(peer.label).tag(String?.some(peer.id))
+                        }
+                    } label: {
+                        Text("Second rekordbox computer")
+                        Text("Experimental. Both can load tracks on the decks.")
+                    }
+                    MenuComputersRow(model: model)
                     Picker("Ethernet port", selection: $model.port) {
                         Text("Automatic").tag(String?.none)
                         ForEach(model.ports) { port in
@@ -60,15 +70,80 @@ struct GeneralSettings: View {
             }
 
             Section {
+                Toggle(isOn: Binding(get: { model.helperState != .missing }, set: { model.setHelper(installed: $0) })) {
+                    Text("Connect without a password")
+                    Text("Only this app can use this. macOS asks once more after an update.")
+                }
+                .disabled(model.phase.isActive || model.isChangingHelper)
                 Toggle("Open at login", isOn: Binding(get: { model.opensAtLogin }, set: { model.opensAtLogin = $0 }))
             } footer: {
-                if let error = model.loginItemError { Text(error).foregroundStyle(.secondary) }
+                if let error = model.helperError ?? model.loginItemError { Text(error).foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
         .frame(width: Size.settingsWidth)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Which computers the menu lists, for when there are many.
+private struct MenuComputersRow: View {
+    @ObservedObject var model: AppModel
+    @State private var isChoosing = false
+
+    var body: some View {
+        let shown = model.peers.filter(model.showsInMenu).count
+        LabeledContent("Computers in the menu") {
+            Button(shown == model.peers.count ? "All…" : "\(shown) of \(model.peers.count)…") { isChoosing = true }
+                .disabled(model.peers.isEmpty)
+                .popover(isPresented: $isChoosing, arrowEdge: .bottom) { MenuComputersList(model: model) }
+        }
+    }
+}
+
+struct MenuComputersList: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.medium) {
+            Text("Show in menu").font(.statusTitle)
+            VStack(alignment: .leading, spacing: Space.small) {
+                Toggle("All computers", sources: model.peers.map(shows), isOn: \.self) // Shows a dash if only some are on.
+                ViewThatFits(in: .vertical) {
+                    toggles
+                    ScrollView { toggles }
+                }
+                .frame(maxHeight: Size.computerListHeight)
+                .padding(.leading, Space.large)
+            }
+            .toggleStyle(.checkbox)
+            Text("Only online computers appear. New ones are added automatically.")
+                .font(.statusDetail)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        // The settings row it opens from aligns its text right and makes it grey.
+        .multilineTextAlignment(.leading)
+        .foregroundStyle(.primary)
+        .padding(Space.large)
+        .frame(width: Size.computerListWidth, alignment: .leading)
+    }
+
+    private func shows(_ peer: Peer) -> Binding<Bool> {
+        Binding(get: { model.showsInMenu(peer) }, set: { model.setShowsInMenu($0, peer) })
+    }
+
+    private var toggles: some View {
+        VStack(alignment: .leading, spacing: Space.small) {
+            ForEach(model.peers) { peer in
+                Toggle(isOn: shows(peer)) {
+                    Text(peer.label).lineLimit(1).truncationMode(.middle) // Keeps "(offline)" in view.
+                }
+                .help(peer.label)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -141,6 +216,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         }
         add("General", "gearshape", GeneralSettings(model: model))
         add("Set", "music.note.list", SetView(model: model, history: model.history))
+        add("Prepare", "square.and.arrow.down", PrepareView(model: model))
         add("Activity", "list.bullet.rectangle", ActivityView(bridge: model.bridge))
         tabs.selectedTabViewItemIndex = tab
         let window = NSWindow(contentViewController: tabs)

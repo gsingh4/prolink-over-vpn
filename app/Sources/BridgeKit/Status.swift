@@ -42,9 +42,13 @@ public struct Summary: Equatable {
         self.detail = detail
     }
 
-    public init(phase: Phase, role: Role?, peer: String?) {
-        let other = peer ?? "the other computer"
-        let role = role ?? .decks
+    /// Not connected, above a list of computers to connect to.
+    public static let chooseComputer = Summary(.idle, "Not connected", "Choose a computer to connect.")
+
+    /// `settings` are those of the connection, or for the next one.
+    public init(phase: Phase, settings: BridgeSettings?, asksPassword: Bool = true) {
+        let names = settings?.names ?? [:], role = settings?.role ?? .decks
+        let other = names.isEmpty ? "the other computer" : ListFormatter.localizedString(byJoining: names.values.sorted())
         switch phase {
         case .needsSetup:
             self.init(.idle, "Not set up yet", "Choose what this Mac does in Settings.")
@@ -53,18 +57,28 @@ public struct Summary: Equatable {
                 ? "Connect to use rekordbox on \(other)."
                 : "Connect to use this Mac's rekordbox on your decks.")
         case .starting:
-            self.init(.working, "Starting…", "macOS asks for your password first.")
+            self.init(.working, "Starting…", asksPassword ? "macOS asks for your password first." : "This takes a few seconds.")
         case .failed(let message):
             self.init(.attention, "Couldn't connect", message)
         case .running(let status):
             if let problem = status.problems.first {
-                self.init(problem: problem, role: role, other: other)
+                self.init(problem: problem, role: role, other: problem.computer.flatMap { names[$0] } ?? other)
+            } else if let gone = Self.names(of: status.links.filter(\.isBridgingGap), names),
+                      let here = Self.names(of: status.links.filter { $0.up && $0.hasRekordbox }, names) {
+                self.init(.attention, "\(gone) dropped out", "Reconnecting. \(Self.decks(in: status)) can still play from \(here).")
+            } else if let gone = Self.names(of: status.links.filter(\.isBridgingGap), names) {
+                self.init(.attention, "Connection dropped", status.players.contains { $0.fetched == 1 }
+                    ? "Reconnecting to \(gone). Fully loaded tracks should keep playing."
+                    : "Reconnecting to \(gone).")
             } else if !status.up {
                 self.init(.working, role == .decks ? "Looking for \(other)…" : "Waiting for the decks…",
                           "Connect ProLink Bridge on the other computer too.")
             } else {
+                let here = Self.names(of: status.links.filter { $0.up && $0.hasRekordbox }, names) ?? other
+                let missing = Self.names(of: status.links.filter { !$0.up }, names).map { " Waiting for \($0)." }
+                    ?? Self.names(of: status.links.filter { !$0.hasRekordbox }, names).map { " Open rekordbox on \($0)." } ?? ""
                 self.init(.ready, "Linked", role == .decks
-                    ? "\(Self.decks(in: status)) can play from \(other)."
+                    ? "\(Self.decks(in: status)) can play from \(here).\(missing)"
                     : "Click LINK in rekordbox to play on \(Self.decks(in: status)).")
             }
         }
@@ -102,6 +116,10 @@ public struct Summary: Equatable {
         case (.blocked, _):
             self.init(.attention, "Can't open \(problem.name)", "If \(library) asks for permission, allow it. Then load the track again.")
         }
+    }
+
+    private static func names(of links: [BridgeStatus.Link], _ names: [String: String]) -> String? {
+        links.isEmpty ? nil : ListFormatter.localizedString(byJoining: links.map { names[$0.ip] ?? "the other computer" })
     }
 
     private static func decks(in status: BridgeStatus) -> String {

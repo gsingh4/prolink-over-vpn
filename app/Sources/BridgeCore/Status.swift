@@ -41,11 +41,14 @@ public struct BridgeStatus: Codable, Equatable {
         public let text: String
         /// The device, drive, file or folder that has it, if any.
         public let name: String
+        /// The Tailscale address of the rekordbox computer to fix it on, if it's known to be that one.
+        public let computer: String?
 
-        public init(_ code: ProblemCode, _ text: String = "", name: String = "") {
+        public init(_ code: ProblemCode, _ text: String = "", name: String = "", computer: String? = nil) {
             self.code = code
             self.text = text
             self.name = name
+            self.computer = computer
         }
     }
 
@@ -62,11 +65,14 @@ public struct BridgeStatus: Codable, Equatable {
         public let isPlaying: Bool
         /// Whether the mixer says it can be heard. Not every mixer does.
         public let isOnAir: Bool
+        /// The device number of whatever has the track. Each has its own library.
+        public let source: Int
         /// How much of it has been fetched ahead, from 0 to 1. Nil without read-ahead.
         public var fetched: Double?
 
         public init(number: Int, track: UInt32, isFromRekordbox: Bool = true, title: String?, artist: String? = nil,
-                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false, fetched: Double? = nil) {
+                    bpm: Double? = nil, isPlaying: Bool = false, isOnAir: Bool = false, source: Int = 0,
+                    fetched: Double? = nil) {
             self.number = number
             self.track = track
             self.isFromRekordbox = isFromRekordbox
@@ -75,6 +81,7 @@ public struct BridgeStatus: Codable, Equatable {
             self.bpm = bpm
             self.isPlaying = isPlaying
             self.isOnAir = isOnAir
+            self.source = source
             self.fetched = fetched
         }
 
@@ -85,34 +92,91 @@ public struct BridgeStatus: Codable, Equatable {
         }
     }
 
-    /// Whether the two computers are connected.
-    public var up: Bool
+    /// How far along a playlist is that is being fetched to disk.
+    public struct Preparation: Codable, Equatable {
+        public let total: Int
+        public let ready: Int
+        /// Paths of tracks that rekordbox can't find or open.
+        public let missing: [String]
+        /// Whether a deck has to load a track before this can start.
+        public let isWaiting: Bool
+        /// Whether the rest may be on a computer that isn't connected.
+        public let isDisconnected: Bool
+        /// Whether it stopped because the disk is full.
+        public let isFull: Bool
+        /// Whether it stopped because it can't write to the disk.
+        public let hasDiskError: Bool
+
+        public init(total: Int, ready: Int, missing: [String] = [], isWaiting: Bool = false, isDisconnected: Bool = false,
+                    isFull: Bool = false, hasDiskError: Bool = false) {
+            self.total = total
+            self.ready = ready
+            self.missing = missing
+            self.isWaiting = isWaiting
+            self.isDisconnected = isDisconnected
+            self.isFull = isFull
+            self.hasDiskError = hasDiskError
+        }
+
+        public var isDone: Bool { ready + missing.count >= total }
+    }
+
+    /// The way to one other computer.
+    public struct Link: Codable, Equatable {
+        /// The other computer's Tailscale address. Empty on the rekordbox side until the decks side calls.
+        public let ip: String
+        public let up: Bool
+        /// Whether it just dropped, and the bridge covers for the other computer.
+        public let isBridgingGap: Bool
+        /// Whether what we show of its devices is only a repeat of what they last said. This starts a few
+        /// seconds before the link counts as down.
+        public let isRepeating: Bool
+        /// Whether rekordbox has joined from there. Only the decks side can tell.
+        public let hasRekordbox: Bool
+        /// Round trip in milliseconds.
+        public let rtt: Int?
+        /// The share of frames lost on the way here lately, from 0 to 1.
+        public let loss: Double?
+        /// Bytes per second at the moment.
+        public let speed: Int?
+
+        public init(ip: String, up: Bool, isBridgingGap: Bool = false, isRepeating: Bool = false, hasRekordbox: Bool = true,
+                    rtt: Int? = nil, loss: Double? = nil, speed: Int? = nil) {
+            self.ip = ip
+            self.up = up
+            self.isBridgingGap = isBridgingGap
+            self.isRepeating = isRepeating
+            self.hasRekordbox = hasRekordbox
+            self.rtt = rtt
+            self.loss = loss
+            self.speed = speed
+        }
+    }
+
+    /// One for each computer at the other end, connected or not. Empty until the bridge has started.
+    public var links: [Link]
     /// Whether the bridge can't start until its problem is fixed.
     public var waiting: Bool
-    /// Round trip to the other computer, in milliseconds.
-    public var rtt: Int?
-    /// The share of frames lost on the way here lately, from 0 to 1.
-    public var loss: Double?
-    /// Bytes per second at the moment.
-    public var speed: Int?
-    /// The other computer's Tailscale address.
-    public var peer: String?
     public var devices: [Device]
     public var players: [Player]
+    public var preparation: Preparation?
     /// Most important first.
     public var problems: [Problem]
 
-    public init(up: Bool, waiting: Bool = false, rtt: Int? = nil, loss: Double? = nil,
-                speed: Int? = nil, peer: String? = nil, devices: [Device] = [], players: [Player] = [],
-                problems: [Problem] = []) {
-        self.up = up
+    /// Whether this computer is connected to another. One is enough.
+    public var up: Bool { links.contains(where: \.up) }
+    /// Whether the bridge covers for a computer that just dropped out. Others may still be connected.
+    public var isBridgingGap: Bool { links.contains(where: \.isBridgingGap) }
+    /// Whether some of what we show is only a repeat of what a computer last said.
+    public var isRepeating: Bool { links.contains(where: \.isRepeating) }
+
+    public init(links: [Link] = [], waiting: Bool = false, devices: [Device] = [], players: [Player] = [],
+                preparation: Preparation? = nil, problems: [Problem] = []) {
+        self.links = links
         self.waiting = waiting
-        self.rtt = rtt
-        self.loss = loss
-        self.speed = speed
-        self.peer = peer
         self.devices = devices
         self.players = players
+        self.preparation = preparation
         self.problems = problems
     }
 }
@@ -126,6 +190,23 @@ public enum BridgeMessage: Codable, Equatable {
     public init?(line: Data) {
         guard let message = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
         self = message
+    }
+
+    public var line: Data { ((try? JSONEncoder().encode(self)) ?? Data()) + [0x0A] }
+}
+
+/// What the app asks of a running bridge, one per line of JSON.
+public enum BridgeCommand: Codable, Equatable {
+    /// Fetch these files from the rekordbox computer to disk. None means stop.
+    case prepare([String])
+    case removePrepared
+
+    /// The bridge drops a longer line, so check before sending what may not fit.
+    public static let longestLine = 16 << 20
+
+    public init?(line: Data) {
+        guard let command = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
+        self = command
     }
 
     public var line: Data { ((try? JSONEncoder().encode(self)) ?? Data()) + [0x0A] }

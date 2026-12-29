@@ -50,6 +50,7 @@ public final class SetHistory: ObservableObject {
     private struct Playing {
         let track: UInt32
         let isFromRekordbox: Bool
+        let source: Int
         var started: Date?
         var heard: TimeInterval = 0
         var last: Date?
@@ -61,8 +62,8 @@ public final class SetHistory: ObservableObject {
     /// What to say even when saving works.
     private var notice: String?
     private var playing: [Int: Playing] = [:]
-    /// The computer they were heard with.
-    private var peer: String?
+    /// The computers they were heard with. Two can share the decks.
+    private var computers: Set<String> = []
     private var lastUpdate: Date?
     private var lastSave = Date.distantPast
     private var isDirty = false
@@ -112,14 +113,21 @@ public final class SetHistory: ObservableObject {
     public func start() { lastOnAir = nil }
 
     /// Call with every status, which arrives once a second.
-    public func update(_ status: BridgeStatus, at now: Date = Date()) {
+    public func update(_ status: BridgeStatus, role: Role?, at now: Date = Date()) {
         // Time that nobody was watching, such as a dropout, doesn't count.
         let passed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 2) } ?? 0
         lastUpdate = now
-        // Without a connection there are no players to see, but they may well play on.
-        if status.up {
+        // Without a connection there are no players to see, but they may well play on. During a
+        // dropout, only the computer with the decks still sees them. The other one repeats what it
+        // knew, and starts that before the link counts as down.
+        let seesPlayers = role == .rekordbox ? status.up && !status.isRepeating : status.up || status.isBridgingGap
+        if seesPlayers {
             // Another computer has its own library, decks and mixer, even if the numbers are the same.
-            if status.peer != peer { (peer, playing, lastOnAir) = (status.peer, [:], nil) }
+            let present = Set(status.links.map(\.ip))
+            if present != computers {
+                if !computers.isSubset(of: present) { (playing, lastOnAir) = ([:], nil) }
+                computers = present
+            }
             update(status.players, passed, now)
         }
         if isDirty, now.timeIntervalSince(lastSave) >= 30 { save(at: now) }
@@ -131,15 +139,12 @@ public final class SetHistory: ObservableObject {
         for number in playing.keys where !players.contains(where: { $0.number == number }) { playing[number]!.missing += passed }
         playing = playing.filter { $0.value.missing <= Self.grace }
         for player in players {
-            var state = playing[player.number] ?? Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-            if state.track != player.track || state.isFromRekordbox != player.isFromRekordbox {
-                state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-            }
+            let new = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox, source: player.source)
+            var state = playing[player.number] ?? new
+            if (state.track, state.isFromRekordbox, state.source) != (new.track, new.isFromRekordbox, new.source) { state = new }
             state.missing = 0
             if player.isPlaying, player.isOnAir || !knowsOnAir {
-                if let last = state.last, now.timeIntervalSince(last) > Self.pause { // That was another set.
-                    state = Playing(track: player.track, isFromRekordbox: player.isFromRekordbox)
-                }
+                if let last = state.last, now.timeIntervalSince(last) > Self.pause { state = new } // That was another set.
                 state.last = now
                 if state.started == nil { state.started = now } else { state.heard += passed }
                 hear(player, &state, now)

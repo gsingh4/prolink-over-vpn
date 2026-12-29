@@ -36,6 +36,20 @@ Xcode installed:
 4. Click **Connect** on both. macOS asks for your password each time, because
    the bridge needs admin rights to use the network adapter.
 
+On the Mac wired to the decks, the menu lists your computers that are online. Click one to
+connect to it. To use another one, disconnect first. If the list is long, choose which ones
+it shows with **Computers in the menu** in Settings.
+
+To skip the password, turn on **Connect without a password** in Settings. macOS asks
+for it once more, to install a helper that starts the bridge for you, and again after
+an app update. The helper only starts the bridge, and only for your user account and
+the copy of the app that installed it. If someone else on this Mac turns it on, it
+becomes theirs. Turn the setting off to remove it, or use a terminal if the app is gone:
+
+```bash
+sudo /Library/PrivilegedHelperTools/com.gsingh4.prolink-bridge.helper remove-helper
+```
+
 The menu then says what to do next, until it says **Linked**. Disconnecting or
 quitting the app stops the bridge.
 
@@ -108,6 +122,43 @@ update, copy `prolink_bridge.py` over, stop the old bridge, and start it again.
 Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
 36 ms round trip. The Windows side has not been tried.
 
+## Two rekordbox computers
+
+**Experimental.** Two people can share one set of decks, each with rekordbox on their
+own computer. Run the rekordbox side of the bridge on both. On the Mac wired to the
+decks, pick the other one as **Second rekordbox computer** in Settings, or add
+`--also NAME` in a terminal. In rekordbox, both click **LINK**.
+
+- The decks should list both, so you can choose which one to browse.
+- The two computers only see that the other's rekordbox is there. They can't reach
+  each other's files through the bridge.
+- They need different names in System Settings > General > Sharing.
+- The Mac wired to the decks needs this version of the bridge. The others can connect
+  with an older one, but it takes the other computer for a deck. That shows in its app,
+  and the other computer stays visible for a minute if the link drops.
+- To prepare a playlist from both, load a track from each on a deck first. A track only
+  counts as missing once both have been asked.
+- A prepared track only plays for the computer it came from, even if the other one has
+  the same file.
+
+It works in tests with simulated decks, but hasn't been tried with real ones.
+
+## When the link drops
+
+Decks and rekordbox normally forget each other after a few quiet seconds, which
+stops the music. If the link goes quiet, each Mac now repeats the last regular
+messages from the other end, so the devices there still look connected. That lasts
+a minute, or 15 minutes on the decks side if part of a loaded track has been
+fetched ahead. So after a minute, rekordbox may lose the decks even if they play on.
+
+- Music only keeps playing as far as it's already here. Without **Load tracks ahead**,
+  that's the little that the deck has read itself.
+- Browsing and new tracks have to wait for the link.
+- The Python bridge doesn't do this. If the other computer uses it, the decks still see
+  rekordbox, but rekordbox loses the decks after a few seconds.
+
+This has not been tried with real decks yet.
+
 ## Now playing and set history
 
 The app's menu shows the track on each deck, and the Set tab in Settings adds the
@@ -163,6 +214,26 @@ sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" decks --to NAME
 Every 30 seconds the log says how many reads it answered, and how many tracks it
 found before the decks opened them. Only the Swift bridge has this.
 
+## Prepare a playlist
+
+**Experimental.** Before a set, the app can copy a playlist's tracks to the Mac wired
+to the decks. They then load from there, and can keep playing if the link drops. The
+decks still ask rekordbox for titles, artwork and waveforms, so loading a new track
+needs the link either way.
+
+1. In rekordbox, export the playlist as an M3U8 file, and send it to the Mac wired
+   to the decks.
+2. There, turn on **Load tracks ahead** in Settings and connect.
+3. In the **Prepare** tab, choose the playlist.
+4. Load any track from rekordbox on a deck. That shows the bridge how to ask for files.
+
+Tracks on the decks go first, so it's fine to play meanwhile. Prepared tracks are kept
+for next time, up to 20 GB, and the ones unused for longest go first. A track that has
+changed on the rekordbox computer is fetched again. They're in
+`/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks`, which only root can open.
+**Remove Tracks** deletes them while you're connected with **Load tracks ahead** on. It
+only works with rekordbox on a Mac.
+
 ## What the remote computer can reach
 
 Only devices that speak Pro DJ Link. The rest of your network stays hidden, and
@@ -186,6 +257,8 @@ Only the Mac app and its command explain why a track didn't load. The Python bri
 doesn't, but the app at the other end of the link still does.
 
 ## Testing
+
+To try everything with real decks, follow [docs/test-checklist.md](docs/test-checklist.md).
 
 `swift test --package-path app` tests the app and the Swift bridge, including
 that it can talk to the Python one. `python3 -m unittest` tests the Python one.

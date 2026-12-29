@@ -16,70 +16,100 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(peerID, forKey: "peerID")
             if let peer = peers.first(where: { $0.id == peerID }) { remember(peer) }
+            if otherPeerID == peerID { otherPeerID = nil }
         }
     }
+    /// A second rekordbox computer, for sharing the decks.
+    @Published var otherPeerID: String? { didSet { defaults.set(otherPeerID, forKey: "otherPeerID") } }
+    /// Computers left out of the menu. Has these and not the shown ones, so that new computers show up.
+    @Published private(set) var hiddenPeerIDs: Set<String> { didSet { defaults.set(hiddenPeerIDs.sorted(), forKey: "hiddenPeerIDs") } }
     @Published var port: String? { didSet { defaults.set(port, forKey: "port") } }
     @Published var readsAhead: Bool { didSet { defaults.set(readsAhead, forKey: "readsAhead") } }
     @Published private(set) var peers: [Peer] = []
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
     @Published private(set) var loginItemError: String?
-    /// The computer at the other end while the link is up, and how Tailscale reaches it.
-    private var linkedIP: String?
-    private var foundRoute: Route?
-    private var routeTimer: Timer?
-    private var linkChanges: AnyCancellable?
-    /// What the running bridge was started with.
-    @Published private(set) var usedSettings: BridgeSettings?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
-         route: Route? = nil, history: SetHistory = SetHistory(file: nil)) {
+         history: SetHistory = SetHistory(file: nil)) {
         self.bridge = bridge
         self.history = history
         self.defaults = defaults
         readsAhead = defaults.bool(forKey: "readsAhead")
+        hiddenPeerIDs = Set(defaults.stringArray(forKey: "hiddenPeerIDs") ?? [])
         self.peers = peers
         self.ports = ports
-        foundRoute = route
         role = defaults.string(forKey: "role").flatMap(Role.init)
         peerID = defaults.string(forKey: "peerID")
+        otherPeerID = defaults.string(forKey: "otherPeerID")
         port = defaults.string(forKey: "port")
         if self.peers.isEmpty, let id = peerID, let ip = defaults.string(forKey: "peerIP") {
             self.peers = [Peer(id: id, name: defaults.string(forKey: "peerName") ?? id, ip: ip, online: false)]
         }
-        bridge.onStatus = { [history] in history.update($0) }
+        if let id = otherPeerID, !self.peers.contains(where: { $0.id == id }), let ip = defaults.string(forKey: "otherPeerIP") {
+            self.peers.append(Peer(id: id, name: defaults.string(forKey: "otherPeerName") ?? id, ip: ip, online: false))
+        }
+        bridge.onStatus = { [weak self] in self?.history.update($0, role: self?.bridge.settings?.role) }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        linkChanges = bridge.$phase.dropFirst().map { phase -> String? in
-            if case .running(let status) = phase, status.up { return status.peer }
-            return nil
-        }.removeDuplicates().sink { [weak self] in self?.follow($0) }
-    }
-
-    private func follow(_ ip: String?) {
-        linkedIP = ip
-        foundRoute = nil
-        routeTimer?.invalidate()
-        guard ip != nil else { return }
-        findRoute()
-        routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.findRoute() }
     }
 
     var peer: Peer? { peers.first { $0.id == peerID } }
+    var otherPeer: Peer? { peers.first { $0.id == otherPeerID } }
 
-    /// The settings to connect with, or nil until the user has made their choices.
+    /// Whether the menu offers computers to connect to. Not during a connection, because switching would stop the music.
+    var offersComputers: Bool { role == .decks && !phase.isActive }
+
+    /// The rows of computers in the menu, each with the ones it connects to: first both
+    /// choices if there are two, then every computer on its own. Only has computers that
+    /// are online and not hidden.
+    var computersToConnect: [[Peer]] {
+        guard offersComputers, !tailscaleIsOff else { return [] } // Then it isn't known who is online.
+        let shown = peers.filter { $0.online && showsInMenu($0) }
+        let single = (shown.filter { $0.id == peerID } + shown.filter { $0.id != peerID }).map { [$0] }
+        guard let peer, let otherPeer, shown.contains(peer), shown.contains(otherPeer) else { return single }
+        return [[peer, otherPeer]] + single
+    }
+
+    /// Why there are no computers in the menu.
+    var noComputersReason: String {
+        if tailscaleIsOff { return "Tailscale is off" }
+        return peers.contains(where: \.online) ? "Online computers are hidden in Settings" : "No computers online"
+    }
+
+    func showsInMenu(_ peer: Peer) -> Bool { !hiddenPeerIDs.contains(peer.id) }
+
+    func setShowsInMenu(_ shows: Bool, _ peer: Peer) {
+        if shows { hiddenPeerIDs.remove(peer.id) } else { hiddenPeerIDs.insert(peer.id) }
+    }
+
+    /// The choices for the next connection, or nil until the user has made them.
     var settings: BridgeSettings? {
         switch role {
         case .none: return nil
         case .rekordbox: return BridgeSettings(role: .rekordbox)
-        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, port: port, readsAhead: readsAhead) }
+        case .decks:
+            guard let peer else { return nil }
+            let names = Dictionary([peer, otherPeer].compactMap { $0 }.map { ($0.ip, $0.name) }) { name, _ in name }
+            return BridgeSettings(role: .decks, peerIP: peer.ip, otherIP: otherPeer?.ip, names: names, port: port, readsAhead: readsAhead)
         }
     }
+
+    /// What the app shows is about these: the connection's settings while there is one, and otherwise the choices.
+    var shownSettings: BridgeSettings? { bridge.settings ?? settings }
 
     var phase: Phase {
         bridge.phase == .off && settings == nil ? .needsSetup : bridge.phase
     }
 
-    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name) }
+    var summary: Summary { Summary(phase: phase, settings: shownSettings, asksPassword: bridge.asksPassword) }
+
+    /// The menu has no Connect button for the choices, so there it says to choose.
+    var menuSummary: Summary {
+        switch phase {
+        case .off, .needsSetup: return offersComputers ? .chooseComputer : summary
+        case .starting, .running, .failed: return summary
+        }
+    }
 
     var devices: [BridgeStatus.Device] {
         if case .running(let status) = phase { return status.devices.sorted { $0.name < $1.name } }
@@ -92,44 +122,94 @@ final class AppModel: ObservableObject {
         return []
     }
 
+    /// What the running bridge last reported.
+    var status: BridgeStatus? {
+        if case .running(let status) = phase { return status }
+        return nil
+    }
+
+    /// Whether the running bridge can prepare tracks, or the next one will.
+    var preparesTracks: Bool { shownSettings?.readsAhead ?? readsAhead }
+
+    var missingTracks: [String] {
+        let missing = Set(status?.preparation?.missing ?? [])
+        return bridge.playlist?.tracks.filter { missing.contains($0.path) }.map(\.name) ?? []
+    }
+
     /// How the link is doing, while there is one.
     var link: LinkQuality? {
         guard case .running(let status) = phase, status.up else { return nil }
-        return LinkQuality(status, route: foundRoute)
+        return LinkQuality(status.links, names: shownSettings?.names ?? [:], routes: bridge.routes)
     }
 
-    var needsReconnect: Bool { phase.isActive && usedSettings != nil && settings != usedSettings }
+    /// Whether the choices would start the bridge differently. A computer's new name doesn't.
+    var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settings?.arguments() } ?? false }
+
+    /// Changes how the bridge starts. Nil in the gallery.
+    var launcher: HelperInstaller? { didSet { findHelper() } }
+    @Published private(set) var helperState = Helper.State.missing
+    @Published private(set) var isChangingHelper = false
+    @Published private(set) var helperError: String?
+
+    private func findHelper() {
+        guard let launcher else { return }
+        let state = launcher.helperState
+        if state != helperState { helperState = state }
+    }
+
+    /// Installs or removes what starts the bridge without a password.
+    func setHelper(installed: Bool, then next: @escaping (LaunchResult) -> Void = { _ in }) {
+        guard let launcher, !isChangingHelper else { return }
+        isChangingHelper = true
+        helperError = nil
+        let done: (LaunchResult) -> Void = { [weak self] result in
+            guard let self else { return }
+            self.isChangingHelper = false
+            if case .failed(let message) = result { self.helperError = message }
+            self.findHelper()
+            next(result)
+        }
+        if installed { launcher.installHelper(done: done) } else { launcher.removeHelper(done: done) }
+    }
 
     func connect() {
-        guard let settings else { return }
-        usedSettings = settings
-        history.start()
-        bridge.connect(settings)
-    }
-
-    /// Asks Tailscale here, because it may not answer the bridge, which runs as root.
-    private func findRoute() {
-        guard let ip = linkedIP else { return }
-        DispatchQueue.global(qos: .utility).async {
-            let route = Tailscale.current()?.route(to: ip)
-            DispatchQueue.main.async {
-                guard ip == self.linkedIP, route != self.foundRoute else { return } // It may have changed meanwhile.
-                self.objectWillChange.send()
-                self.foundRoute = route
+        guard !phase.isActive, !isChangingHelper, let settings else { return }
+        findHelper()
+        // After an update of the app, the helper needs one too. That takes a password once.
+        // The choices can change meanwhile, but this connection is for the ones from now.
+        guard helperState == .outdated else { return start(settings) }
+        setHelper(installed: true) { [weak self] in
+            switch $0 {
+            case .started: self?.start(settings)
+            case .cancelled: break
+            case .failed(let message): self?.bridge.fail("Can't update what connects without a password. \(message)")
             }
         }
+    }
+
+    /// Chooses one or two rekordbox computers and connects to only those.
+    func connect(to ids: [String]) {
+        guard offersComputers, let first = ids.first, ids.allSatisfy({ id in peers.contains { $0.id == id } }) else { return }
+        peerID = first
+        otherPeerID = ids.dropFirst().first
+        connect()
+    }
+
+    private func start(_ settings: BridgeSettings) {
+        history.start()
+        bridge.connect(settings)
     }
 
     func disconnect() {
         bridge.disconnect()
         history.save()
-        usedSettings = nil
     }
 
     /// Looks up computers and ports, trying again for a while if Tailscale is
     /// still starting.
     func refresh(retries: Int = 5) {
         DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.main.async { self.findHelper() }
             let tailscale = Tailscale.current(), ports = EthernetPort.all()
             DispatchQueue.main.async {
                 self.update(tailscale, ports: ports)
@@ -139,14 +219,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
+    func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
         tailscaleIsOff = tailscale?.isRunning != true
         self.ports = ports
-        guard var found = tailscale?.peers, !found.isEmpty else { return }
+        guard let tailscale, tailscale.isRunning || !tailscale.peers.isEmpty else { return }
+        var found = tailscale.peers
         // Keep the chosen computer in the list even if Tailscale stops listing it.
-        if let peer, !found.contains(where: { $0.id == peer.id }) { found.append(peer) }
+        for peer in [peer, otherPeer].compactMap({ $0 }) where !found.contains(where: { $0.id == peer.id }) {
+            found.append(Peer(id: peer.id, name: peer.name, ip: peer.ip, online: false))
+        }
         peers = found
         if let peer { remember(peer) }
+        if let otherPeer {
+            defaults.set(otherPeer.name, forKey: "otherPeerName")
+            defaults.set(otherPeer.ip, forKey: "otherPeerIP")
+        }
     }
 
     private func remember(_ peer: Peer) {

@@ -9,12 +9,16 @@ extension Array where Element == UInt8 {
     var destination: MAC? { MAC(bytes(at: 0, count: 6)) }
     var source: MAC? { MAC(bytes(at: 6, count: 6)) }
     var etherType: UInt16 { uint16(at: 12) ?? 0 }
+    /// Nil unless it's an IPv4 packet.
+    var sourceIP: IPv4? { etherType == EtherType.ipv4 ? IPv4(bytes(at: 26, count: 4)) : nil }
+    var destinationIP: IPv4? { etherType == EtherType.ipv4 ? IPv4(bytes(at: 30, count: 4)) : nil }
 }
 
 /// An unfragmented UDP packet inside an Ethernet frame.
 struct UDPPacket {
     let source: IPv4
     let sourcePort: UInt16
+    let destination: IPv4
     let destinationPort: UInt16
     let payload: Bytes
     /// Where the payload starts in the frame.
@@ -26,9 +30,10 @@ struct UDPPacket {
         let start = 14 + Int(frame[14] & 0x0F) * 4
         guard let sourcePort = frame.uint16(at: start), let destinationPort = frame.uint16(at: start + 2),
               let length = frame.uint16(at: start + 4), frame.count >= start + 8,
-              let source = IPv4(frame.bytes(at: 26, count: 4)) else { return nil }
+              let source = frame.sourceIP, let destination = frame.destinationIP else { return nil }
         self.source = source
         self.sourcePort = sourcePort
+        self.destination = destination
         self.destinationPort = destinationPort
         payloadOffset = start + 8
         payload = Bytes(frame[payloadOffset ..< min(start + max(Int(length), 8), frame.count)])
@@ -66,6 +71,14 @@ enum ProLink {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "unnamed device" : name
     }
+
+    /// The device number in a keep-alive.
+    static func number(_ frame: Bytes) -> Int? {
+        name(frame) == nil ? nil : UDPPacket(frame).flatMap { $0.payload.count > 0x24 ? Int($0.payload[0x24]) : nil }
+    }
+
+    /// Whether this is a keep-alive from rekordbox.
+    static func isRekordbox(_ frame: Bytes) -> Bool { name(frame)?.lowercased().hasPrefix("rekordbox") == true }
 
     /// Where messages hold the sender's MAC address, by message type.
     private static let macOffsets: [UInt8: Int] = [0x00: 0x26, 0x02: 0x28, 0x06: 0x26]

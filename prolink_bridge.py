@@ -45,58 +45,8 @@ class BridgeError(Exception):
     """A problem the user can fix; shown without a traceback."""
 
 
-class NotReady(BridgeError):
-    """Something that isn't plugged in or switched on yet."""
-
-    def __init__(self, code, text):
-        super().__init__(text)
-        self.code = code
-
-
-# Advice for the person using the bridge. Apps go by the code.
-Problem = collections.namedtuple("Problem", "code text device", defaults=[""])
-
-
-class StatusFeed:
-    """Reports to the app that started the bridge, as lines of JSON.
-
-    The bridge stops when the app closes the connection, so it can't be left
-    running unseen, and the app doesn't need admin rights to stop it.
-    """
-
-    def __init__(self, path):
-        self.lock = threading.Lock()
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            self.sock.connect(path)
-        except OSError as e:
-            raise BridgeError(f"Can't reach the app at {path}: {e.strerror}")
-        threading.Thread(target=self._stop_with_app, daemon=True).start()
-
-    def send(self, kind, **details):
-        line = json.dumps({"type": kind, **details}) + "\n"
-        with self.lock:
-            try:
-                self.sock.sendall(line.encode())
-            except OSError:
-                pass  # The app has gone; _stop_with_app deals with it.
-
-    def _stop_with_app(self):
-        try:
-            while self.sock.recv(1024):
-                pass
-        except OSError:
-            pass
-        os.kill(os.getpid(), signal.SIGTERM)
-
-
-FEED = None  # The StatusFeed, when an app started the bridge.
-
-
 def log(message):
     print(time.strftime("%H:%M:%S"), message, flush=True)
-    if FEED:
-        FEED.send("log", time=time.strftime("%H:%M:%S"), text=message)
 
 
 def run(*cmd, check=True):
@@ -667,29 +617,29 @@ def mac_ethernet_ports():
             if not re.search(r"wi-?fi|thunderbolt \d|bridge", label, re.I)}
 
 
-def choose_deck_port(requested, patience=10):
+def choose_deck_port(requested):
     ports = mac_ethernet_ports()
     if requested and requested not in ports:
         listing = ", ".join(f"{d} ({n})" for d, n in ports.items()) or "none"
-        raise NotReady("no_cable", f"{requested} is not a wired Ethernet "
-                                   f"port. Wired ports: {listing}")
+        raise BridgeError(f"{requested} is not a wired Ethernet port. Wired "
+                          f"ports: {listing}")
     candidates = [requested] if requested else list(ports)
     for device in candidates:
         run("ifconfig", device, "up", check=False)
-    deadline = time.monotonic() + patience
+    deadline = time.monotonic() + 10
     while True:
         state = parse_ifconfig(run("ifconfig", "-a"))
         active = [d for d in candidates if state.get(d, {}).get("active")]
         if len(active) == 1:
             return active[0], ports[active[0]]
         if len(active) > 1:
-            raise NotReady("many_ports",
-                           "More than one Ethernet port is connected: "
-                           f"{', '.join(active)}. Pick one with --interface.")
+            raise BridgeError("More than one Ethernet port is connected: "
+                              f"{', '.join(active)}. Pick one with "
+                              "--interface.")
         if time.monotonic() > deadline:
-            raise NotReady("no_cable",
-                           "No Ethernet cable detected. Connect this Mac to "
-                           "the decks' switch with a USB Ethernet adapter.")
+            raise BridgeError("No Ethernet cable detected. Connect this Mac "
+                              "to the decks' switch with a USB Ethernet "
+                              "adapter.")
         time.sleep(0.5)
 
 
@@ -861,8 +811,8 @@ def own_tailscale_ip():
         except OSError:
             ip = None
     if not ip or ipaddress.ip_address(ip) not in TAILNET:
-        raise NotReady("no_tailscale", "Tailscale isn't connected. Open it, "
-                                       "sign in, and try again.")
+        raise BridgeError("Tailscale isn't connected. Open it, sign in, and "
+                          "try again.")
     return ip
 
 
@@ -940,12 +890,8 @@ Device = collections.namedtuple("Device", "name ip kind seen")
 class Bridge:
     """Shared run loop: a reader thread plus the tunnel."""
 
-    role = None
-
     def __init__(self):
         self.devices = {}  # MAC: Device, for everything that has joined
-        self.waiting = None  # The Problem that is holding up the start
-        self.address = None  # Of the rekordbox computer, on the deck network
         self.port = None
         self.tunnel = None
         self.failure = None
@@ -989,46 +935,9 @@ class Bridge:
         """What is stopping this from working, most important first."""
         return []
 
-    def when_ready(self, step, *args):
-        """Run a step that may need something plugged in or switched on.
-
-        In a terminal the error says so and the bridge stops. An app keeps it
-        waiting instead, so nobody has to enter their password again.
-        """
-        while True:
-            try:
-                result = step(*args)
-                self.waiting = None
-                return result
-            except NotReady as e:
-                if not FEED:
-                    raise
-                if not self.waiting or self.waiting.code != e.code:
-                    log(str(e))
-                self.waiting = Problem(e.code, str(e))
-                self.report()
-                time.sleep(2)
-
-    def report(self):
-        """Tell the app, if there is one, how things stand."""
-        if not FEED:
-            return
-        tunnel = self.tunnel
-        up = bool(tunnel and tunnel.up)
-        problems = ([self.waiting] if self.waiting
-                    else self.problems() if up else [])
-        FEED.send("status", role=self.role, up=up,
-                  waiting=bool(self.waiting), address=self.address,
-                  rtt=tunnel.rtt if up else None,
-                  sent=tunnel.sent if tunnel else 0,
-                  received=tunnel.received if tunnel else 0,
-                  devices=[{"name": d.name, "ip": d.ip, "kind": d.kind}
-                           for d in self.present()],
-                  problems=[p._asdict() for p in problems])
-
     def loop(self, on_first_connect=lambda: None):
         was_up = connected_once = False
-        next_hello, next_status, next_report = 0, 0, time.monotonic() + 30
+        next_hello, next_report = 0, time.monotonic() + 30
         while True:
             now = time.monotonic()
             if self.failure:
@@ -1045,9 +954,6 @@ class Bridge:
                 if was_up and not connected_once:
                     connected_once = True
                     on_first_connect()
-            if now >= next_status:
-                next_status = now + 1
-                self.report()
             if now >= next_report:
                 next_report = now + 30
                 if was_up:
@@ -1056,18 +962,17 @@ class Bridge:
                         + f"sent {self.tunnel.sent // 1024} KB, "
                         f"received {self.tunnel.received // 1024} KB")
                     for problem in self.problems():
-                        log(f"WARNING: {problem.text}")
+                        log(f"WARNING: {problem}")
 
 
 class RekordboxSide(Bridge):
-    role = "rekordbox"
-
     def __init__(self):
         super().__init__()
+        self.address = None  # On the deck network
         self.address_problem = None
 
     def run(self):
-        ip = self.when_ready(own_tailscale_ip)
+        ip = own_tailscale_ip()
         self.tunnel = Tunnel((ip, PORT), self.from_tunnel)
         self.port = WindowsVirtualNic() if WINDOWS else MacVirtualNic()
         try:
@@ -1107,16 +1012,15 @@ class RekordboxSide(Bridge):
             self.address = mine[1] if mine else None
             clash = mine and address_clash(mine, addresses)
             if clash:
-                self.address_problem = Problem(
-                    "clash", f"{clash[0]} here uses the same address range "
+                self.address_problem = (
+                    f"{clash[0]} here uses the same address range "
                     f"({clash[1]}/{clash[2]}), so rekordbox may not reach the "
                     "decks. Unplug the router from the decks' switch and "
                     "restart the decks side with --dhcp")
             elif not mine and time.monotonic() - started > 20:
-                self.address_problem = Problem(
-                    "no_address", "no address from the deck network. If the "
-                    "decks' switch has no router, restart the decks side with "
-                    "--dhcp")
+                self.address_problem = (
+                    "no address from the deck network. If the decks' switch "
+                    "has no router, restart the decks side with --dhcp")
             else:
                 self.address_problem = None
 
@@ -1124,12 +1028,11 @@ class RekordboxSide(Bridge):
         if self.address_problem:
             return [self.address_problem]
         if not self.present("deck"):
-            return [Problem("no_decks", "no decks found yet. Check that they're "
-                                        "on and connected to the other "
-                                        "computer")]
+            return ["no decks found yet. Check that they're on and connected "
+                    "to the other computer"]
         if not self.present("rekordbox"):
-            return [Problem("no_rekordbox", "rekordbox hasn't joined. Open it "
-                                            "in EXPORT mode, or restart it")]
+            return ["rekordbox hasn't joined. Open it in EXPORT mode, or "
+                    "restart it"]
         return []
 
 
@@ -1143,8 +1046,6 @@ class DecksSide(Bridge):
     """dhcp is "on" to hand out addresses to the decks, "auto" to do that only
     if no router does, or None."""
 
-    role = "decks"
-
     def __init__(self, to, interface=None, dhcp=None, record=None):
         super().__init__()
         self.record_to, self.recorder = record, None
@@ -1157,9 +1058,8 @@ class DecksSide(Bridge):
     def run(self):
         if WINDOWS or sys.platform != "darwin":
             raise BridgeError("The decks side only runs on macOS.")
-        ip, peer = self.when_ready(own_tailscale_ip), resolve_peer(self.to)
-        device, label = self.when_ready(choose_deck_port, self.interface,
-                                        1 if FEED else 10)
+        ip, peer = own_tailscale_ip(), resolve_peer(self.to)
+        device, label = choose_deck_port(self.interface)
         log(f"Using {label} ({device}) for the decks")
         self.filter = DeckFilter(
             i["mac"] for i in parse_ifconfig(run("ifconfig", "-a")).values()
@@ -1208,26 +1108,20 @@ class DecksSide(Bridge):
     def problems(self):
         theirs = self.tunnel.peer_version if self.tunnel else None
         if theirs and theirs != VERSION:
-            return [Problem("version",
-                            f"the other computer runs version {theirs} of the "
-                            f"bridge, but this one runs version {VERSION}. "
-                            "Copy this prolink_bridge.py there and restart it")]
+            return [f"the other computer runs version {theirs} of the bridge, "
+                    f"but this one runs version {VERSION}. Copy this "
+                    "prolink_bridge.py there and restart it"]
         decks = self.present("deck")
-        found = [Problem("old_address",
-                         f"{d.name} still has its old address ({d.ip}), so "
-                         "rekordbox can't see it. Leave this running and turn "
-                         "it off and on", d.name)
+        found = [f"{d.name} still has its old address ({d.ip}), so rekordbox "
+                 "can't see it. Leave this running and turn it off and on"
                  for d in decks
                  if self.dhcp and ipaddress.ip_address(d.ip)
                  not in DhcpServer.NETWORK]
         if not decks:
-            found.append(Problem("no_decks", "no decks found. Check the cable "
-                                             "and that they're on"))
+            found.append("no decks found. Check the cable and that they're on")
         if not found and not self.present("rekordbox"):
-            found.append(Problem("no_rekordbox",
-                                 "rekordbox hasn't joined. On the other "
-                                 "computer, open it in EXPORT mode, or restart "
-                                 "it"))
+            found.append("rekordbox hasn't joined. On the other computer, "
+                         "open it in EXPORT mode, or restart it")
         return found
 
     def from_port(self, frame):
@@ -1301,14 +1195,9 @@ def main():
                             "router does it)")
     decks.add_argument("--record", metavar="FILE",
                        help="save the traffic to a file, for troubleshooting")
-    for role in roles.choices.values():
-        role.add_argument("--status-socket", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    global FEED
     try:
-        if args.status_socket:
-            FEED = StatusFeed(args.status_socket)
         if not is_admin():
             raise BridgeError("Run this as administrator." if WINDOWS else
                               "Run this with sudo; it needs access to the "
@@ -1322,13 +1211,7 @@ def main():
             DecksSide(args.to, args.interface, args.dhcp,
                       args.record).run()
     except BridgeError as e:
-        if FEED:
-            FEED.send("error", text=str(e))
         sys.exit(f"Error: {e}")
-    except Exception as e:
-        if FEED:
-            FEED.send("error", text=f"Unexpected problem: {e!r}")
-        raise
     except KeyboardInterrupt:
         print("\nStopped")
 

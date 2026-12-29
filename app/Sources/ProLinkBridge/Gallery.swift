@@ -24,41 +24,53 @@ enum Gallery {
         }
     }()
 
+    static let playlist = Playlist(name: "Saturday", tracks: ["Opening", "Slow Build", "Low Tide", "Morning Glass"].enumerated().map {
+        Playlist.Track(path: "/\($0 + 1)", name: "Sample Artist – \($1)")
+    })
+
+    private static let link = BridgeStatus.Link(ip: "100.64.0.1", up: true, rtt: 36, loss: 0, speed: 163_000)
+    private static let off = BridgeStatus.Link(ip: "100.64.0.1", up: false)
+
     static let phases: [Phase] = [
         .needsSetup, .off, .starting,
-        .running(BridgeStatus(up: false, waiting: true, problems: [.init(.noCable)])),
-        .running(BridgeStatus(up: false)),
-        .running(BridgeStatus(up: true, problems: [.init(.noDecks)])),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.noRekordbox)])),
-        .running(BridgeStatus(up: true, rtt: 36, devices: [deck, rekordbox])),
-        .running(BridgeStatus(up: true, devices: [deck], problems: [.init(.oldAddress, name: "XDJ-XZ")])),
-        .running(BridgeStatus(up: true, problems: [.init(.version)])),
+        .running(BridgeStatus(waiting: true, problems: [.init(.noCable)])),
+        .running(BridgeStatus(links: [off])),
+        .running(BridgeStatus(links: [link], problems: [.init(.noDecks)])),
+        .running(BridgeStatus(links: [link], devices: [deck], problems: [.init(.noRekordbox)])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox])),
+        .running(BridgeStatus(links: [.init(ip: "100.64.0.1", up: false, isBridgingGap: true)], players: players)),
+        .running(BridgeStatus(links: [link], devices: [deck], problems: [.init(.oldAddress, name: "XDJ-XZ")])),
+        .running(BridgeStatus(links: [link], problems: [.init(.version)])),
         .failed("The bridge didn't start. Try again."),
-        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.missingDrive, name: "Music SSD")])),
-        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.missingFile, name: "Night Drive.wav")])),
-        .running(BridgeStatus(up: true, devices: [deck, rekordbox], problems: [.init(.blocked, name: "Downloads")])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox], problems: [.init(.missingDrive, name: "Music SSD")])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox], problems: [.init(.missingFile, name: "Night Drive.wav")])),
+        .running(BridgeStatus(links: [link], devices: [deck, rekordbox], problems: [.init(.blocked, name: "Downloads")])),
     ]
 
     static func render(to folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             try save(StatusGallery(), appearance, folder.appendingPathComponent("status-\(name).png"))
-            let linked = Phase.running(BridgeStatus(up: true, rtt: 36, loss: 0, speed: 163_000, devices: [deck, rekordbox],
-                                                    players: players))
+            let linked = Phase.running(BridgeStatus(links: [link], devices: [deck, rekordbox],
+                                                    players: players,
+                                                    preparation: .init(total: 4, ready: 2, missing: ["/3"])))
             let settings = SettingsWindow(model: sampleModel(linked)).window!
             try save(settings, appearance, folder.appendingPathComponent("settings-\(name).png"))
             let set = SettingsWindow(model: sampleModel(linked), tab: 1).window!
             try save(set, appearance, folder.appendingPathComponent("set-\(name).png"))
+            let prepare = SettingsWindow(model: sampleModel(linked), tab: 2).window!
+            try save(prepare, appearance, folder.appendingPathComponent("prepare-\(name).png"))
         }
     }
 
     private static func sampleModel(_ phase: Phase) -> AppModel {
         let defaults = UserDefaults(suiteName: "prolink-gallery")!
         defaults.removePersistentDomain(forName: "prolink-gallery")
-        let model = AppModel(bridge: Bridge(phase: phase) { _, _ in }, defaults: defaults,
+        let model = AppModel(bridge: Bridge(phase: phase, routes: ["100.64.0.1": .direct]) { _, _ in }, defaults: defaults,
                              peers: [Peer(id: "studio", name: "studio-mac", ip: "100.64.0.1", online: true)],
-                             ports: [EthernetPort(id: "en7", name: "USB LAN")], route: .direct,
+                             ports: [EthernetPort(id: "en7", name: "USB LAN")],
                              history: SetHistory(file: nil, entries: history))
+        model.bridge.prepare(playlist)
         model.role = .decks
         model.peerID = "studio"
         model.readsAhead = true
@@ -129,7 +141,7 @@ private struct StatusGallery: View {
             LazyVGrid(columns: [GridItem(.fixed(Size.menuWidth)), GridItem(.fixed(Size.menuWidth))],
                       alignment: .leading, spacing: Space.medium) {
                 ForEach(Array(Gallery.phases.enumerated()), id: \.offset) { _, phase in
-                    MenuHeader(summary: Summary(phase: phase, role: .decks, peer: "studio-mac"))
+                    MenuHeader(summary: Summary(phase: phase, settings: BridgeSettings(role: .decks, names: ["100.64.0.1": "studio-mac"])))
                 }
             }
         }

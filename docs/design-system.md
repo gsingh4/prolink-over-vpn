@@ -32,6 +32,9 @@ restart are `attention`.
 A track that won't load is `attention` even though everything is linked. It
 clears when rekordbox finds that player's next track, or after a minute.
 
+A dropped connection is `attention` too, even though it comes back by itself. Music
+that isn't fully loaded may stop, so the DJ has to know.
+
 ## Tokens
 
 Defined in [Design.swift](../app/Sources/ProLinkBridge/Design.swift). Views use
@@ -45,6 +48,7 @@ these, not literal values.
 | `Space.large` | 20 | Window margins |
 | `Size.menuGlyph` | 18 | The menu bar icon |
 | `Size.statusGlyph` | 36 | The glyph in a summary |
+| `Size.menuComputers` | 6 | Computers in the menu before the rest move to a submenu |
 | `Font.statusTitle` | Headline | What is happening |
 | `Font.statusDetail` | Callout | What to do about it |
 | `Font.log` | Caption, monospaced | Activity |
@@ -63,18 +67,35 @@ these, not literal values.
 | `PlayerRow` | What a player has loaded | Playing or paused, track, how much is here when loading ahead, and tempo. Read by VoiceOver as one item. |
 | `ConnectButton` | The main action | Connect, Cancel or Disconnect. Return triggers Connect. |
 
+## Menu
+
+- On the Mac wired to the decks, each online computer is its own Connect, the last one
+  used first. With a second rekordbox computer, the first row is both. A row connects to
+  exactly the computers it names.
+- After six rows, the rest move to **More Computers**. Settings can leave computers out.
+- While connected, **Disconnect** replaces the list, so nobody switches computers and
+  stops the music by accident.
+- The row for both computers needs both to be online and shown, like any other row.
+- If there's nothing to list, say why in its place.
+- The Mac that runs rekordbox has no computer to choose, so it has a plain **Connect**.
+
 ## Settings window
 
 ![Settings, light](settings-light.png)
 ![Settings, dark](settings-dark.png)
 ![Set, light](set-light.png)
 ![Set, dark](set-dark.png)
+![Prepare, light](prepare-light.png)
+![Prepare, dark](prepare-dark.png)
 
 - **General** has the status and main action first, then the choices. Hide
   choices that don't apply: only the Mac wired to the decks picks a computer.
-  Anything experimental is off by default, and says so underneath.
+  Anything experimental is off by default, and says so underneath. So does
+  anything that makes this Mac less strict, such as connecting without a password.
 - **Set** is what's playing, then the tracklists, newest first. The menu lists
   the players too, but without the tempo, which changes all the time.
+- **Prepare** fetches a playlist before a set. It says what to do next, like the
+  status summary, and shows a progress bar only while tracks are arriving.
 - **Activity** is the full log, for working out a problem.
 - Changes save at once. If the link is running, say that it needs reconnecting.
 

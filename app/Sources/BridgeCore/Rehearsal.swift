@@ -7,6 +7,10 @@ import Foundation
 public final class Rehearsal {
     private static let wire = "feth7350", wireFar = "feth7351"
 
+    private let lock = NSLock()
+    /// Why a side stopped, if one did. Under `lock`.
+    private var failure: Error?
+
     public init() {}
 
     public func cleanUp() {
@@ -23,23 +27,29 @@ public final class Rehearsal {
         try Command.ifconfig(Self.wire, "peer", Self.wireFar)
         for name in [Self.wire, Self.wireFar] { try Command.ifconfig(name, "up") }
 
-        let here = Endpoint(ip: IPv4("127.0.0.1")!, port: 0)
-        let remote = RekordboxSide(), decks = DecksSide(to: "")
-        let remoteTunnel = try Tunnel(bind: here)
-        remote.tunnel = remoteTunnel
-        decks.tunnel = try Tunnel(bind: here, peer: remoteTunnel.socket.local)
-        decks.dhcp = DHCPServer()
-        decks.port = try BPFPort(Self.wire)
-        remote.port = try MacVirtualAdapter()
+        let here = IPv4("127.0.0.1")!, loopback = Endpoint(ip: here, port: 0)
+        let far = try Tunnel(bind: loopback), near = try Tunnel(bind: loopback, peer: far.socket.local)
+        var surroundings = Surroundings()
+        surroundings.ownAddress = { here }
+        surroundings.findComputer = { _ in here }
+        surroundings.listen = { _ in far }
+        surroundings.call = { _, _ in near }
+        surroundings.findDecksPort = { _, _ in EthernetPort(id: Self.wire, name: "a simulated deck network") }
+        surroundings.hostMACs = { [] } // Both ends are on this Mac, so its rekordbox has to count as another computer's.
+        let options = DecksOptions(to: "", also: nil, interface: nil, dhcp: .on, record: nil, readAhead: false)
+        let remote = RekordboxSide(in: surroundings), decks = DecksSide(options, in: surroundings)
         let cdj = SimulatedCDJ(try BPFPort(Self.wireFar))
-        decks.startReader()
-        for side in [decks, remote] { Thread.detachNewThread { try? side.loop() } }
+        for side in [decks, remote] {
+            Thread.detachNewThread { [self] in
+                do { try side.run() } catch { lock.withLock { failure = failure ?? error } }
+            }
+        }
         defer {
             decks.stop()
             remote.stop()
         }
 
-        let mine = wait(30) {
+        let mine = try wait(40) { // The decks side first looks for a router.
             LocalAddress.all().first { $0.interface == MacVirtualAdapter.outer && DHCPServer.network.contains($0.ip) }
         }
         guard check("virtual adapter got an address from the bridge", mine != nil), let mine else { return false }
@@ -48,7 +58,7 @@ public final class Rehearsal {
         let socket = try UDPSocket(bind: Endpoint(ip: mine.ip, port: 0), timeout: 5)
         socket.send(big, to: Endpoint(ip: SimulatedCDJ.ip, port: 50002))
         var passed = true
-        let asker = wait(5) { cdj.sender(of: big) }
+        let asker = try wait(5) { cdj.sender(of: big) }
         passed = check("this Mac can send to the simulated CDJ", asker != nil)
         if let asker {
             cdj.send(big, to: asker, mine.ip, port: socket.local.port)
@@ -56,7 +66,7 @@ public final class Rehearsal {
                            hint: "The macOS firewall may be blocking it.") && passed
         }
         print("\nNow open rekordbox (restart it if it was already open). Waiting up to 3 minutes...")
-        let joined = wait(180) { cdj.names.isEmpty ? nil : cdj.names.sorted().joined(separator: ", ") }
+        let joined = try wait(180) { cdj.names.isEmpty ? nil : cdj.names.sorted().joined(separator: ", ") }
         return check("rekordbox joined the simulated deck network" + (joined.map { " (\($0))" } ?? ""), joined != nil,
                      hint: "It never finished joining.") && passed
     }
@@ -66,9 +76,10 @@ public final class Rehearsal {
         return passed
     }
 
-    private func wait<T>(_ seconds: TimeInterval, _ result: () -> T?) -> T? {
+    private func wait<T>(_ seconds: TimeInterval, _ result: () -> T?) throws -> T? {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
+            if let failure = lock.withLock({ failure }) { throw failure }
             if let result = result() { return result }
             Thread.sleep(forTimeInterval: 0.25)
         }

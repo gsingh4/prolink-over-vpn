@@ -1,6 +1,11 @@
 import XCTest
 @testable import BridgeCore
 
+/// For tests with one rekordbox.
+extension LoadWatch.Failure {
+    init(reason: Reason, name: String) { self.init(reason: reason, name: name, server: NFSSample.serverIP) }
+}
+
 /// What a deck and rekordbox say while finding a track.
 enum NFSSample {
     static let deckIP = IPv4("10.77.83.129")!, serverIP = IPv4("10.77.83.183")!
@@ -62,6 +67,45 @@ final class LoadWatchTests: XCTestCase {
     private var watch = LoadWatch(), transaction: UInt32 = 0, number: UInt8 = 0
 
     override func setUp() { (watch, transaction, number) = (LoadWatch(), 0, 0) }
+
+    func testADropoutIsNotAFailedLoad() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 0)
+        watch.linkDropped()
+        XCTAssertNil(watch.failure(now: 10))
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Users"), now: 11) // The link is back, and it asks again.
+        XCTAssertNil(watch.failure(now: 13))
+        XCTAssertEqual(watch.failure(now: 14), .init(reason: .blocked, name: "Users"))
+    }
+
+    func testAnswersThatAreLateBecauseOfADropoutStillCount() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Volumes"), now: 0)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.found(1, handle: 1), now: 4)
+        XCTAssertNil(watch.failure(now: 4))
+        watch.fromDeck(NFSSample.lookup(2, in: NFSSample.handle(1), "USB"), now: 4)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.failed(2, 2), now: 8)
+        XCTAssertEqual(watch.failure(now: 8), .init(reason: .missingDrive, name: "USB"))
+    }
+
+    /// The deck may have given up by then, so what was wrong before still counts until it reads the file.
+    func testAFileFoundLongAfterADropoutMayNotLoad() {
+        let folder = walk("Users")
+        fail(folder, "Gone.wav")
+        watch.fromDeck(NFSSample.lookup(50, in: folder, "Song.wav"), now: 1)
+        watch.linkDropped()
+        watch.fromRekordbox(NFSSample.found(50, handle: 90, isFile: true), now: 9)
+        XCTAssertEqual(watch.failure(now: 9), .init(reason: .missingFile, name: "Gone.wav"))
+        watch.fromDeck(NFSSample.read(51, NFSSample.handle(90)), now: 9)
+        XCTAssertNil(watch.failure(now: 9))
+    }
+
+    func testTheSameNumberForAnotherNameIsAnotherRequest() {
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "Old"), now: 0)
+        watch.fromDeck(NFSSample.lookup(1, in: NFSSample.root, "New"), now: 2)
+        XCTAssertNil(watch.failure(now: 3))
+        XCTAssertEqual(watch.failure(now: 5), .init(reason: .blocked, name: "New"))
+    }
 
     /// Finds each folder in turn, and returns the handle of the last.
     @discardableResult
@@ -199,68 +243,6 @@ final class LoadWatchTests: XCTestCase {
         watch.fromDeck(NFSSample.lookup(102, in: folder, "Lost too.wav", port: ReadAhead.ownPort), now: 5)
         walk("Users", "Other.wav", at: 6)
         XCTAssertNil(watch.failure(now: 10))
-    }
-
-    /// The other computer never sees the player read a track that read-ahead already has.
-    func testBothEndsClearItWithReadAhead() {
-        var atDecks = LoadWatch(), atRekordbox = LoadWatch(), readsAtRekordbox = 0
-        let readAhead = ReadAhead(), track = NFSSample.handle(2)
-        readAhead.toRekordbox = {
-            atRekordbox.fromDeck($0, now: 0)
-            if case .read? = NFS.Call(UDPPacket($0)!.payload)?.kind { readsAtRekordbox += 1 }
-        }
-        func ask(_ call: Bytes, _ reply: Bytes? = nil) {
-            atDecks.fromDeck(call, now: 0)
-            readAhead.fromDeck(call, now: 0)
-            guard let reply else { return }
-            atRekordbox.fromRekordbox(reply, now: 0)
-            atDecks.fromRekordbox(reply, now: 0)
-            readAhead.fromRekordbox(reply, now: 0)
-        }
-        for round in [UInt32(0), 10] {
-            ask(NFSSample.lookup(round + 1, in: NFSSample.root, "Volumes"), NFSSample.found(round + 1, handle: 1))
-            ask(NFSSample.lookup(round + 2, in: NFSSample.handle(1), "Music SSD"), NFSSample.failed(round + 2, 2))
-            XCTAssertNotNil(atDecks.failure(now: 0))
-            XCTAssertNotNil(atRekordbox.failure(now: 0))
-            ask(NFSSample.lookup(round + 3, in: NFSSample.root, "Song.wav"), NFSSample.found(round + 3, handle: 2, isFile: true))
-            ask(NFSSample.read(round + 4, track), round == 0 ? NFSSample.content(round + 4) : nil)
-            XCTAssertNil(atDecks.failure(now: 0))
-            XCTAssertNil(atRekordbox.failure(now: 0))
-        }
-        XCTAssertEqual(readAhead.answered, 1)
-        XCTAssertEqual(readsAtRekordbox, 1)
-    }
-
-    /// Decks wait longer than we do before we say that something is wrong.
-    func testBothEndsClearATrackThatWasFoundJustInTime() {
-        var atDecks = LoadWatch(), atRekordbox = LoadWatch(), now: TimeInterval = 0, readsAtRekordbox = 0
-        atDecks.roundTrip = 0.2
-        let readAhead = ReadAhead()
-        readAhead.toRekordbox = {
-            atRekordbox.fromDeck($0, now: now)
-            if case .read? = NFS.Call(UDPPacket($0)!.payload)?.kind { readsAtRekordbox += 1 }
-        }
-        func ask(_ call: Bytes) {
-            atDecks.fromDeck(call, now: now)
-            readAhead.fromDeck(call, now: now)
-        }
-        func answer(_ reply: Bytes) {
-            atRekordbox.fromRekordbox(reply, now: now)
-            atDecks.fromRekordbox(reply, now: now)
-            readAhead.fromRekordbox(reply, now: now)
-        }
-        for (round, delay) in [(UInt32(0), 0.1), (10, 3.5)] {
-            ask(NFSSample.lookup(round + 1, in: NFSSample.root, "Song.wav"))
-            now += delay
-            XCTAssertEqual(atDecks.failure(now: now) != nil, delay > 1)
-            XCTAssertEqual(atRekordbox.failure(now: now) != nil, delay > 1)
-            answer(NFSSample.found(round + 1, handle: 2, isFile: true))
-            ask(NFSSample.read(round + 2, NFSSample.handle(2)))
-            if round == 0 { answer(NFSSample.content(round + 2)) }
-            XCTAssertNil(atDecks.failure(now: now))
-            XCTAssertNil(atRekordbox.failure(now: now))
-        }
-        XCTAssertEqual(readsAtRekordbox, 1) // The second time, it was here already.
     }
 
     /// It looks for tracks that no deck may ever open, and doesn't say which player they're for.

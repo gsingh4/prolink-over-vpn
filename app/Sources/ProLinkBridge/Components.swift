@@ -85,3 +85,8 @@ struct LinkDetails: View {
         }
     }
 }
+
+extension Peer {
+    /// Its name in a list of all computers.
+    var label: String { online ? name : "\(name) (offline)" }
+}

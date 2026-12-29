@@ -27,23 +27,43 @@ func stopCleanly(_ cleanUp: @escaping () -> Void) -> [DispatchSourceSignal] {
 }
 
 do {
-    let options = try Options(Array(CommandLine.arguments.dropFirst()))
+    var options = try Options(Array(CommandLine.arguments.dropFirst()))
+    if case .serve(let user, let app) = options.action {
+        guard let program = Bundle.main.executableURL else { throw BridgeError("Can't find this program.") }
+        let server = try HelperServer(NSXPCListener(machServiceName: Helper.label), user: user, app: app, program: program)
+        withExtendedLifetime(server) { dispatchMain() }
+    }
+    if options.action == .answer { // Started by the helper, for one connection.
+        let request = try Helper.accept()
+        feed = StatusFeed(connection: request.connection)
+        options = try Options(request: request.arguments)
+    }
     if options.action == .help {
         print(Options.usage)
         exit(0)
     }
-    feed = try options.statusSocket.map(StatusFeed.init)
+    if let path = options.statusSocket { feed = try StatusFeed(path: path) }
     Log.output = { time, text in
         print(time, text)
         feed?.send(.log(time: time, text: text))
     }
     guard geteuid() == 0 else { throw BridgeError("Run this with sudo; it needs access to the network adapter.") }
+    switch options.action {
+    case .installHelper(let user, let app):
+        guard let program = Bundle.main.executableURL else { throw BridgeError("Can't find this program.") }
+        try Helper().install(from: program, user: user, app: app)
+        exit(0)
+    case .removeHelper:
+        try Helper().remove()
+        exit(0)
+    default: break
+    }
     let awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                       reason: "Carrying deck traffic")
 
     let signals: [DispatchSourceSignal]
     switch options.action {
-    case .help:
+    case .help, .serve, .answer, .installHelper, .removeHelper:
         exit(0)
     case .rehearse:
         let rehearsal = Rehearsal()
@@ -53,12 +73,11 @@ do {
         }
     case .rekordbox, .decks:
         let side: BridgeSide
-        if case .decks(let peer, let interface, let dhcp, let record, let readAhead) = options.action {
-            side = DecksSide(to: peer, interface: interface, dhcp: dhcp, record: record, readAhead: readAhead)
+        if case .decks(let decks) = options.action {
+            side = DecksSide(decks, feed: feed)
         } else {
-            side = RekordboxSide()
+            side = RekordboxSide(feed: feed)
         }
-        side.feed = feed
         signals = stopCleanly(side.stop)
         Thread.detachNewThread {
             // Returns only when stopped, and then stopCleanly exits.
