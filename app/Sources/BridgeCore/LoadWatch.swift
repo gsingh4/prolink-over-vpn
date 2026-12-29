@@ -35,6 +35,9 @@ struct LoadWatch {
     private struct Player: Hashable {
         let deck: IPv4
         let port: UInt16
+        /// Whether this is really the bridge, which looks for tracks before a deck opens them, if it ever does. That
+        /// only shows what the folders are called: when a deck opens a track, it asks rekordbox for the file itself.
+        var isBridge: Bool { port == ReadAhead.ownPort }
     }
 
     private struct Problem {
@@ -99,12 +102,15 @@ struct LoadWatch {
             guard let reply = NFS.LookupReply(udp.payload) else { return }
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
+            guard !player.isBridge else { return waiting[caller] = nil }
             found[player, default: []].insert(reply.handle)
             if reply.isFile, !isSlow(lookup, now) || now - lookup.since < Self.deckPatience {
                 hasLoaded(player) // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
             } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
                 last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
             }
+        } else if player.isBridge {
+            // If a deck wants it too, it hears that from rekordbox as well.
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
@@ -119,21 +125,16 @@ struct LoadWatch {
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
         last = last.filter { now - $0.value.since < Self.memory }
-        if let slow = waiting.values.filter({ isSlow($0, now) }).max(by: { $0.since < $1.since }) { return Self.blocked(slow) }
+        let slow = waiting.filter { $0.key.port != ReadAhead.ownPort && isSlow($0.value, now) }.values
+        if let latest = slow.max(by: { $0.since < $1.since }) { return Self.blocked(latest) }
         return last.values.max { $0.since < $1.since }?.failure
     }
 
     private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool { now - lookup.since >= Self.patience + roundTrip }
 
     /// The player found its track, or reads one that it had just looked up.
-    /// Reading an older track says nothing. The bridge's own requests are for
-    /// one of the deck's players, but don't say which.
-    private mutating func hasLoaded(_ player: Player) {
-        let own = ReadAhead.ownPort
-        last = last.filter {
-            $0.key.deck != player.deck || ($0.key.port != player.port && $0.key.port != own && player.port != own)
-        }
-    }
+    /// Reading an older track says nothing.
+    private mutating func hasLoaded(_ player: Player) { last[player] = nil }
 
     private static func name(_ lookup: Lookup) -> String {
         lookup.path.split(separator: "/").last.map(String.init) ?? lookup.path
