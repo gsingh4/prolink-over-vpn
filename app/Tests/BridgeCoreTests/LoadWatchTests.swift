@@ -157,6 +157,21 @@ final class LoadWatchTests: XCTestCase {
         }
     }
 
+    /// The deck may still use a late answer. Then nothing is left to warn about.
+    func testAnUnansweredLookupEndsWithALateAnswerToo() {
+        let folder = walk("Users"), others = walk("Users", port: 40001)
+        watch.fromDeck(NFSSample.lookup(100, in: folder, "Lost.wav"), now: 1) // Never answered.
+        watch.fromDeck(NFSSample.lookup(101, in: folder, "Slow"), now: 1.5)
+        watch.fromDeck(NFSSample.lookup(102, in: others, "Waiting.wav", port: 40001), now: 1.6) // Nor is this one.
+        watch.fromRekordbox(NFSSample.found(101, handle: 90), now: 5.6)
+        XCTAssertEqual(watch.failure(now: 5.7)?.name, "Slow")
+        watch.fromDeck(NFSSample.lookup(103, in: NFSSample.handle(90), "New.wav"), now: 5.8)
+        XCTAssertEqual(watch.failure(now: 5.9)?.name, "Waiting.wav")
+        watch.fromRekordbox(NFSSample.failed(102, 2, port: 40001), now: 6)
+        watch.fromDeck(NFSSample.read(104, walk("Users", "Other.wav", at: 6, port: 40001), port: 40001), now: 6.1)
+        XCTAssertNil(watch.failure(now: 6.2))
+    }
+
     /// Such as when a player asks for its next track before the last one is read.
     func testALaterLookupIsStillWaitedFor() {
         let folder = walk("Users")

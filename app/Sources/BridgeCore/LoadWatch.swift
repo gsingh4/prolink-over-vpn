@@ -105,6 +105,7 @@ struct LoadWatch {
                 hasLoaded(player, asked: lookup.since)
             } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
                 last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
+                stopWaiting(player, before: lookup.since)
             }
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
