@@ -5,14 +5,15 @@ import Foundation
 final class TrackStore {
     /// What tells one version of a file from another. rekordbox numbers files
     /// anew each time it starts, so its handles and numbers are no use here.
+    /// Another computer can have other audio with the same path, size and date.
     struct Key: Equatable {
         let size: Int
         fileprivate let name: String
 
-        init(path: String, _ identity: NFS.Identity) {
+        init(computer: String, path: String, _ identity: NFS.Identity) {
             size = identity.size
             // Accents can be written in two ways, and a playlist and a deck may differ.
-            let text = "\(path.precomposedStringWithCanonicalMapping)\n\(size)\n\(identity.modified)"
+            let text = "\(computer)\n\(path.precomposedStringWithCanonicalMapping)\n\(size)\n\(identity.modified)"
             name = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
         }
     }
