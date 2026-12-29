@@ -43,6 +43,33 @@ final class LinkMeterTests: XCTestCase {
         XCTAssertEqual(meter.loss(now: 20), 0)
     }
 
+    /// The gap they fill was counted earlier, and may be out of the window by now.
+    func testLateFramesDoNotHideLaterLoss() throws {
+        let cases: [(gap: UInt32, lost: [UInt32])] = [(3, [50]), (21, [50, 60, 70, 80, 90])]
+        for (gap, lost) in cases {
+            for start in [UInt32(1), UInt32.max - 60] { // The numbers can wrap around meanwhile.
+                setUp()
+                for number in [UInt32(1), gap] { meter.received(start &+ number, bytes: 1, now: 0) }
+                for number in UInt32(2) ... 130 where number != gap && !lost.contains(number) {
+                    meter.received(start &+ number, bytes: 1, now: 1)
+                }
+                for time in [2, 30, 31, 60] as [TimeInterval] {
+                    let expected = Double(lost.count) / Double(time > 30 ? 130 - gap : 130) // By then, only the later second counts.
+                    XCTAssertEqual(try XCTUnwrap(meter.loss(now: time)), expected, accuracy: 0.0001, "at \(time)")
+                }
+                XCTAssertEqual(meter.topSpeed(now: 31), 128 - lost.count) // Bytes count when they arrive.
+            }
+        }
+    }
+
+    /// Then it's not part of what is being counted any more.
+    func testAFrameThatIsMinutesLateChangesNothing() throws {
+        for number in 1 ... 10 where number != 5 { meter.received(UInt32(number), bytes: 1, now: 0) }
+        for number in 11 ... 210 where number != 100 { meter.received(UInt32(number), bytes: 1, now: 130) }
+        meter.received(5, bytes: 1, now: 131)
+        XCTAssertEqual(try XCTUnwrap(meter.loss(now: 132)), 0.005, accuracy: 0.0001)
+    }
+
     func testRepeatsDoNotHideLoss() throws {
         for number in 1 ... 200 where number % 10 != 0 {
             for _ in 0 ..< 2 { meter.received(UInt32(number), bytes: 1, now: Double(number) / 10) }
