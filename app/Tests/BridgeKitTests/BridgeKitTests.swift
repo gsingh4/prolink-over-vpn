@@ -5,7 +5,7 @@ import XCTest
 
 final class SummaryTests: XCTestCase {
     private func summary(_ status: BridgeStatus, _ role: Role = .decks) -> Summary {
-        Summary(phase: .running(status), role: role, peer: "studio-mac")
+        Summary(phase: .running(status), settings: BridgeSettings(role: role, names: ["1": "studio-mac"]))
     }
 
     func testLinkedNamesTheDeckAndComputer() {
@@ -37,7 +37,7 @@ final class SummaryTests: XCTestCase {
         func summary(_ first: BridgeStatus.Link, _ second: BridgeStatus.Link) -> Summary {
             let status = BridgeStatus(up: first.up || second.up, isBridgingGap: first.isBridgingGap || second.isBridgingGap,
                                       devices: [deck], links: [first, second])
-            return Summary(phase: .running(status), role: .decks, peer: "ann-mac", names: names)
+            return Summary(phase: .running(status), settings: BridgeSettings(role: .decks, names: names))
         }
         let ann = BridgeStatus.Link(ip: "1", up: true, rtt: 12, loss: 0)
         XCTAssertEqual(summary(ann, .init(ip: "2", up: true)).detail, "XDJ-XZ can play from ann-mac and ben-mac.")
@@ -92,7 +92,8 @@ final class SummaryTests: XCTestCase {
     func testDropoutInWords() {
         let full = BridgeStatus.Player(number: 1, track: 1, title: "A", fetched: 1)
         let summaries = [[], [full]].map {
-            Summary(phase: .running(BridgeStatus(up: false, isBridgingGap: true, players: $0)), role: .decks, peer: "studio-mac")
+            Summary(phase: .running(BridgeStatus(up: false, isBridgingGap: true, players: $0)),
+                    settings: BridgeSettings(role: .decks, names: ["1": "studio-mac"]))
         }
         XCTAssertEqual(summaries.map(\.title), ["Connection dropped", "Connection dropped"])
         XCTAssertEqual(summaries.map(\.detail), ["Reconnecting to studio-mac.",
@@ -860,6 +861,132 @@ final class BridgeTests: XCTestCase {
             XCTAssertTrue(text.contains("only starts the bridge"), text)
         }
         withExtendedLifetime(server) {}
+    }
+
+    // MARK: - What belongs to a connection
+
+    func testForgetsItsSettingsHoweverItEnds() {
+        let settings = BridgeSettings(role: .decks, peerIP: "100.64.0.1", names: ["100.64.0.1": "ann-mac"])
+        for result in [.cancelled, .failed("No.")] as [LaunchResult] {
+            var used: BridgeSettings?, bridge: Bridge!
+            bridge = Bridge { _, done in
+                used = bridge.settings
+                done(result)
+            }
+            bridge.connect(settings)
+            XCTAssertEqual(used, settings)
+            XCTAssertNil(bridge.settings)
+        }
+
+        let silent = Bridge(timeout: 0.1) { _, done in done(.started) }
+        silent.connect(settings)
+        wait(silent) { !$0.isActive }
+        XCTAssertNil(silent.settings)
+
+        var feed: StatusFeed?
+        let stopping = bridge {
+            feed = $0
+            $0.send(.status(BridgeStatus(up: false)))
+        }
+        stopping.connect(settings)
+        wait(stopping) { $0 == .running(BridgeStatus(up: false)) }
+        XCTAssertEqual(stopping.settings, settings)
+        feed = nil // The bridge stops by itself.
+        wait(stopping) { !$0.isActive }
+        XCTAssertNil(stopping.settings)
+        withExtendedLifetime(feed) {}
+    }
+
+    func testSendsThePlaylistOnceForEachConnection() {
+        let playlist = Playlist(name: "Saturday", tracks: [.init(path: "/a", name: "A")])
+        var received: [BridgeCommand] = [], feed: StatusFeed?
+        let bridge = bridge {
+            feed = $0
+            $0.onCommand = { command in DispatchQueue.main.async { received.append(command) } }
+            $0.whenAppCloses {}
+            $0.send(.status(BridgeStatus(up: false)))
+        }
+        func waitForCommands(_ count: Int) {
+            let deadline = Date().addingTimeInterval(10)
+            while received.count < count, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        bridge.prepare(playlist) // Before there is a connection.
+        for connection in 1 ... 2 {
+            bridge.connect(BridgeSettings(role: .decks, readsAhead: true))
+            wait(bridge) { $0 == .running(BridgeStatus(up: false)) }
+            feed?.send(.status(BridgeStatus(up: true)))
+            wait(bridge) { $0 == .running(BridgeStatus(up: true)) }
+            waitForCommands(connection)
+            XCTAssertEqual(received, Array(repeating: .prepare(["/a"]), count: connection))
+            if connection == 1 { bridge.disconnect() }
+        }
+        bridge.prepare(playlist) // Chosen again, such as after making room on the disk.
+        bridge.removePreparedTracks()
+        waitForCommands(4)
+        XCTAssertEqual(received.dropFirst(2), [.prepare(["/a"]), .removePrepared])
+        XCTAssertNil(bridge.playlist)
+        bridge.disconnect()
+    }
+
+    func testFollowsTheRouteOnlyWhileLinked() {
+        var feed: StatusFeed?
+        let asked = expectation(description: "asked"), answer = DispatchSemaphore(value: 0)
+        asked.expectedFulfillmentCount = 2
+        asked.assertForOverFulfill = false // It asks again every few seconds.
+        let bridge = Bridge(timeout: 10, findRoutes: { ips in
+            asked.fulfill()
+            if ips == ["2"] { answer.wait() }
+            return Dictionary(uniqueKeysWithValues: ips.map { ($0, .direct) })
+        }) { arguments, done in
+            feed = try! StatusFeed(path: arguments.last!)
+            feed!.send(.status(BridgeStatus(up: false)))
+            done(.started)
+        }
+        func waitForRoutes(_ routes: [String: Route]) {
+            let deadline = Date().addingTimeInterval(10)
+            while bridge.routes != routes, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertEqual(bridge.routes, routes)
+        }
+        bridge.connect(BridgeSettings(role: .decks))
+        wait(bridge) { $0 == .running(BridgeStatus(up: false)) }
+        feed?.send(.status(BridgeStatus(up: true, peer: "1")))
+        waitForRoutes(["1": .direct])
+        feed?.send(.status(BridgeStatus(up: true, links: [.init(ip: "1", up: false), .init(ip: "2", up: true)])))
+        waitForRoutes([:])
+        wait(for: [asked], timeout: 10)
+        bridge.disconnect()
+        answer.signal() // Too late.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(bridge.routes, [:])
+    }
+
+    func testIgnoresARouteFromAnEarlierConnection() {
+        var feed: StatusFeed?
+        let asked = expectation(description: "asked"), answer = DispatchSemaphore(value: 0), lock = NSLock()
+        var lookups = 0
+        let bridge = Bridge(timeout: 10, findRoutes: { _ in
+            let isFirst = lock.withLock { lookups += 1; return lookups == 1 }
+            guard isFirst else { return ["1": .direct] }
+            asked.fulfill()
+            answer.wait()
+            return ["1": .relayed]
+        }) { arguments, done in
+            feed = try! StatusFeed(path: arguments.last!)
+            feed!.send(.status(BridgeStatus(up: true, peer: "1")))
+            done(.started)
+        }
+        bridge.connect(BridgeSettings(role: .decks))
+        wait(for: [asked], timeout: 10)
+        bridge.disconnect()
+        bridge.connect(BridgeSettings(role: .decks)) // To the same computer.
+        let deadline = Date().addingTimeInterval(10)
+        while bridge.routes.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(bridge.routes, ["1": .direct])
+        answer.signal() // Too late.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(bridge.routes, ["1": .direct])
+        bridge.disconnect()
+        withExtendedLifetime(feed) {}
     }
 
     func testShowsWhyItCannotConnect() {

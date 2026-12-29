@@ -27,24 +27,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
     @Published private(set) var loginItemError: String?
-    /// The computers at the other end while their links are up, and how Tailscale reaches them.
-    private var linkedIPs: [String] = []
-    private var routes: [String: Route] = [:]
-    private var routeTimer: Timer?
-    private var linkChanges: AnyCancellable?
-    /// What the running bridge was started with.
-    @Published private(set) var usedSettings: BridgeSettings?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
-         routes: [String: Route] = [:], history: SetHistory = SetHistory(file: nil), playlist: Playlist? = nil) {
+         history: SetHistory = SetHistory(file: nil)) {
         self.bridge = bridge
         self.history = history
-        self.playlist = playlist
         self.defaults = defaults
         readsAhead = defaults.bool(forKey: "readsAhead")
         self.peers = peers
         self.ports = ports
-        self.routes = routes
         role = defaults.string(forKey: "role").flatMap(Role.init)
         peerID = defaults.string(forKey: "peerID")
         otherPeerID = defaults.string(forKey: "otherPeerID")
@@ -55,50 +46,33 @@ final class AppModel: ObservableObject {
         if let id = otherPeerID, !self.peers.contains(where: { $0.id == id }), let ip = defaults.string(forKey: "otherPeerIP") {
             self.peers.append(Peer(id: id, name: defaults.string(forKey: "otherPeerName") ?? id, ip: ip, online: false))
         }
-        bridge.onStatus = { [weak self] in
-            self?.history.update($0, role: self?.usedSettings?.role)
-            self?.sendPlaylist()
-        }
+        bridge.onStatus = { [weak self] in self?.history.update($0, role: self?.bridge.settings?.role) }
         bridgeChanges = bridge.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        linkChanges = bridge.$phase.dropFirst().map { phase -> [String] in
-            guard case .running(let status) = phase, status.up else { return [] }
-            return status.links.isEmpty ? [status.peer].compactMap { $0 } : status.links.filter(\.up).map(\.ip)
-        }.removeDuplicates().sink { [weak self] in self?.follow($0) }
-    }
-
-    private func follow(_ ips: [String]) {
-        linkedIPs = ips
-        routes = routes.filter { ips.contains($0.key) }
-        routeTimer?.invalidate()
-        guard !ips.isEmpty else { return }
-        findRoute()
-        routeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.findRoute() }
     }
 
     var peer: Peer? { peers.first { $0.id == peerID } }
     var otherPeer: Peer? { peers.first { $0.id == otherPeerID } }
 
-    /// The rekordbox computers by address, if there are two.
-    private var names: [String: String] {
-        guard let peer, let otherPeer, role == .decks else { return [:] }
-        return [peer.ip: peer.name, otherPeer.ip: otherPeer.name]
-    }
-
-    /// The settings to connect with, or nil until the user has made their choices.
+    /// The choices for the next connection, or nil until the user has made them.
     var settings: BridgeSettings? {
         switch role {
         case .none: return nil
         case .rekordbox: return BridgeSettings(role: .rekordbox)
-        case .decks: return peer.map { BridgeSettings(role: .decks, peerIP: $0.ip, otherIP: otherPeer?.ip, port: port, readsAhead: readsAhead) }
+        case .decks:
+            guard let peer else { return nil }
+            let names = Dictionary([peer, otherPeer].compactMap { $0 }.map { ($0.ip, $0.name) }) { name, _ in name }
+            return BridgeSettings(role: .decks, peerIP: peer.ip, otherIP: otherPeer?.ip, names: names, port: port, readsAhead: readsAhead)
         }
     }
+
+    /// What the app shows is about these: the connection's settings while there is one, and otherwise the choices.
+    var shownSettings: BridgeSettings? { bridge.settings ?? settings }
 
     var phase: Phase {
         bridge.phase == .off && settings == nil ? .needsSetup : bridge.phase
     }
 
-    var summary: Summary { Summary(phase: phase, role: usedSettings?.role ?? role, peer: peer?.name, names: names,
-                                         asksPassword: bridge.asksPassword) }
+    var summary: Summary { Summary(phase: phase, settings: shownSettings, asksPassword: bridge.asksPassword) }
 
     var devices: [BridgeStatus.Device] {
         if case .running(let status) = phase { return status.devices.sorted { $0.name < $1.name } }
@@ -118,46 +92,25 @@ final class AppModel: ObservableObject {
     }
 
     /// Whether the running bridge can prepare tracks, or the next one will.
-    var preparesTracks: Bool { usedSettings?.readsAhead ?? readsAhead }
-
-    /// The playlist to have ready before a set.
-    @Published private(set) var playlist: Playlist?
-    private var hasSentPlaylist = false
+    var preparesTracks: Bool { shownSettings?.readsAhead ?? readsAhead }
 
     var missingTracks: [String] {
         let missing = Set(status?.preparation?.missing ?? [])
-        return playlist?.tracks.filter { missing.contains($0.path) }.map(\.name) ?? []
-    }
-
-    func prepare(_ playlist: Playlist?) {
-        self.playlist = playlist
-        hasSentPlaylist = false
-        if playlist == nil { bridge.send(.prepare([])) } else if status != nil { sendPlaylist() }
-    }
-
-    func removePreparedTracks() {
-        playlist = nil
-        bridge.send(.removePrepared)
-    }
-
-    /// Once for each connection.
-    private func sendPlaylist() {
-        guard let playlist, !hasSentPlaylist else { return }
-        hasSentPlaylist = true
-        bridge.send(playlist.command)
+        return bridge.playlist?.tracks.filter { missing.contains($0.path) }.map(\.name) ?? []
     }
 
     /// How the link is doing, while there is one.
     var link: LinkQuality? {
         guard case .running(let status) = phase, status.up else { return nil }
-        if !status.links.isEmpty { return LinkQuality(status.links, names: names, routes: routes) }
-        return LinkQuality(status, route: status.peer.flatMap { routes[$0] })
+        if !status.links.isEmpty { return LinkQuality(status.links, names: shownSettings?.names ?? [:], routes: bridge.routes) }
+        return LinkQuality(status, route: status.peer.flatMap { bridge.routes[$0] })
     }
 
-    var needsReconnect: Bool { phase.isActive && usedSettings != nil && settings != usedSettings }
+    /// Whether the choices would start the bridge differently. A computer's new name doesn't.
+    var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settings?.arguments() } ?? false }
 
     /// Changes how the bridge starts. Nil in the gallery.
-    var launcher: AdminLauncher? { didSet { findHelper() } }
+    var launcher: HelperInstaller? { didSet { findHelper() } }
     @Published private(set) var helperState = Helper.State.missing
     @Published private(set) var isChangingHelper = false
     @Published private(set) var helperError: String?
@@ -184,45 +137,28 @@ final class AppModel: ObservableObject {
     }
 
     func connect() {
-        guard !phase.isActive, !isChangingHelper else { return }
+        guard !phase.isActive, !isChangingHelper, let settings else { return }
         findHelper()
         // After an update of the app, the helper needs one too. That takes a password once.
-        guard helperState == .outdated else { return start() }
+        // The choices can change meanwhile, but this connection is for the ones from now.
+        guard helperState == .outdated else { return start(settings) }
         setHelper(installed: true) { [weak self] in
             switch $0 {
-            case .started: self?.start()
+            case .started: self?.start(settings)
             case .cancelled: break
             case .failed(let message): self?.bridge.fail("Can't update what connects without a password. \(message)")
             }
         }
     }
 
-    private func start() {
-        guard let settings else { return }
-        usedSettings = settings
-        hasSentPlaylist = false
+    private func start(_ settings: BridgeSettings) {
         history.start()
         bridge.connect(settings)
-    }
-
-    /// Asks Tailscale here, because it may not answer the bridge, which runs as root.
-    private func findRoute() {
-        let ips = linkedIPs
-        guard !ips.isEmpty else { return }
-        DispatchQueue.global(qos: .utility).async {
-            let tailscale = Tailscale.current(), routes = Dictionary(ips.map { ($0, tailscale?.route(to: $0)) }) { $1 }.compactMapValues { $0 }
-            DispatchQueue.main.async {
-                guard ips == self.linkedIPs, routes != self.routes else { return } // They may have changed meanwhile.
-                self.objectWillChange.send()
-                self.routes = routes
-            }
-        }
     }
 
     func disconnect() {
         bridge.disconnect()
         history.save()
-        usedSettings = nil
     }
 
     /// Looks up computers and ports, trying again for a while if Tailscale is
@@ -239,7 +175,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
+    func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
         tailscaleIsOff = tailscale?.isRunning != true
         self.ports = ports
         guard var found = tailscale?.peers, !found.isEmpty else { return }

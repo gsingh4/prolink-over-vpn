@@ -78,6 +78,12 @@ public struct Tailscale: Equatable {
     /// How Tailscale reaches the computer with this address.
     public func route(to ip: String) -> Route? { peers.first { $0.ip == ip }?.route }
 
+    /// How Tailscale reaches these computers now. Leaves out those it hasn't reached lately.
+    public static func routes(to ips: [String]) -> [String: Route] {
+        let tailscale = current()
+        return Dictionary(ips.map { ($0, tailscale?.route(to: $0)) }) { $1 }.compactMapValues { $0 }
+    }
+
     /// The computer whose full or short name matches.
     static func find(_ wanted: String, in peers: [Peer]) throws -> Peer {
         func plain(_ name: String) -> String { name.lowercased().trimmingCharacters(in: ["."]) }
