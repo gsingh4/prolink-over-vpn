@@ -115,8 +115,10 @@ public final class SetHistory: ObservableObject {
         let passed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 2) } ?? 0
         lastUpdate = now
         // Without a connection there are no players to see, but they may well play on. During a
-        // dropout, only the computer with the decks still sees them. The other one repeats what it knew.
-        if status.up || status.isBridgingGap && role != .rekordbox { update(status.players, passed, now) }
+        // dropout, only the computer with the decks still sees them. The other one repeats what it
+        // knew, and starts that before the link counts as down.
+        let seesPlayers = role == .rekordbox ? status.up && !status.isRepeating : status.up || status.isBridgingGap
+        if seesPlayers { update(status.players, passed, now) }
         if isDirty, now.timeIntervalSince(lastSave) >= 30 { save(at: now) }
     }
 

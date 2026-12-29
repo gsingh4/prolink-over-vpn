@@ -137,9 +137,28 @@ final class SetHistoryTests: XCTestCase {
             let player = BridgeStatus.Player(number: 1, track: 1, title: "A", isPlaying: true, isOnAir: true)
             for second in 0 ..< 60 {
                 now += 1
-                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, players: [player]), role: role, at: now)
+                history.update(BridgeStatus(up: second < 10, isBridgingGap: second >= 10, isRepeating: second >= 10, players: [player]),
+                               role: role, at: now)
             }
             XCTAssertEqual(history.entries.count, count)
+        }
+    }
+
+    /// Repeating starts before the link counts as down, so the same goes for those seconds.
+    func testTheFirstSecondsOfADropoutDoNotCountEither() {
+        for (role, count) in [(Role.rekordbox, 0), (.decks, 1)] {
+            history = SetHistory(file: nil)
+            for second in 0 ..< 35 { // Heard for 27 s before the link dropped.
+                now += 1
+                history.update(BridgeStatus(up: second < 32, isBridgingGap: second >= 32, isRepeating: second >= 28,
+                                            players: [player(1, 1)]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, count)
+            for _ in 0 ..< 5 { // Back again, and still playing.
+                now += 1
+                history.update(BridgeStatus(up: true, players: [player(1, 1)]), role: role, at: now)
+            }
+            XCTAssertEqual(history.entries.count, 1)
         }
     }
 

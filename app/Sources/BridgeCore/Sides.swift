@@ -138,8 +138,9 @@ public class BridgeSide {
     func status() -> BridgeStatus {
         let up = tunnel?.isUp ?? false, link = up ? tunnel : nil, now = clock()
         let isBridgingGap = !up && standIn.isActive
-        return BridgeStatus(up: up, waiting: waiting != nil, isBridgingGap: isBridgingGap, rtt: link?.roundTrip, loss: link?.meter.loss(now: now),
-                            speed: link?.meter.speed(now: now), peer: link?.peer.map { "\($0.ip)" }, devices: present(),
+        return BridgeStatus(up: up, waiting: waiting != nil, isBridgingGap: isBridgingGap, isRepeating: standIn.isActive,
+                            rtt: link?.roundTrip, loss: link?.meter.loss(now: now), speed: link?.meter.speed(now: now),
+                            peer: link?.peer.map { "\($0.ip)" }, devices: present(),
                             players: up || isBridgingGap ? loadedPlayers() : [],
                             preparation: preparation(),
                             problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
