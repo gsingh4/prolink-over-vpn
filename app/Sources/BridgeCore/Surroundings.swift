@@ -26,7 +26,7 @@ struct Surroundings {
     var hostMACs: () -> Set<MAC> = LocalAddress.hostMACs
     var addresses: () -> [LocalAddress] = LocalAddress.all
 
-    /// Where prepared tracks are kept.
+    /// Where tracks are kept.
     var trackStore: () -> TrackStore = { TrackStore() }
 
     /// How long to wait before trying again when something isn't ready.

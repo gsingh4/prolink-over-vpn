@@ -1,8 +1,14 @@
 import CryptoKit
 import Foundation
 
-/// Keeps prepared tracks on disk, so a set doesn't depend on the link.
+/// Keeps tracks on disk, so that they load from here next time, and a set
+/// doesn't depend on the link.
 final class TrackStore {
+    /// Why a track is here. Tracks that only played make way for prepared ones, never the other way around.
+    enum Kind: String, CaseIterable {
+        case prepared = "track", played
+    }
+
     /// What tells one version of a file from another. rekordbox numbers files
     /// anew each time it starts, so its handles and numbers are no use here.
     /// Another computer can have other audio with the same path, size and date.
@@ -56,13 +62,13 @@ final class TrackStore {
         private let lock: NSLock
         private var isSaving = false, saved: Bool? // Under `lock`.
 
-        fileprivate init(_ key: Key, in folder: URL, queue: DispatchQueue?, lock: NSLock) throws {
+        fileprivate init(_ key: Key, as kind: Kind, in folder: URL, queue: DispatchQueue?, lock: NSLock) throws {
             self.key = key
             self.lock = lock
             self.queue = queue
             here = Array(repeating: false, count: (key.size + ReadAhead.blockSize - 1) / ReadAhead.blockSize)
             url = folder.appendingPathComponent("\(key.name)-\(UInt32.random(in: 0 ... .max)).\(TrackStore.unfinished)")
-            target = folder.appendingPathComponent(key.name + TrackStore.suffix)
+            target = TrackStore.url(key, kind, in: folder)
             descriptor = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
             if descriptor < 0 { throw TrackStore.failure() }
         }
@@ -138,7 +144,7 @@ final class TrackStore {
 
     /// Only root can open this folder, so other apps can't swap a track.
     static let folder = URL(fileURLWithPath: "/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks")
-    private static let suffix = ".track", unfinished = "part"
+    private static let unfinished = "part"
 
     let folder: URL
     var capacity = 20 << 30
@@ -148,6 +154,8 @@ final class TrackStore {
     var queue: DispatchQueue? = DispatchQueue(label: "prolink-bridge.tracks")
     /// Bytes free on a folder's disk, or nil if it doesn't say.
     var freeSpace: (URL) -> Int? = { folder in
+        var folder = folder
+        folder.removeAllCachedResourceValues() // Without a run loop, it would give the first answer forever.
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
         guard let space = try? folder.resourceValues(forKeys: keys) else { return nil }
         return [space.volumeAvailableCapacityForImportantUsage.map { Int($0) }, space.volumeAvailableCapacity]
@@ -158,42 +166,63 @@ final class TrackStore {
 
     init(folder: URL = TrackStore.folder) { self.folder = folder }
 
-    func track(_ key: Key) -> Track? {
-        let url = folder.appendingPathComponent(key.name + Self.suffix)
-        guard let track = Track(url, size: key.size) else { return nil }
-        utimes(url.path, nil) // So that the oldest can go first.
-        return track
+    private static func url(_ key: Key, _ kind: Kind, in folder: URL) -> URL {
+        folder.appendingPathComponent(key.name).appendingPathExtension(kind.rawValue)
     }
 
-    /// Older tracks make way, but not those used since `start`.
-    func writer(_ key: Key, keeping start: Date) throws -> Writer {
+    func track(_ key: Key) -> Track? {
+        for kind in Kind.allCases {
+            let url = Self.url(key, kind, in: folder)
+            guard let track = Track(url, size: key.size) else { continue }
+            utimes(url.path, nil) // So that the oldest can go first.
+            return track
+        }
+        return nil
+    }
+
+    /// Makes a track that is here count as prepared. False if it's gone.
+    func keep(_ key: Key) -> Bool {
+        let prepared = Self.url(key, .prepared, in: folder)
+        rename(Self.url(key, .played, in: folder).path, prepared.path)
+        return utimes(prepared.path, nil) == 0 // Or a later track on the same list could push it out.
+    }
+
+    /// Older tracks make way, but not prepared ones used since `start`, and none of those for one that only played.
+    func writer(_ key: Key, as kind: Kind = .prepared, keeping start: Date = .distantPast) throws -> Writer {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         guard FileManager.default.fileExists(atPath: folder.path) else { throw Failure.diskError }
-        guard makeRoom(for: key.size, keeping: start) else { throw Failure.noRoom }
         guard let free = freeSpace(folder) else { throw Failure.diskError }
-        guard free >= key.size + reserve else { throw Failure.noRoom }
-        return try Writer(key, in: folder, queue: queue, lock: lock)
+        guard makeRoom(for: key.size, as: kind, keeping: start, free: free) else { throw Failure.noRoom }
+        return try Writer(key, as: kind, in: folder, queue: queue, lock: lock)
     }
 
     func removeAll() { lock.withLock { try? FileManager.default.removeItem(at: folder) } }
 
-    private func makeRoom(for size: Int, keeping start: Date) -> Bool {
+    private func makeRoom(for size: Int, as kind: Kind, keeping start: Date, free: Int) -> Bool {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
         if !hasCleanedUp { // Left over from a bridge that was cut off.
             for file in files where file.pathExtension == Self.unfinished { try? FileManager.default.removeItem(at: file) }
             hasCleanedUp = true
         }
-        var tracks = files.compactMap { url -> (url: URL, size: Int, used: Date)? in
-            guard url.lastPathComponent.hasSuffix(Self.suffix),
+        let tracks = files.compactMap { url -> (url: URL, kind: Kind, size: Int, used: Date)? in
+            guard let kind = Kind(rawValue: url.pathExtension),
                   let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
-            return (url, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
-        }.sorted { $0.used > $1.used }
-        var total = tracks.reduce(0) { $0 + $1.size }
-        while total + size > capacity, let oldest = tracks.popLast(), oldest.used < start {
-            if (try? FileManager.default.removeItem(at: oldest.url)) != nil { total -= oldest.size }
+            return (url, kind, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
+        }.sorted { $0.used < $1.used }
+        var total = tracks.reduce(0) { $0 + $1.size }, free = free, leaving: [URL] = []
+        for track in tracks where track.kind == .played && (total + size > capacity || free < size + reserve) {
+            leaving.append(track.url)
+            (total, free) = (total - track.size, free + track.size)
         }
-        return total + size <= capacity
+        guard free >= size + reserve else { return false } // Prepared tracks don't make way for other things on the disk.
+        for track in tracks where track.kind == .prepared && kind == .prepared && track.used < start && total + size > capacity {
+            leaving.append(track.url)
+            total -= track.size
+        }
+        guard total + size <= capacity else { return false }
+        for url in leaving { try? FileManager.default.removeItem(at: url) }
+        return true
     }
 }
