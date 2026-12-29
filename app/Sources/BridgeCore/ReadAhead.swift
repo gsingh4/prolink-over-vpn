@@ -84,6 +84,9 @@ final class ReadAhead {
     var isReachable: (IPv4) -> Bool = { _ in true }
     /// How many rekordbox computers there are, whether or not we've seen them yet.
     var computers: () -> Int = { 1 }
+    /// What to call the computer with this network card. It has to stay the same
+    /// for as long as prepared tracks are kept.
+    var computer: (MAC) -> String = { "\($0)" }
     /// When a rekordbox last left a lookup for the plan unanswered.
     private var unanswered: [IPv4: TimeInterval] = [:]
     /// How long the plan waits for one computer before it carries on with another.
@@ -285,7 +288,7 @@ final class ReadAhead {
         files[id] = file
         file.place = Place(server: server, parent: search.parent, name: name)
         if !search.isForPlan { remember(search.location, id) }
-        let key = TrackStore.Key(path: search.location.path, reply.identity)
+        let key = TrackStore.Key(computer: computer(search.route.server), path: search.location.path, reply.identity)
         if file.stored == nil, let stored = store?.track(key) {
             (file.identity, file.attributes) = (reply.identity, reply.attributes)
             use(stored, for: id, file)

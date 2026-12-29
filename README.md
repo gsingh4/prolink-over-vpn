@@ -134,6 +134,8 @@ decks, pick the other one as **Second rekordbox computer** in Settings, or add
   and the other computer stays visible for a minute if the link drops.
 - To prepare a playlist from both, load a track from each on a deck first. A track only
   counts as missing once both have been asked.
+- A prepared track only plays for the computer it came from, even if the other one has
+  the same file.
 
 It works in tests with simulated decks, but hasn't been tried with real ones.
 

@@ -814,7 +814,7 @@ final class ReadAheadTests: XCTestCase {
     func testDamagedTrackDoesNotCount() throws {
         let store = newStore(), song = track(1, size: 20_000)
         let identity = NFS.ReadReply(NFS.readReply(1, attributes: song.attributes, Bytes(song.content[..<8192])))!.identity
-        let key = TrackStore.Key(path: "/A", identity)
+        let key = TrackStore.Key(computer: "A", path: "/A", identity)
         func openFiles() -> Int { (0 ..< 1024).filter { fcntl($0, F_GETFD) >= 0 }.count }
         do {
             let writer = try store.writer(key, keeping: Date())
@@ -839,7 +839,7 @@ final class ReadAheadTests: XCTestCase {
         let store = newStore(), queue = DispatchQueue(label: "disk"), song = track(1, size: 100)
         store.queue = queue
         let identity = NFS.ReadReply(NFS.readReply(1, attributes: song.attributes, song.content))!.identity
-        let writer = try store.writer(TrackStore.Key(path: "/A", identity), keeping: Date())
+        let writer = try store.writer(TrackStore.Key(computer: "A", path: "/A", identity), keeping: Date())
         try writer.write(song.content, block: 0)
         queue.suspend()
         XCTAssertEqual(writer.finish(), .saving)

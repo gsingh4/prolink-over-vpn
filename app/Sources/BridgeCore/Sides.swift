@@ -480,6 +480,8 @@ public final class DecksSide: BridgeSide {
         }
         self.readAhead?.isReachable = { [weak self] in self?.isReachable($0) ?? false }
         self.readAhead?.computers = { [weak self] in max(self?.links.count ?? 1, 1) }
+        // Its network card's address comes from its name, which can change, or be another computer's next time.
+        self.readAhead?.computer = { [weak self] mac in (self?.owners[mac]?.link.tunnel.peer?.ip).map { "\($0)" } ?? "\(mac)" }
         routerAnswers = { [weak self] in self?.probeForRouter() ?? true }
     }
 
