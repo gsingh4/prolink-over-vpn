@@ -521,6 +521,14 @@ final class TwoComputersTests: LoopbackTestCase {
         XCTAssertEqual(computer(renamed), names[0])
     }
 
+    func testAComputerWithoutAnAddressIsToldApartByItsNetworkCard() throws {
+        let side = DecksSide(to: "", readAhead: true)
+        side.port = FakePort()
+        side.links = try (0 ..< 2).map { _ in .init(try Tunnel(bind: loopback)) }
+        for index in 0 ..< 2 { side.fromTunnel(hello(index), side.links[index]) }
+        XCTAssertEqual(macs.map(try XCTUnwrap(side.conversation.readAhead).computer), macs.map { "\($0)" })
+    }
+
     /// Both have a file with the same path, size and date, but with other audio in it.
     func testPreparedTracksStayWithTheirComputer() throws {
         let audio = (0 ..< 2).map { Bytes(repeating: UInt8($0), count: 100) }

@@ -471,7 +471,9 @@ public final class DecksSide: BridgeSide {
             self?.send(frame)
         }
         // Its network card's address comes from its name, which can change, or be another computer's next time.
-        conversation.computer = { [weak self] mac in self?.owners[mac]?.link.ip ?? "\(mac)" }
+        conversation.computer = { [weak self] mac in
+            (self?.owners[mac]?.link.tunnel.peer?.ip).map { "\($0)" } ?? "\(mac)"
+        }
         routerAnswers = { [weak self] in self?.probeForRouter() ?? true }
     }
 
