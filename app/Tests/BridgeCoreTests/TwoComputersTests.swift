@@ -332,12 +332,12 @@ final class TwoComputersTests: LoopbackTestCase {
         var unreadable: Set<Int> = []
         /// Files that no reads are answered for, and those that can't be read.
         var silent: Set<String> = [], refused: Set<String> = []
-        /// How often each name was looked for.
-        private(set) var lookups: [String: Int] = [:]
+        /// How often each computer was asked for each name.
+        private(set) var lookups: [[String: Int]]
         private var sent: [Bytes] = [], time: TimeInterval = 0, sequence: [Int: UInt32] = [:]
 
         init(_ addresses: [IPv4], _ folder: URL, _ files: [[String]]) {
-            (self.addresses, self.files) = (addresses, files)
+            (self.addresses, self.files, lookups) = (addresses, files, addresses.map { _ in [:] })
             readAhead.store = TrackStore(folder: folder)
             readAhead.store?.reserve = 0
             readAhead.store?.queue = nil // The disk is real, so it can't keep up with a made-up clock.
@@ -386,7 +386,7 @@ final class TwoComputersTests: LoopbackTestCase {
             let reply: Bytes
             switch call.kind {
             case .lookup(_, let name, _):
-                lookups[name, default: 0] += 1
+                lookups[index][name, default: 0] += 1
                 let start = [call.transaction, 1, 0, 0, 0, 0].flatMap { Bytes($0) }
                 let handle = name == "Music" ? 1 : files[index].firstIndex(of: name).map { UInt8(10 + $0) }
                 var attributes = Self.attributes
@@ -514,12 +514,12 @@ final class TwoComputersTests: LoopbackTestCase {
             both.run(2)
             if isFound { both.silent = ["a"] } else { both.closed = [0] }
             both.readAhead.prepare(["/Music/a"])
-            both.run(0.2)
+            both.run(0.4) // Either may be asked first.
             both.restart(1)
             (both.silent, both.closed) = ([], [])
             both.run(5)
             XCTAssertEqual(both.readAhead.preparation, .init(total: 1, ready: 1))
-            XCTAssertEqual(both.lookups["a"], 1)
+            XCTAssertEqual(both.lookups[0]["a"], 1)
         }
     }
 
@@ -531,11 +531,12 @@ final class TwoComputersTests: LoopbackTestCase {
         both.run(2)
         both.silent = ["old", "new"]
         both.readAhead.prepare(["/Music/old"])
-        both.run(0.2)
+        both.run(0.4) // Either may be asked first.
+        XCTAssertEqual(both.lookups[0]["old"], 1)
         both.restart(1)
         both.readAhead.prepare(["/Music/new"])
-        both.run(0.2)
-        XCTAssertEqual(both.lookups["new"], 1)
+        both.run(0.4)
+        XCTAssertEqual(both.lookups[0]["new"], 1)
         (both.silent, both.refused) = (["new"], ["old"])
         both.run(5)
         both.silent = []
