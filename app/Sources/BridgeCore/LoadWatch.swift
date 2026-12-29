@@ -35,6 +35,9 @@ struct LoadWatch {
     private struct Player: Hashable {
         let deck: IPv4
         let port: UInt16
+        /// Whether this is really the bridge, which looks for tracks before a deck opens them, if it ever does. That
+        /// only shows what the folders are called: when a deck opens a track, it asks rekordbox for the file itself.
+        var isBridge: Bool { port == ReadAhead.ownPort }
     }
 
     private struct Problem {
@@ -67,7 +70,7 @@ struct LoadWatch {
         switch call.kind {
         case .mount: // rekordbox may have restarted, so its handles may mean something else now.
             (waiting, paths, found, last) = ([:], [:], [:], [:])
-        case .lookup(let sent, let name):
+        case .lookup(let sent, let name, _):
             let parent = given(sent)
             if last[player]?.answer == parent { last[player] = nil } // It was just in time.
             let path = (paths[parent] ?? "") + "/" + Self.readable(name)
@@ -99,6 +102,7 @@ struct LoadWatch {
             guard let reply = NFS.LookupReply(udp.payload) else { return }
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
+            guard !player.isBridge else { return waiting[caller] = nil }
             found[player, default: [:]][reply.handle] = lookup.since
             if reply.isFile, !isSlow(lookup, now) || now - lookup.since < Self.deckPatience {
                 // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
@@ -107,6 +111,8 @@ struct LoadWatch {
                 last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
                 stopWaiting(player, before: lookup.since)
             }
+        } else if player.isBridge {
+            // If a deck wants it too, it hears that from rekordbox as well.
         } else if status == NFS.notFound {
             let parts = lookup.path.split(separator: "/")
             let isDrive = parts.count == 2 && parts[0] == "Volumes"
@@ -122,7 +128,7 @@ struct LoadWatch {
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
         last = last.filter { now - $0.value.since < Self.memory }
-        let slow = waiting.values.filter { isSlow($0, now) }
+        let slow = waiting.filter { $0.key.port != ReadAhead.ownPort && isSlow($0.value, now) }.values
             .map { Problem(failure: Self.blocked($0), since: $0.since + Self.patience + roundTrip) }
         return (slow + last.values).max { $0.since < $1.since }?.failure
     }
@@ -130,22 +136,16 @@ struct LoadWatch {
     private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool { now - lookup.since >= Self.patience + roundTrip }
 
     /// The player found its track, or reads one that it had just looked up.
-    /// Reading an older track says nothing. The bridge's own requests are for
-    /// one of the deck's players, but don't say which.
+    /// Reading an older track says nothing.
     private mutating func hasLoaded(_ player: Player, asked: TimeInterval) {
         stopWaiting(player, before: asked)
-        let own = ReadAhead.ownPort
-        last = last.filter {
-            $0.key.deck != player.deck || ($0.key.port != player.port && $0.key.port != own && player.port != own)
-        }
+        last[player] = nil
     }
 
     /// A player looks up one thing at a time. So once it got an answer about a track, it has given
-    /// up on what it asked before that. The bridge's own lookups for it don't matter any more either.
+    /// up on what it asked before that.
     private mutating func stopWaiting(_ player: Player, before asked: TimeInterval) {
-        waiting = waiting.filter {
-            $0.value.since >= asked || $0.key.deck != player.deck || ($0.key.port != player.port && $0.key.port != ReadAhead.ownPort)
-        }
+        waiting = waiting.filter { $0.value.since >= asked || $0.key.deck != player.deck || $0.key.port != player.port }
     }
 
     private static func name(_ lookup: Lookup) -> String {

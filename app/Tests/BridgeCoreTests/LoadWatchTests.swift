@@ -263,11 +263,32 @@ final class LoadWatchTests: XCTestCase {
         XCTAssertEqual(readsAtRekordbox, 1) // The second time, it was here already.
     }
 
-    /// The bridge's own lookups don't say which player they're for.
-    func testTrackThatTheBridgeFindsClearsIt() {
+    /// It looks for tracks that no deck may ever open, and doesn't say which player they're for.
+    func testTracksThatTheBridgeFindsChangeNothing() {
         fail(walk("Volumes"), "Music SSD")
-        walk("Users", "New.wav", at: 1, port: ReadAhead.ownPort)
-        XCTAssertNil(watch.failure(now: 1))
+        let track = walk("Users", "New.wav", at: 1, port: ReadAhead.ownPort)
+        XCTAssertEqual(watch.failure(now: 1)?.name, "Music SSD")
+        watch.fromDeck(NFSSample.read(200, track, port: ReadAhead.ownPort), now: 2)
+        XCTAssertEqual(watch.failure(now: 2)?.name, "Music SSD")
+        // The deck asks for the file itself when it opens it, but read-ahead answers for the folder.
+        watch.fromDeck(NFSSample.lookup(201, in: NFSSample.handle(number - 1), "New.wav"), now: 3)
+        watch.fromRekordbox(NFSSample.found(201, handle: number, isFile: true), now: 3.1)
+        XCTAssertNil(watch.failure(now: 4))
+    }
+
+    /// If a deck wants it too, it asks for itself.
+    func testTracksThatTheBridgeCannotFindAreNotFailedLoads() {
+        let own = ReadAhead.ownPort, volumes = walk("Volumes", port: own)
+        for status in [UInt32(2), 13] {
+            fail(volumes, "Music SSD", status, port: own)
+            XCTAssertNil(watch.failure(now: 1), "\(status)")
+        }
+        watch.fromDeck(NFSSample.lookup(200, in: volumes, "Music SSD", port: own), now: 1)
+        XCTAssertNil(watch.failure(now: 10)) // Not answered yet.
+        watch.fromRekordbox(NFSSample.found(200, handle: 90, port: own), now: 11)
+        XCTAssertNil(watch.failure(now: 11)) // Late.
+        fail(volumes, "Other SSD", at: 12) // A deck, in a folder that only the bridge has looked up.
+        XCTAssertEqual(watch.failure(now: 13), .init(reason: .missingDrive, name: "Other SSD"))
     }
 
     /// The deck may have given up on a track that took too long to find.
@@ -392,7 +413,7 @@ final class LoadWatchTests: XCTestCase {
         for (time, frame) in try Recording.frames() {
             watch.fromDeck(frame, now: time)
             watch.fromRekordbox(frame, now: time)
-            if let udp = UDPPacket(frame), case .lookup(let parent, let text)? = NFS.Call(udp.payload)?.kind {
+            if let udp = UDPPacket(frame), case .lookup(let parent, let text, _)? = NFS.Call(udp.payload)?.kind {
                 (status, asked, folder, name) = (nil, time, parent, text)
             }
             if let udp = UDPPacket(frame), udp.sourcePort == NFS.port {
@@ -440,7 +461,7 @@ final class LoadWatchTests: XCTestCase {
             case .read(let handle, _, _, _)?:
                 reads += 1
                 XCTAssertTrue(given.contains(handle))
-            case .lookup(let parent, _)?:
+            case .lookup(let parent, _, _)?:
                 if given.contains(parent) { folders += 1 } else { // The top, which comes from mounting.
                     XCTAssertFalse(given.contains { $0.prefix(12) == parent.prefix(12) })
                 }
