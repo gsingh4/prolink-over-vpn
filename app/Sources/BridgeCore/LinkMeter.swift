@@ -20,7 +20,11 @@ struct LinkMeter {
 
     private struct Second {
         let time: Int
-        var expected = 0, arrived = 0, sentBytes = 0, receivedBytes = 0
+        /// How many numbers were first expected in it, and how many of those arrived by now.
+        var expected = 0, arrived = 0
+        /// The last of them. They have no gaps.
+        var highest: UInt32 = 0
+        var sentBytes = 0, receivedBytes = 0
         var bytes: Int { max(sentBytes, receivedBytes) } // Tracks only go one way.
     }
 
@@ -39,6 +43,7 @@ struct LinkMeter {
             let step = Self.steps(from: known.highest, to: number)
             if step > 0 { // However many are missing in between, they got lost.
                 seconds[index].expected += step
+                seconds[index].highest = number
                 numbers!.highest = number
                 old = []
             } else if step <= -Self.latest || Self.steps(from: known.first, to: number) < 0 || seen.contains(number) {
@@ -51,9 +56,13 @@ struct LinkMeter {
         if numbers == nil {
             numbers = (number, number)
             seconds[index].expected += 1
+            seconds[index].highest = number
         }
         seen.insert(number)
-        seconds[index].arrived += 1
+        // A late one fills a gap from earlier. Counted now, it would hide what got lost since.
+        if let home = seconds.lastIndex(where: { 0 ..< $0.expected ~= Self.steps(from: number, to: $0.highest) }) {
+            seconds[home].arrived += 1
+        }
         seconds[index].receivedBytes += bytes
         if seen.count > 2 * Self.latest { seen = seen.filter { Self.steps(from: $0, to: numbers!.highest) < Self.latest } }
     }
