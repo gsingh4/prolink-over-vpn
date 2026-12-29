@@ -52,8 +52,8 @@ struct LoadWatch {
     private var waiting: [NFS.Caller: Lookup] = [:]
     /// Paths of folders and files, by the handle that rekordbox gave them.
     private var paths: [Bytes: String] = [:]
-    /// Files and folders that a player found, but hasn't read yet.
-    private var found: [Player: Set<Bytes>] = [:]
+    /// Files and folders that a player found but hasn't read yet, and when it asked for them.
+    private var found: [Player: [Bytes: TimeInterval]] = [:]
     private var last: [Player: Problem] = [:]
 
     mutating func fromDeck(_ frame: Bytes, now: TimeInterval) {
@@ -76,7 +76,7 @@ struct LoadWatch {
         case .read(let sent, _, _, _):
             waiting[caller] = nil
             let handle = given(sent)
-            if found[player]?.remove(handle) != nil { hasLoaded(player) }
+            if let asked = found[player]?.removeValue(forKey: handle) { hasLoaded(player, asked: asked) }
         }
     }
 
@@ -99,9 +99,10 @@ struct LoadWatch {
             guard let reply = NFS.LookupReply(udp.payload) else { return }
             if paths.count > 5000 { (paths, found) = ([:], [:]) } // Decks start from the top for every track.
             paths[reply.handle] = lookup.path
-            found[player, default: []].insert(reply.handle)
+            found[player, default: [:]][reply.handle] = lookup.since
             if reply.isFile, !isSlow(lookup, now) || now - lookup.since < Self.deckPatience {
-                hasLoaded(player) // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
+                // Nothing else can go wrong. With read-ahead, only the decks' side sees it being read.
+                hasLoaded(player, asked: lookup.since)
             } else if isSlow(lookup, now) { // The deck may have given up by now. If it hasn't, it carries on.
                 last[player] = Problem(failure: Self.blocked(lookup), since: now, answer: reply.handle)
             }
@@ -112,15 +113,17 @@ struct LoadWatch {
         } else {
             last[player] = Problem(failure: Self.blocked(lookup), since: now)
         }
+        if status != 0 { stopWaiting(player, before: lookup.since) }
         waiting[caller] = nil
     }
 
-    /// Why a track isn't loading, if one isn't. The latest, if both players have one.
+    /// Why a track isn't loading, if one isn't. The latest, if there's more than one.
     mutating func failure(now: TimeInterval) -> Failure? {
         waiting = waiting.filter { now - $0.value.since < Self.memory }
         last = last.filter { now - $0.value.since < Self.memory }
-        if let slow = waiting.values.filter({ isSlow($0, now) }).max(by: { $0.since < $1.since }) { return Self.blocked(slow) }
-        return last.values.max { $0.since < $1.since }?.failure
+        let slow = waiting.values.filter { isSlow($0, now) }
+            .map { Problem(failure: Self.blocked($0), since: $0.since + Self.patience + roundTrip) }
+        return (slow + last.values).max { $0.since < $1.since }?.failure
     }
 
     private func isSlow(_ lookup: Lookup, _ now: TimeInterval) -> Bool { now - lookup.since >= Self.patience + roundTrip }
@@ -128,10 +131,19 @@ struct LoadWatch {
     /// The player found its track, or reads one that it had just looked up.
     /// Reading an older track says nothing. The bridge's own requests are for
     /// one of the deck's players, but don't say which.
-    private mutating func hasLoaded(_ player: Player) {
+    private mutating func hasLoaded(_ player: Player, asked: TimeInterval) {
+        stopWaiting(player, before: asked)
         let own = ReadAhead.ownPort
         last = last.filter {
             $0.key.deck != player.deck || ($0.key.port != player.port && $0.key.port != own && player.port != own)
+        }
+    }
+
+    /// A player looks up one thing at a time. So once it got an answer about a track, it has given
+    /// up on what it asked before that. The bridge's own lookups for it don't matter any more either.
+    private mutating func stopWaiting(_ player: Player, before asked: TimeInterval) {
+        waiting = waiting.filter {
+            $0.value.since >= asked || $0.key.deck != player.deck || ($0.key.port != player.port && $0.key.port != ReadAhead.ownPort)
         }
     }
 
