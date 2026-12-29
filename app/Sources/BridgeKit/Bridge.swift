@@ -63,8 +63,8 @@ public final class Bridge: ObservableObject {
     /// Counts the times the user connected.
     private var attempt = 0
     private var socket: StatusSocket?
-    /// Ends the wait for the helper.
-    private var helperAnswered: DispatchSemaphore?
+    /// What we're waiting for, if we asked the helper.
+    private var helperAnswer: HelperAnswer?
     private var lastError: String?
     private var nextLine = 0
     private var hasReported = false
@@ -91,11 +91,11 @@ public final class Bridge: ObservableObject {
         asksPassword = connection == nil
         phase = .starting
         guard let connection else { return start(settings) }
-        let answered = DispatchSemaphore(value: 0)
-        helperAnswered = answered
+        let answer = HelperAnswer()
+        helperAnswer = answer
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in // The app has to keep working meanwhile.
             let served = try? StatusSocket(helper: connection, arguments: settings.arguments(), patience: helperTimeout,
-                                           answered: answered)
+                                           answer: answer)
             DispatchQueue.main.async {
                 guard let self, self.attempt == attempt, self.phase == .starting else {
                     served?.close() // The user cancelled, so the bridge has to stop.
@@ -151,8 +151,8 @@ public final class Bridge: ObservableObject {
         let ending = socket
         socket = nil
         ending?.close()
-        helperAnswered?.signal() // If it's still waiting. A bridge that starts later finds the connection closed.
-        helperAnswered = nil
+        helperAnswer?.cancel() // If it's still waiting. A bridge that starts later finds the connection closed.
+        helperAnswer = nil
         self.phase = phase
     }
 

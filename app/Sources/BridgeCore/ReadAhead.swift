@@ -170,11 +170,7 @@ final class ReadAhead {
             let server = request.file.server
             guard requests[id] != nil, isReachable(server) else { continue } // Or given up on, just now.
             paces[server, default: Pace()].limit = max(Self.fewestRequests, paces[server, default: Pace()].limit / 2)
-            if request.attempt < 5 {
-                ask(request.file, request.block, again: id, attempt: request.attempt + 1, now: now)
-            } else {
-                giveUp(on: request)
-            }
+            askAgain(id, request, now: now)
         }
         for (id, search) in searches where now >= search.deadline && isReachable(search.route.serverIP) {
             searches[id] = nil
@@ -472,7 +468,7 @@ final class ReadAhead {
     }
 
     private func forward(_ read: Read, now: TimeInterval) {
-        forwarded[read.caller] = Forwarded(call: .read(read), since: now)
+        forwarded[read.caller] = Forwarded(call: .read(read), since: now, file: files[read.file])
         toRekordbox(read.frame)
     }
 
@@ -550,6 +546,12 @@ final class ReadAhead {
             NFS.readCall(transaction, header: file.header, id.handle, offset: block * Self.blockSize, count: Self.blockSize)))
     }
 
+    private func askAgain(_ transaction: UInt32, _ request: Request, now: TimeInterval) {
+        guard request.attempt < 5 else { return giveUp(on: request) }
+        requests[transaction] = request // Whether it was early still counts.
+        ask(request.file, request.block, again: transaction, attempt: request.attempt + 1, now: now)
+    }
+
     /// Handles a reply to one of our requests.
     private func receive(_ datagram: Datagram, now: TimeInterval) {
         guard let transaction = datagram.payload.uint32(at: 0) else { return }
@@ -562,7 +564,9 @@ final class ReadAhead {
         requests[transaction] = nil
         adjust(paceOf: request.file.server, to: now - request.sent, isFirstTry: request.attempt == 0)
         guard let reply = NFS.ReadReply(datagram.payload) else { return giveUp(on: request) }
-        store(reply, in: request.file, at: request.block * Self.blockSize)
+        guard store(reply, in: request.file, at: request.block * Self.blockSize) else {
+            return askAgain(transaction, request, now: now)
+        }
         answerHeld()
         fetchMore(now: now)
     }
@@ -583,10 +587,11 @@ final class ReadAhead {
         guard let transaction = datagram.payload.uint32(at: 0) else { return }
         let caller = NFS.Caller(server: datagram.source, deck: datagram.destination, port: datagram.destinationPort,
                                 transaction: transaction)
-        let call = forwarded.removeValue(forKey: caller)?.call
+        let asked = forwarded.removeValue(forKey: caller), call = asked?.call
         if case .read(let read) = call {
             held.removeAll { $0.caller == read.caller }
-            guard let reply = NFS.ReadReply(datagram.payload) else { return }
+            // A reply can come after the file was forgotten and its handle given to another one.
+            guard let file = asked?.file, file === files[read.file], let reply = NFS.ReadReply(datagram.payload) else { return }
             store(reply, in: read.file, at: read.offset)
             answerHeld()
             return fetchMore(now: now)
@@ -598,19 +603,22 @@ final class ReadAhead {
             forgetReplaced(by: id, at: place)
         }
         // However late, and whether or not the call was noticed: the deck goes by it, so this has to as well.
-        guard let file = files[id], let known = file.identity else { return }
-        if known != found.identity {
-            forget(id)
-            forgetLookups(on: id.server)
+        guard let file = files[id] else { return }
+        // Without an identity yet, the reply that brings one could still be about an earlier file.
+        if file.identity == found.identity {
+            retry(file, size: found.identity.size)
         } else {
-            retry(file, size: known.size)
+            if file.identity != nil { forgetLookups(on: id.server) }
+            forget(id)
         }
     }
 
     // MARK: - Storage
 
-    private func store(_ reply: NFS.ReadReply, in id: FileID, at offset: Int) {
-        guard let file = files[id] else { return }
+    /// Returns whether that's all there was to do: false if the piece isn't whole.
+    @discardableResult
+    private func store(_ reply: NFS.ReadReply, in id: FileID, at offset: Int) -> Bool {
+        guard let file = files[id] else { return true }
         if let known = file.identity, known != reply.identity { // It's a different file now.
             let route = file.route, header = file.header, cursor = file.cursor, lastRead = file.lastRead
             let isOpen = file.isOpen
@@ -619,22 +627,28 @@ final class ReadAhead {
             let fresh = File()
             (fresh.route, fresh.header, fresh.cursor, fresh.lastRead, fresh.isOpen) = (route, header, cursor, lastRead, isOpen)
             files[id] = fresh
-            return
+            return true
         }
         file.identity = reply.identity
         file.attributes = reply.attributes
-        if isTooBig(file, reply.identity.size) { return leave(id) } // Before any more reads wait for it here.
+        if isTooBig(file, reply.identity.size) { // Leave it to rekordbox before any more reads wait for it here.
+            leave(id)
+            return true
+        }
         let block = offset / Self.blockSize, expected = min(Self.blockSize, reply.identity.size - block * Self.blockSize)
-        guard offset % Self.blockSize == 0 else { return }
+        guard offset % Self.blockSize == 0, reply.data.count == expected else { return false }
         file.requested.remove(block)
-        guard reply.data.count == expected else { return }
-        if file.has(block) { return }
+        if file.has(block) { return true }
         if file.isForPlan, let writer = file.writer { // Straight to disk, so that it can't push out what decks need.
-            do { return try writer.write(reply.data, block: block) } catch { stopPlan(error, file) }
+            do {
+                try writer.write(reply.data, block: block)
+                return true
+            } catch { stopPlan(error, file) }
         }
         file.blocks[block] = reply.data
         cachedBytes += expected
         makeRoom(keeping: id)
+        return true
     }
 
     private func makeRoom(keeping current: FileID) {
@@ -900,6 +914,8 @@ final class ReadAhead {
 
         let call: Call
         let since: TimeInterval
+        /// What a read's handle stood for when the deck asked.
+        var file: File?
     }
 
     private struct Read {

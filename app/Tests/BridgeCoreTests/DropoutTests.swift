@@ -47,23 +47,28 @@ final class DropoutTests: LoopbackTestCase {
     private func check(_ side: BridgeSide, here: [Bytes], there: [Bytes], address: String, left: [String]) {
         run(side, for: 5, here: here, there: there, linked: true)
         XCTAssertFalse(answersForAddress(side, address))
+        XCTAssertFalse(status(side).isRepeating)
+        run(side, for: 3, here: here, there: there, linked: false) // Not long enough to count as down.
+        XCTAssertTrue(status(side).up)
+        XCTAssertTrue(status(side).isRepeating)
+        XCTAssertFalse(status(side).isBridgingGap)
         run(side, for: 40, here: here, there: there, linked: false) // Far longer than devices count as here.
         XCTAssertFalse(status(side).up)
-        XCTAssertTrue(status(side).isBridgingGap)
+        XCTAssertTrue(status(side).isBridgingGap && status(side).isRepeating)
         XCTAssertEqual(Set(status(side).devices.map(\.name)), ["CDJ-3000", "rekordbox"])
         XCTAssertEqual(status(side).players.map(\.track), [42])
         XCTAssertTrue(answersForAddress(side, address))
 
         run(side, for: 2, here: here, there: there, linked: true)
         XCTAssertTrue(status(side).up)
-        XCTAssertFalse(status(side).isBridgingGap)
+        XCTAssertFalse(status(side).isBridgingGap || status(side).isRepeating)
         XCTAssertFalse(answersForAddress(side, address))
         let repeated = port.written.count
         run(side, for: 1, here: [], there: [], linked: true)
         XCTAssertEqual(port.written.count, repeated)
 
         run(side, for: 75, here: here, there: there, linked: false) // Too long.
-        XCTAssertFalse(status(side).isBridgingGap)
+        XCTAssertFalse(status(side).isBridgingGap || status(side).isRepeating)
         XCTAssertEqual(status(side).devices.map(\.name), left)
         XCTAssertFalse(answersForAddress(side, address))
     }

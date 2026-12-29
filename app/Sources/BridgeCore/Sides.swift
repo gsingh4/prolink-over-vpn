@@ -164,8 +164,10 @@ public class BridgeSide {
                                      hasRekordbox: hasRekordbox(link), rtt: up ? tunnel.roundTrip : nil,
                                      loss: up ? tunnel.meter.loss(now: now) : nil)
         }
-        return BridgeStatus(up: up, waiting: waiting != nil, isBridgingGap: isBridgingGap, rtt: link?.roundTrip, loss: link?.meter.loss(now: now),
-                            speed: link?.meter.speed(now: now), peer: link?.peer.map { "\($0.ip)" }, devices: present(),
+        return BridgeStatus(up: up, waiting: waiting != nil, isBridgingGap: isBridgingGap,
+                            isRepeating: links.contains(where: \.standIn.isActive), rtt: link?.roundTrip,
+                            loss: link?.meter.loss(now: now), speed: link?.meter.speed(now: now),
+                            peer: link?.peer.map { "\($0.ip)" }, devices: present(),
                             players: up || isBridgingGap ? loadedPlayers() : [],
                             preparation: preparation(), links: details,
                             problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
