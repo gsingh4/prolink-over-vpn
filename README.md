@@ -127,7 +127,8 @@ Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
 **Experimental.** Two people can share one set of decks, each with rekordbox on their
 own computer. Run the rekordbox side of the bridge on both. On the Mac wired to the
 decks, pick the other one as **Second rekordbox computer** in Settings, or add
-`--also NAME` in a terminal. In rekordbox, both click **LINK**.
+`--also NAME` in a terminal. In rekordbox, both click **LINK**. The menu then lists the two
+together, and each on its own. Connecting to just one leaves the two saved in Settings.
 
 - The decks should list both, so you can choose which one to browse.
 - The two computers only see that the other's rekordbox is there. They can't reach

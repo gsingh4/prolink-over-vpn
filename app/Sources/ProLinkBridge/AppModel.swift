@@ -14,13 +14,21 @@ final class AppModel: ObservableObject {
     @Published var role: Role? { didSet { defaults.set(role?.rawValue, forKey: "role") } }
     @Published var peerID: String? {
         didSet {
+            picked = nil
             defaults.set(peerID, forKey: "peerID")
             if let peer = peers.first(where: { $0.id == peerID }) { remember(peer) }
             if otherPeerID == peerID { otherPeerID = nil }
         }
     }
     /// A second rekordbox computer, for sharing the decks.
-    @Published var otherPeerID: String? { didSet { defaults.set(otherPeerID, forKey: "otherPeerID") } }
+    @Published var otherPeerID: String? {
+        didSet {
+            picked = nil
+            defaults.set(otherPeerID, forKey: "otherPeerID")
+        }
+    }
+    /// The one computer picked in the menu, for only this connection, while two are saved.
+    private var picked: Peer?
     /// Computers left out of the menu. Has these and not the shown ones, so that new computers show up.
     @Published private(set) var hiddenPeerIDs: Set<String> { didSet { defaults.set(hiddenPeerIDs.sorted(), forKey: "hiddenPeerIDs") } }
     @Published var port: String? { didSet { defaults.set(port, forKey: "port") } }
@@ -83,7 +91,12 @@ final class AppModel: ObservableObject {
     }
 
     /// The choices for the next connection, or nil until the user has made them.
-    var settings: BridgeSettings? {
+    var settings: BridgeSettings? { settings(peer, otherPeer) }
+
+    /// The choices, but for the computer picked in the menu if there is one.
+    private var settingsWithPicked: BridgeSettings? { picked.map { settings($0, nil) } ?? settings }
+
+    private func settings(_ peer: Peer?, _ otherPeer: Peer?) -> BridgeSettings? {
         switch role {
         case .none: return nil
         case .rekordbox: return BridgeSettings(role: .rekordbox)
@@ -143,7 +156,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Whether the choices would start the bridge differently. A computer's new name doesn't.
-    var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settings?.arguments() } ?? false }
+    var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settingsWithPicked?.arguments() } ?? false }
 
     /// Changes how the bridge starts. Nil in the gallery.
     var launcher: HelperInstaller? { didSet { findHelper() } }
@@ -172,8 +185,13 @@ final class AppModel: ObservableObject {
         if installed { launcher.installHelper(done: done) } else { launcher.removeHelper(done: done) }
     }
 
-    func connect() {
-        guard !phase.isActive, !isChangingHelper, let settings else { return }
+    /// Connects with the choices.
+    func connect() { connect(picked: nil) }
+
+    private func connect(picked: Peer?) {
+        guard !phase.isActive, !isChangingHelper else { return }
+        self.picked = picked
+        guard let settings = settingsWithPicked else { return }
         findHelper()
         // After an update of the app, the helper needs one too. That takes a password once.
         // The choices can change meanwhile, but this connection is for the ones from now.
@@ -187,11 +205,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Chooses one or two rekordbox computers and connects to only those.
+    /// Connects to only these one or two rekordbox computers, and chooses them. But one
+    /// on its own doesn't replace two that are saved.
     func connect(to ids: [String]) {
-        guard offersComputers, let first = ids.first, ids.allSatisfy({ id in peers.contains { $0.id == id } }) else { return }
-        peerID = first
-        otherPeerID = ids.dropFirst().first
+        let picked = ids.compactMap { id in peers.first { $0.id == id } }
+        guard offersComputers, let first = picked.first, picked.count == ids.count else { return }
+        if picked.count == 1, peer != nil, otherPeer != nil { return connect(picked: first) }
+        peerID = first.id
+        otherPeerID = picked.dropFirst().first?.id
         connect()
     }
 
