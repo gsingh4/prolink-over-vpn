@@ -29,7 +29,7 @@ final class StartTests: LoopbackTestCase {
         }
         let side = DecksSide(feed: app.feed, in: surroundings)
         side.runInBackground()
-        defer { side.stop() }
+        defer { side.end() }
         waits(app, for: .noTailscale)
         hasTailscale.set()
         waits(app, for: .noCable)
@@ -66,6 +66,32 @@ final class StartTests: LoopbackTestCase {
         waitUntil { hasEnded.isSet }
     }
 
+    /// The search takes seconds, so a stop can come in the middle of it.
+    func testCanBeStoppedWhileItLooksForARouter() {
+        let cable = FakePort(), hasEnded = Flag()
+        var surroundings = Surroundings.fake(cable)
+        surroundings.routerPatience = 60
+        let side = DecksSide(dhcp: .on, in: surroundings)
+        Thread.detachNewThread {
+            do { try side.run() } catch { XCTFail("\(error)") }
+            hasEnded.set()
+        }
+        waitUntil { !cable.written.isEmpty }
+        side.end()
+        waitUntil { hasEnded.isSet }
+        XCTAssertEqual(cable.written.count, 1)
+        XCTAssertNil(side.state.sync { side.dhcp })
+    }
+
+    func testStopsLookingForARouterWhenStopped() throws {
+        let cable = FakePort(), side = try DecksSide(dhcp: .on, in: .fake(cable)).started(in: self)
+        waitUntil { cable.written.count > 6 } // 4 while starting, then one every 0.01 s.
+        side.end()
+        let asked = cable.written.count
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertEqual(cable.written.count, asked)
+    }
+
     func testTheSecondComputerIsADifferentOne() throws {
         var surroundings = Surroundings.fake()
         surroundings.findComputer = { _ in loopback.ip } // Two names for one.
@@ -97,7 +123,7 @@ final class StartTests: LoopbackTestCase {
         defer { app.close() }
         let side = DecksSide(readAhead: true, feed: app.feed, in: .fake())
         side.runInBackground()
-        defer { side.stop() }
+        defer { side.end() }
         app.send(.prepare(["/Song.wav"]))
         waitUntil { app.statuses.last?.preparation != nil }
     }

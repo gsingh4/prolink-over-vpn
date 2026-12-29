@@ -248,7 +248,7 @@ final class TwoComputersTests: LoopbackTestCase {
     }
 
     func testFailedLoadSaysOnWhichComputer() throws {
-        let side = try DecksSide(computers: 2).started() // Neither answers.
+        let side = try DecksSide(computers: 2).started(in: self) // Neither answers.
         side.fromPort(Sample.announcement(Sample.deck, ip: "\(NFSSample.deckIP)"))
         (side.conversation.toDeck, side.conversation.toRekordbox) = ({ _ in }, { _ in })
         for index in 0 ..< 2 {
@@ -571,7 +571,7 @@ final class TwoComputersTests: LoopbackTestCase {
             XCTAssertEqual(tunnel.roundTrip, Int(delay * 1000))
             tunnels.append(tunnel)
         }
-        let side = try DecksSide(computers: 2, in: .fake(tunnels: tunnels, clock: { now })).started()
+        let side = try DecksSide(computers: 2, in: .fake(tunnels: tunnels, clock: { now })).started(in: self)
         side.conversation.toRekordbox = { _ in }
         side.conversation.fromDeck(to(1, NFSSample.lookup(1, in: NFSSample.root, "Users")))
         now += 3

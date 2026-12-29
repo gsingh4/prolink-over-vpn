@@ -41,12 +41,19 @@ extension DecksSide {
 }
 
 extension BridgeSide {
-    /// Starts it without its loop, for a test that decides itself when things happen.
+    /// Starts it without its loop, for a test that decides itself when things happen. Ends it after the test.
     ///
     /// The decks side reads its port from then on, so give it frames through the port or the hooks, not both.
-    func started() throws -> Self {
+    func started(in test: XCTestCase) throws -> Self {
+        test.addTeardownBlock { self.end() }
         try start()
         return self
+    }
+
+    /// Stops it, and the thread that reads its port.
+    func end() {
+        stop()
+        (port as? FakePort)?.fail()
     }
 
     var tunnel: Tunnel { links[0].tunnel }
@@ -75,7 +82,7 @@ final class RunningBridge {
 
     private var sides: [BridgeSide] { remotes + [decks] }
 
-    func stop() { sides.forEach { $0.stop() } }
+    func stop() { sides.forEach { $0.end() } }
 }
 
 /// The app's end of a side's connection to it.

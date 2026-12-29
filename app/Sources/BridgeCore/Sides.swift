@@ -50,7 +50,7 @@ public class BridgeSide {
     /// What is holding up the start.
     private(set) var waiting: BridgeStatus.Problem?
     private var failure: Error?
-    private var stopping = false
+    fileprivate var stopping = false
     private var hasConnected = false
     private var nextStatus: TimeInterval = 0, nextReport: TimeInterval = 0
 
@@ -445,8 +445,8 @@ public final class DecksSide: BridgeSide {
     private let peerNames: [String], interface: String?, recordPath: String?
     private let mode: DHCPMode?
     private let probe = UInt32.random(in: 1 ... .max)
-    private let routerFound = NSCondition()
-    private var hasRouter = false // Under `routerFound`.
+    private let routerSearch = NSCondition()
+    private var hasRouter = false, isSearchOver = false // Under `routerSearch`.
     // On `state`.
     private var filter = DeckFilter()
     private(set) var dhcp: DHCPServer?
@@ -499,6 +499,13 @@ public final class DecksSide: BridgeSide {
         Log.write("Connecting to \(peers.map(\.description).joined(separator: " and "))")
     }
 
+    override func cleanUp() {
+        routerSearch.withLock {
+            isSearchOver = true
+            routerSearch.broadcast()
+        }
+    }
+
     private func findPeers() throws -> [IPv4] {
         let peers = try peerNames.map(surroundings.findComputer)
         guard Set(peers.map(\.value)).count == peers.count else {
@@ -510,13 +517,16 @@ public final class DecksSide: BridgeSide {
     /// Looks for a DHCP server on the wire, so there is exactly one.
     private func checkDHCP() throws {
         Log.write("Checking the deck network")
-        if (0 ..< 4).contains(where: { _ in routerAnswers() }) {
+        if try (0 ..< 4).contains(where: { _ in try routerAnswers(within: surroundings.routerPatience) }) {
             if mode == .on {
                 throw BridgeError("A router is already handing out addresses on the deck network. Run without --dhcp.")
             }
             Log.write("A router hands out addresses on the deck network")
         } else if mode != nil {
-            state.sync { dhcp = DHCPServer() }
+            try state.sync {
+                if stopping { throw CancellationError() }
+                dhcp = DHCPServer()
+            }
             Thread.detachNewThread { [weak self] in self?.makeWayForRouter() }
             Log.write("Handing out 10.77.83.0/24 addresses. Turn the decks off and on so they pick one up")
         } else {
@@ -525,22 +535,26 @@ public final class DecksSide: BridgeSide {
         }
     }
 
-    private func routerAnswers() -> Bool {
+    /// Asks for a router. Throws if this side stops, also while it waits for the answer.
+    private func routerAnswers(within patience: TimeInterval) throws -> Bool {
         let query = DHCP.query(.stable("prolink-bridge-probe"), transaction: probe, kind: DHCP.discover)
-        state.sync { writePort(query) }
-        let deadline = Date().addingTimeInterval(surroundings.routerPatience)
-        routerFound.lock()
-        defer { routerFound.unlock() }
-        while !hasRouter, routerFound.wait(until: deadline) {}
-        return hasRouter
+        try state.sync {
+            if stopping { throw CancellationError() }
+            writePort(query)
+        }
+        let deadline = Date().addingTimeInterval(patience)
+        return try routerSearch.withLock {
+            while !hasRouter, !isSearchOver, routerSearch.wait(until: deadline) {}
+            if isSearchOver { throw CancellationError() }
+            return hasRouter
+        }
     }
 
     /// Stops handing out addresses if a router gets plugged in later.
     private func makeWayForRouter() {
-        while !routerAnswers() {
-            Thread.sleep(forTimeInterval: surroundings.routerCheckInterval)
-            if isStopping { return }
-        }
+        do {
+            while try !routerAnswers(within: surroundings.routerCheckInterval) {}
+        } catch { return } // This side stopped.
         state.sync { dhcp = nil }
         Log.write("A router was connected to the deck network, so it hands out the addresses now. Turn the decks off "
             + "and on")
@@ -549,10 +563,10 @@ public final class DecksSide: BridgeSide {
     override func fromPort(_ frame: Bytes) {
         recorder?.add(frame)
         if let udp = UDPPacket(frame), DHCP.isReply(udp), DHCP.transaction(udp) == probe {
-            routerFound.lock()
-            hasRouter = true
-            routerFound.broadcast()
-            routerFound.unlock()
+            routerSearch.withLock {
+                hasRouter = true
+                routerSearch.broadcast()
+            }
             return
         }
         if let dhcp, let source = frame.source, !filter.hostMACs.contains(source), let reply = dhcp.answer(frame) {

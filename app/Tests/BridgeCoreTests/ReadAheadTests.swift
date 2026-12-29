@@ -574,7 +574,7 @@ final class ReadAheadTests: XCTestCase {
         let cable = FakePort(), peer = Endpoint(ip: loopback.ip, port: 9), tunnel = try Tunnel(bind: loopback, peer: peer)
         var now: TimeInterval = 0
         tunnel.clock = { now }
-        let side = try DecksSide(readAhead: true, in: .fake(cable, tunnels: [tunnel], clock: { now })).started()
+        let side = try DecksSide(readAhead: true, in: .fake(cable, tunnels: [tunnel], clock: { now })).started(in: self)
         let readAhead = side.conversation.readAhead!
         let toDeck = readAhead.toDeck, toRekordbox = readAhead.toRekordbox
         let session = library(songs, readAhead)
