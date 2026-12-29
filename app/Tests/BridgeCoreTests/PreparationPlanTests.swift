@@ -41,6 +41,31 @@ final class PreparationPlanTests: XCTestCase {
         XCTAssertNil(status(known: [one], reachable: [one]))
     }
 
+    func testOnlyStartsAgainIfItsOwnComputerRestarted() {
+        plan.start(["/a"])
+        XCTAssertEqual(next([one]), "find /a on one")
+        plan.restarted(two)
+        XCTAssertEqual(next([one]), "wait") // Still looking.
+        plan.found("A")
+        plan.restarted(two)
+        XCTAssertEqual(next([one]), "save A")
+        plan.restarted(one)
+        XCTAssertEqual(next([one]), "find /a on one")
+    }
+
+    func testHasWorkUntilItIsDoneOrStopped() {
+        XCTAssertFalse(plan.hasWork)
+        for isStopped in [false, true] {
+            plan.start(["/a"])
+            XCTAssertTrue(plan.hasWork)
+            _ = next([one])
+            plan.found("A")
+            XCTAssertTrue(plan.hasWork)
+            if isStopped { plan.stop(.noRoom) } else { plan.saved() }
+            XCTAssertFalse(plan.hasWork)
+        }
+    }
+
     func testGoesPastAComputerThatDidNotAnswer() {
         plan.start(["/a", "/b"])
         XCTAssertEqual(next([one]), "find /a on one")

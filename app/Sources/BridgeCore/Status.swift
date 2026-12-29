@@ -128,6 +128,9 @@ public struct BridgeStatus: Codable, Equatable {
         public let up: Bool
         /// Whether it just dropped, and the bridge covers for the other computer.
         public let isBridgingGap: Bool
+        /// Whether what we show of its devices is only a repeat of what they last said. This starts a few
+        /// seconds before the link counts as down.
+        public let isRepeating: Bool
         /// Whether rekordbox has joined from there. Only the decks side can tell.
         public let hasRekordbox: Bool
         /// Round trip in milliseconds.
@@ -137,11 +140,12 @@ public struct BridgeStatus: Codable, Equatable {
         /// Bytes per second at the moment.
         public let speed: Int?
 
-        public init(ip: String, up: Bool, isBridgingGap: Bool = false, hasRekordbox: Bool = true, rtt: Int? = nil, loss: Double? = nil,
-                    speed: Int? = nil) {
+        public init(ip: String, up: Bool, isBridgingGap: Bool = false, isRepeating: Bool = false, hasRekordbox: Bool = true,
+                    rtt: Int? = nil, loss: Double? = nil, speed: Int? = nil) {
             self.ip = ip
             self.up = up
             self.isBridgingGap = isBridgingGap
+            self.isRepeating = isRepeating
             self.hasRekordbox = hasRekordbox
             self.rtt = rtt
             self.loss = loss
@@ -163,6 +167,8 @@ public struct BridgeStatus: Codable, Equatable {
     public var up: Bool { links.contains(where: \.up) }
     /// Whether the bridge covers for a computer that just dropped out. Others may still be connected.
     public var isBridgingGap: Bool { links.contains(where: \.isBridgingGap) }
+    /// Whether some of what we show is only a repeat of what a computer last said.
+    public var isRepeating: Bool { links.contains(where: \.isRepeating) }
 
     public init(links: [Link] = [], waiting: Bool = false, devices: [Device] = [], players: [Player] = [],
                 preparation: Preparation? = nil, problems: [Problem] = []) {
@@ -194,6 +200,9 @@ public enum BridgeCommand: Codable, Equatable {
     /// Fetch these files from the rekordbox computer to disk. None means stop.
     case prepare([String])
     case removePrepared
+
+    /// The bridge drops a longer line, so check before sending what may not fit.
+    public static let longestLine = 16 << 20
 
     public init?(line: Data) {
         guard let command = try? JSONDecoder().decode(Self.self, from: line) else { return nil }
