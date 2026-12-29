@@ -8,11 +8,14 @@ public struct BridgeSettings: Equatable {
     public var peerIP: String?
     /// The Ethernet port the decks are on, or nil for whichever is connected.
     public var port: String?
+    /// Whether to fetch tracks before the decks ask for them.
+    public var readsAhead: Bool
 
-    public init(role: Role, peerIP: String? = nil, port: String? = nil) {
+    public init(role: Role, peerIP: String? = nil, port: String? = nil, readsAhead: Bool = false) {
         self.role = role
         self.peerIP = peerIP
         self.port = port
+        self.readsAhead = readsAhead
     }
 
     public func arguments(socket: String) -> [String] {
@@ -20,6 +23,7 @@ public struct BridgeSettings: Equatable {
         if role == .decks {
             arguments += ["--to", peerIP ?? "", "--dhcp", "auto"]
             if let port { arguments += ["--interface", port] }
+            if readsAhead { arguments.append("--read-ahead") }
         }
         return arguments + ["--status-socket", socket]
     }

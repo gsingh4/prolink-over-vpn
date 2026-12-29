@@ -10,8 +10,9 @@ enum Gallery {
     static let rekordbox = BridgeStatus.Device(name: "rekordbox", ip: "10.77.83.183", kind: .rekordbox)
 
     static let players = [
-        BridgeStatus.Player(number: 1, track: 1, title: "Night Drive", artist: "Sample Artist", bpm: 126, isPlaying: true, isOnAir: true),
-        BridgeStatus.Player(number: 2, track: 2, title: "Harbour Lights", artist: "Another Artist", bpm: 125.4),
+        BridgeStatus.Player(number: 1, track: 1, title: "Night Drive", artist: "Sample Artist", bpm: 126, isPlaying: true, isOnAir: true,
+                            fetched: 1),
+        BridgeStatus.Player(number: 2, track: 2, title: "Harbour Lights", artist: "Another Artist", bpm: 125.4, fetched: 0.62),
     ]
     static let history: [SetHistory.Entry] = {
         let names = ["First Artist – Opening", "Second Artist – Slow Build (Extended Mix)", "Third Artist – Low Tide",
@@ -60,6 +61,7 @@ enum Gallery {
                              history: SetHistory(file: nil, entries: history))
         model.role = .decks
         model.peerID = "studio"
+        model.readsAhead = true
         return model
     }
 

@@ -129,9 +129,12 @@ public class BridgeSide {
         let up = tunnel?.isUp ?? false, link = up ? tunnel : nil, now = clock()
         return BridgeStatus(up: up, waiting: waiting != nil, rtt: link?.roundTrip, loss: link?.meter.loss(now: now),
                             speed: link?.meter.speed(now: now), peer: link?.peer.map { "\($0.ip)" }, devices: present(),
-                            players: up ? players.current(now: now) : [],
+                            players: up ? loadedPlayers() : [],
                             problems: waiting.map { [$0] } ?? (up ? problems() + loadProblems() : []))
     }
+
+    /// Players that have a track. On `state`.
+    func loadedPlayers() -> [BridgeStatus.Player] { players.current(now: clock()) }
 
     /// Learns from what the decks tell rekordbox. On `state`.
     func watchDeck(_ frame: Bytes) {
@@ -456,7 +459,20 @@ public final class DecksSide: BridgeSide {
     }
 
     /// Not while the tunnel is down, when requests would run out of retries.
-    override func whileUp(now: TimeInterval) { readAhead?.tick(now: now) }
+    override func whileUp(now: TimeInterval) {
+        guard let readAhead else { return }
+        readAhead.keep(players.current(now: now).filter(\.isFromRekordbox).map(\.track))
+        readAhead.tick(now: now)
+    }
+
+    override func loadedPlayers() -> [BridgeStatus.Player] {
+        super.loadedPlayers().map { player in
+            var player = player
+            player.fetched = player.isFromRekordbox ? readAhead?.progress(of: player.track) : nil
+            return player
+        }
+    }
+
     override func extraReport() -> String? { readAhead?.report() }
 
     override func problems() -> [BridgeStatus.Problem] {
