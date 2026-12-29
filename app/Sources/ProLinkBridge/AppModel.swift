@@ -21,6 +21,8 @@ final class AppModel: ObservableObject {
     }
     /// A second rekordbox computer, for sharing the decks.
     @Published var otherPeerID: String? { didSet { defaults.set(otherPeerID, forKey: "otherPeerID") } }
+    /// Computers left out of the menu. Has these and not the shown ones, so that new computers show up.
+    @Published private(set) var hiddenPeerIDs: Set<String> { didSet { defaults.set(hiddenPeerIDs.sorted(), forKey: "hiddenPeerIDs") } }
     @Published var port: String? { didSet { defaults.set(port, forKey: "port") } }
     @Published var readsAhead: Bool { didSet { defaults.set(readsAhead, forKey: "readsAhead") } }
     @Published private(set) var peers: [Peer] = []
@@ -34,6 +36,7 @@ final class AppModel: ObservableObject {
         self.history = history
         self.defaults = defaults
         readsAhead = defaults.bool(forKey: "readsAhead")
+        hiddenPeerIDs = Set(defaults.stringArray(forKey: "hiddenPeerIDs") ?? [])
         self.peers = peers
         self.ports = ports
         role = defaults.string(forKey: "role").flatMap(Role.init)
@@ -52,6 +55,32 @@ final class AppModel: ObservableObject {
 
     var peer: Peer? { peers.first { $0.id == peerID } }
     var otherPeer: Peer? { peers.first { $0.id == otherPeerID } }
+
+    /// Whether the menu offers computers to connect to. Not during a connection, because switching would stop the music.
+    var offersComputers: Bool { role == .decks && !phase.isActive }
+
+    /// The rows of computers in the menu, each with the ones it connects to: first both
+    /// choices if there are two, then every computer on its own. Only has computers that
+    /// are online and not hidden.
+    var computersToConnect: [[Peer]] {
+        guard offersComputers, !tailscaleIsOff else { return [] } // Then it isn't known who is online.
+        let shown = peers.filter { $0.online && showsInMenu($0) }
+        let single = (shown.filter { $0.id == peerID } + shown.filter { $0.id != peerID }).map { [$0] }
+        guard let peer, let otherPeer, shown.contains(peer), shown.contains(otherPeer) else { return single }
+        return [[peer, otherPeer]] + single
+    }
+
+    /// Why there are no computers in the menu.
+    var noComputersReason: String {
+        if tailscaleIsOff { return "Tailscale is off" }
+        return peers.contains(where: \.online) ? "Online computers are hidden in Settings" : "No computers online"
+    }
+
+    func showsInMenu(_ peer: Peer) -> Bool { !hiddenPeerIDs.contains(peer.id) }
+
+    func setShowsInMenu(_ shows: Bool, _ peer: Peer) {
+        if shows { hiddenPeerIDs.remove(peer.id) } else { hiddenPeerIDs.insert(peer.id) }
+    }
 
     /// The choices for the next connection, or nil until the user has made them.
     var settings: BridgeSettings? {
@@ -73,6 +102,14 @@ final class AppModel: ObservableObject {
     }
 
     var summary: Summary { Summary(phase: phase, settings: shownSettings, asksPassword: bridge.asksPassword) }
+
+    /// The menu has no Connect button for the choices, so there it says to choose.
+    var menuSummary: Summary {
+        switch phase {
+        case .off, .needsSetup: return offersComputers ? .chooseComputer : summary
+        case .starting, .running, .failed: return summary
+        }
+    }
 
     var devices: [BridgeStatus.Device] {
         if case .running(let status) = phase { return status.devices.sorted { $0.name < $1.name } }
@@ -150,6 +187,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Chooses one or two rekordbox computers and connects to only those.
+    func connect(to ids: [String]) {
+        guard offersComputers, let first = ids.first, ids.allSatisfy({ id in peers.contains { $0.id == id } }) else { return }
+        peerID = first
+        otherPeerID = ids.dropFirst().first
+        connect()
+    }
+
     private func start(_ settings: BridgeSettings) {
         history.start()
         bridge.connect(settings)
@@ -177,9 +222,12 @@ final class AppModel: ObservableObject {
     func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
         tailscaleIsOff = tailscale?.isRunning != true
         self.ports = ports
-        guard var found = tailscale?.peers, !found.isEmpty else { return }
+        guard let tailscale, tailscale.isRunning || !tailscale.peers.isEmpty else { return }
+        var found = tailscale.peers
         // Keep the chosen computer in the list even if Tailscale stops listing it.
-        for peer in [peer, otherPeer].compactMap({ $0 }) where !found.contains(where: { $0.id == peer.id }) { found.append(peer) }
+        for peer in [peer, otherPeer].compactMap({ $0 }) where !found.contains(where: { $0.id == peer.id }) {
+            found.append(Peer(id: peer.id, name: peer.name, ip: peer.ip, online: false))
+        }
         peers = found
         if let peer { remember(peer) }
         if let otherPeer {

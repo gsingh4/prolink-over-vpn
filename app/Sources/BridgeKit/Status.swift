@@ -42,6 +42,9 @@ public struct Summary: Equatable {
         self.detail = detail
     }
 
+    /// Not connected, above a list of computers to connect to.
+    public static let chooseComputer = Summary(.idle, "Not connected", "Choose a computer to connect.")
+
     /// `settings` are those of the connection, or for the next one.
     public init(phase: Phase, settings: BridgeSettings?, asksPassword: Bool = true) {
         let names = settings?.names ?? [:], role = settings?.role ?? .decks

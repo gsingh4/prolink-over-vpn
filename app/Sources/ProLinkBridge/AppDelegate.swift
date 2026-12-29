@@ -23,6 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         changes = model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.update() }
         update()
         model.refresh()
+        // Keeps the computers in the menu up to date, also while it's open.
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+            if self?.model.offersComputers == true { self?.model.refresh(retries: 0) }
+        }
+        timer.tolerance = 3
+        RunLoop.main.add(timer, forMode: .common)
         if model.settings == nil { settingsWindow.show() }
     }
 
@@ -38,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.image = LinkGlyph.image(summary.tone)
         statusItem.button?.appearsDisabled = summary.tone == .idle
         statusItem.button?.toolTip = "ProLink Bridge: \(summary.title)"
-        rebuildMenu(summary)
+        rebuildMenu(model.menuSummary)
     }
 
     private func rebuildMenu(_ summary: Summary) {
@@ -46,7 +52,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // drops the highlight, so only do it when something visible changed.
         // The tempo changes all the time, so the menu leaves it out.
         let players = model.players.map { ["\($0.number)  \($0.name)", $0.symbol] }
-        let visible: [AnyHashable] = [summary.title, summary.detail, model.phase.isActive, model.devices, players]
+        let computers = model.computersToConnect
+        let visible: [AnyHashable] = [summary.title, summary.detail, model.phase.isActive, model.devices, players,
+                                      model.offersComputers, computers.map { $0.map { [$0.id, $0.name] } }, model.noComputersReason]
         guard visible != shown else { return }
         shown = visible
 
@@ -79,12 +87,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .needsSetup: break
         case .starting: items.append(item("Cancel", #selector(disconnect)))
         case .running: items.append(item("Disconnect", #selector(disconnect)))
-        case .off, .failed: items.append(item("Connect", #selector(connect)))
+        case .off, .failed: if !model.offersComputers { items.append(item("Connect", #selector(connect))) }
         }
+        if model.offersComputers { items += computerItems(computers) + [.separator()] }
         items.append(item("Settings…", #selector(openSettings), ","))
         items.append(.separator())
         items.append(item("Quit ProLink Bridge", #selector(quit), "q"))
         menu.items = items
+    }
+
+    /// Each computer is its own Connect. Those that don't fit are in a submenu.
+    private func computerItems(_ computers: [[Peer]]) -> [NSMenuItem] {
+        func label(_ title: String) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            return item
+        }
+        let header: NSMenuItem
+        if #available(macOS 14, *) { header = .sectionHeader(title: "Connect to") } else { header = label("Connect to") }
+        guard !computers.isEmpty else { return [header, label(model.noComputersReason)] }
+        var items = computers.map { peers in
+            let item = item(ListFormatter.localizedString(byJoining: peers.map(\.name)), #selector(connectTo))
+            item.image = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: nil)
+            item.representedObject = peers.map(\.id)
+            return item
+        }
+        if items.count > Size.menuComputers {
+            let more = NSMenuItem(title: "More Computers", action: nil, keyEquivalent: "")
+            more.submenu = NSMenu()
+            more.submenu?.items = Array(items[Size.menuComputers...])
+            items = items[..<Size.menuComputers] + [more]
+        }
+        return [header] + items
     }
 
     private func item(_ title: String, _ action: Selector, _ key: String = "") -> NSMenuItem {
@@ -94,6 +128,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func connect() { model.connect() }
+
+    @objc private func connectTo(_ item: NSMenuItem) {
+        if let ids = item.representedObject as? [String] { model.connect(to: ids) }
+    }
+
     @objc private func disconnect() { model.disconnect() }
 
     @objc private func openSettings() { settingsWindow.show() }
