@@ -193,6 +193,65 @@ final class SessionTests: LoopbackTestCase {
         XCTAssertEqual(Set(status.devices.map(\.name)), ["CDJ-3000", "rekordbox"])
     }
 
+    /// A deck reads a track from rekordbox through both ends of the bridge.
+    private func readTrack(readAhead: Bool) throws -> (replies: [Bytes], readsAtRekordbox: Int) {
+        let remote = RekordboxSide(), decks = DecksSide(to: "", readAhead: readAhead)
+        let atRekordbox = FakePort(), atDecks = FakePort(), tunnel = try Tunnel(bind: loopback)
+        remote.tunnel = tunnel
+        decks.tunnel = try Tunnel(bind: loopback, peer: tunnel.socket.local)
+        remote.port = atRekordbox
+        decks.port = atDecks
+        let words = [1, 0x81A4, 1, 501, 20, UInt32(Self.track.count), 4096, 0, 1, 2, 7, 0, 0, 1, 0, 0, 0] as [UInt32]
+        let deckIP = IPv4("10.77.83.129")!, serverIP = IPv4("10.77.83.183")!, handle = Bytes(repeating: 7, count: 32)
+        var id: UInt16 = 0
+        atRekordbox.onWrite = { frame in
+            guard let udp = UDPPacket(frame), let call = NFS.Call(udp.payload),
+                  case .read(_, let offset, let count, _) = call.kind else { return }
+            id += 1
+            let data = Bytes(Self.track[offset ..< min(offset + count, Self.track.count)])
+            UDPPacket.fragments(from: Sample.remote, serverIP, NFS.port, to: Sample.deck, deckIP, udp.sourcePort,
+                                NFS.readReply(call.transaction, attributes: words.flatMap { Bytes($0) }, data), id: id)
+                .forEach(atRekordbox.deliver)
+        }
+        for side in [remote, decks] {
+            side.startReader()
+            Thread.detachNewThread { try? side.loop() }
+        }
+        defer { [remote, decks].forEach { $0.stop() } }
+        waitUntil { [remote, decks].allSatisfy { side in side.state.sync { side.tunnel!.isUp } } }
+        atDecks.deliver(Sample.announcement(Sample.deck))
+        atRekordbox.deliver(Sample.announcement(Sample.remote, "rekordbox"))
+        waitUntil { atDecks.written.contains(Sample.announcement(Sample.remote, "rekordbox")) }
+
+        var replies: [Bytes] = []
+        for (index, offset) in stride(from: 0, to: Self.track.count, by: 8192).enumerated() {
+            let call = NFS.readCall(UInt32(index), header: LinkSimulation.header, handle, offset: offset, count: 8192)
+            atDecks.deliver(UDPPacket.build(from: Sample.deck, deckIP, 40000, to: Sample.remote, serverIP, NFS.port, call))
+            waitUntil {
+                var buffer = FragmentBuffer()
+                let found = atDecks.written.compactMap { buffer.add($0, now: 0, isOurs: { _, _ in false }).complete }
+                    .first { $0.destinationPort == 40000 && $0.payload.uint32(at: 0) == UInt32(index) }
+                if let found { replies.append(NFS.ReadReply(found.payload)?.data ?? []) }
+                return found != nil
+            }
+        }
+        XCTAssertFalse(atDecks.written.contains { UDPPacket($0)?.destinationPort == ReadAhead.ownPort })
+        XCTAssertEqual(decks.state.sync { decks.extraReport() != nil }, readAhead)
+        let ports = atRekordbox.written.compactMap(UDPPacket.init).filter { $0.destinationPort == NFS.port }.map(\.sourcePort)
+        XCTAssertEqual(ports.contains(ReadAhead.ownPort), readAhead)
+        return (replies, ports.filter { $0 == 40000 }.count)
+    }
+
+    private static let track = (0 ..< 200_003).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 5) }
+
+    func testReadAheadIsOffUnlessAskedFor() throws {
+        let plain = try readTrack(readAhead: false), ahead = try readTrack(readAhead: true)
+        XCTAssertEqual(plain.replies.flatMap { $0 }, Self.track)
+        XCTAssertEqual(ahead.replies.flatMap { $0 }, Self.track)
+        XCTAssertEqual(plain.readsAtRekordbox, 25)
+        XCTAssertEqual(ahead.readsAtRekordbox, 1) // Then the bridge asks instead.
+    }
+
     func testLoopEndsWhenAdapterFails() throws {
         let side = DecksSide(to: ""), cable = FakePort()
         side.tunnel = try Tunnel(bind: loopback, peer: loopback)

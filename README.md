@@ -44,7 +44,7 @@ Windows app, so Windows uses the steps below. How the app looks and speaks is
 described in [docs/design-system.md](docs/design-system.md).
 
 The app contains the bridge as a command, which takes the same options as
-`prolink_bridge.py`:
+`prolink_bridge.py`, and `--read-ahead`:
 
 ```bash
 sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" --help
@@ -113,6 +113,19 @@ Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
 Tracks are read from the remote computer as you load them, so its **upload**
 speed and the round-trip time (printed every 30 seconds) both matter. Prefer
 MP3/AAC to WAV/AIFF, load early, and keep a USB stick ready for a real gig.
+
+**Experimental:** `--read-ahead` fetches tracks before the decks ask for them.
+Replaying a recorded session with a 10 Mbit/s upload, loads were 5 to 7 times
+faster. It has not been tried with real decks yet. Only the Mac wired to the
+decks needs it, and only the Swift bridge has it:
+
+```bash
+./app/build.sh
+sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" decks --to NAME --dhcp --read-ahead
+```
+
+Every 30 seconds it prints how many reads it answered. If tracks fail to load,
+stop it and start again without the option.
 
 ## What the remote computer can reach
 
