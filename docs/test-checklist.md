@@ -144,11 +144,14 @@ perl -e '$f = 220; $n = 44100 * 120; print "RIFF", pack("V", 36 + $n * 4), "WAVE
 - [ ] Add the file to rekordbox on both. On the first one, export a playlist with only
       this track, and send it to this Mac.
 - [ ] Disconnect, and quit the bridge on the second computer. Connect with only the first
-      one, and prepare that playlist as in part 5.
+      one. In the Prepare tab, click **Choose Playlist…** and pick that playlist, then load
+      any track from rekordbox on a deck. Wait until it says **1 of 1 track ready**.
+- [ ] Don't click **Remove Tracks…** until the end of this part. Without the prepared copy,
+      this check passes even if the app mixes the two up.
 - [ ] Start the bridge on the second computer again, and restart rekordbox there. Turn the
       volume down, then load the test file from the second computer. You hear the high tone.
 - [ ] Load it from the first one. You hear the low tone.
 - [ ] Disconnect, but keep the prepared tracks. Quit the bridge on the first computer,
       connect with only the second one, then start the first one again. Load the file from
       the second computer, then from the first. They still sound different.
-- [ ] Delete the file on both, and take it out of rekordbox.
+- [ ] Click **Remove Tracks…**. Delete the file on both, and take it out of rekordbox.
