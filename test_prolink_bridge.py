@@ -471,7 +471,17 @@ en7: flags=8822<BROADCAST> mtu 1500
 
 
 class TrayTests(unittest.TestCase):
-    def test_selected_mac_only_across_reconnects(self):
+    def test_named_computer_and_legacy_option_restrict_the_listener(self):
+        from unittest.mock import patch
+        for option in ("--from-computer", "--from-mac"):
+            with patch.object(pb, "WINDOWS", True), patch.object(pb, "is_admin", return_value=True), \
+                    patch.object(pb, "stay_awake"), patch.object(pb.signal, "signal"), \
+                    patch.object(pb.sys, "argv", ["bridge", "rekordbox", option, "100.64.0.2"]), \
+                    patch.object(pb, "RekordboxSide") as listener:
+                pb.main()
+                listener.assert_called_once_with("100.64.0.2")
+
+    def test_selected_computer_only_across_reconnects(self):
         from unittest.mock import patch
         with patch.object(socket, "socket"):
             tunnel = pb.Tunnel(("100.64.0.1", pb.PORT), lambda frame: None,

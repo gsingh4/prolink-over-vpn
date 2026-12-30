@@ -75,7 +75,7 @@ been used with real decks yet, so the Python one is still here.
 ## Windows PC wired to the decks
 
 **Experimental.** In the [Windows tray](windows/README.md#windows-wired-to-the-decks)
-choose **This PC → Is wired to the decks**. You can also use the standalone
+choose **This computer → Is wired to the decks**. You can also use the standalone
 launcher below. Simulated decks and loopback UDP have been tested. Browsing
 and playback with physical decks still need verification.
 
@@ -112,10 +112,10 @@ exactly one wired adapter is connected.
 
 ```powershell
 # Dedicated, isolated deck switch
-py -3 -I prolink_bridge.py decks --to studio-mac --interface "Ethernet 2" --dhcp auto
+py -3 -I prolink_bridge.py decks --to Booth --interface "Ethernet 2" --dhcp auto
 
 # Router already supplies addresses
-py -3 -I prolink_bridge.py decks --to library-pc --interface "Ethernet 2"
+py -3 -I prolink_bridge.py decks --to Studio --interface "Ethernet 2"
 ```
 
 Automatic DHCP probes for an existing server before serving addresses and

@@ -36,11 +36,12 @@ with a Mac library and a Windows library. Repeat with the
       intended port and library are selected.
 - [ ] Cancel during the router check. Verify the adapter can be reopened
       and no DHCP server is left running. Repeat with Quit during a session.
-- [ ] Disconnect and switch to **Runs rekordbox**. Verify **Listen only**
-      works with a second Windows PC wired to the decks.
+- [ ] Disconnect and switch to **Runs rekordbox**. Select the decks computer
+      and click **Connect**. Verify that a different computer cannot join.
+      Repeat with **Any computer** and initiate from the decks.
 
-- [ ] The launcher lists only connected Ethernet ports and online Mac and
-      Windows library candidates. Verify the name and address before choosing.
+- [ ] The launcher lists only connected Ethernet ports and online
+      library computers. Verify the name and address before choosing.
 - [ ] On an isolated switch without a router, enable automatic DHCP and check
       the bridge reports handing out 10.77.83.0/24 addresses. Restart the
       decks. Verify the decks and remote library receive distinct addresses.

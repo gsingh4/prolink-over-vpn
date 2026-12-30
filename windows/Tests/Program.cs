@@ -46,7 +46,7 @@ var discovery = Tailscale.Parse("""
       "phone":{"OS":"iOS","Online":true,"TailscaleIPs":["100.64.1.5"]},
       "invalid":{"OS":"macOS","Online":true,"TailscaleIPs":["192.168.1.1"]}}}
     """);
-Check(discovery.Computers is [{Name: "deck", Address: "100.64.1.3", IsMac: true}, {Name: "pc", IsMac: false}]);
+Check(discovery.Computers is [{Name: "deck", Address: "100.64.1.3", CanRequestStart: true}, {Name: "pc", CanRequestStart: false}]);
 Check(Tailscale.Parse("""{"BackendState":"Stopped"}""").Computers.Length == 0);
 Check(Tailscale.Parse("""{"BackendState":"Running"}""").Message != null);
 if (args.Contains("--tailscale"))
@@ -63,8 +63,15 @@ void Expect(Phase phase, string action)
 }
 
 Expect(Phase.Idle, "&Connect");
-app.Connect(discovery.Computers[1]);
-Check(fake.Starts == 0);
+var incoming = new Fake();
+var receiver = new Controller(incoming);
+receiver.Connect(discovery.Computers[1]);
+Check(incoming.Target == discovery.Computers[1]);
+incoming.Send(new(Address: "local"));
+Check(receiver.State.Hint.Contains("pc") && !receiver.State.Hint.Contains("Mac"));
+var done = receiver.Stop();
+incoming.Exit.SetResult();
+await done;
 app.Connect(discovery.Computers[0]);
 Check(fake.Target == discovery.Computers[0]);
 app.Connect();
@@ -135,6 +142,14 @@ Check(PythonWorker.Arguments("id", pc, options).SequenceEqual([
     "decks", "--to", pc.Address, "--interface", ethernet.Id.ToString("B"), "--dhcp", "auto", "--tray", "id"]));
 Check(PythonWorker.Arguments("id", HostList.Demo.Computers[0], new(null)).SequenceEqual([
     "decks", "--to", "100.64.0.2", "--tray", "id"]));
+var selected = new Connection(DeckComputer: pc.Address);
+Check(selected.Target(HostList.Demo) == pc && selected.Problem(HostList.Demo, PortList.Demo) == null);
+Check(selected.Problem(new([]), PortList.Demo) != null);
+Check(new Connection().Problem(HostList.Demo, PortList.Demo) != null);
+Check(new Connection(DeckComputer: Connection.AnyComputer).Problem(new([]), PortList.Demo) == null);
+foreach (var computer in HostList.Demo.Computers)
+    Check(PythonWorker.Arguments("id", computer, null).SequenceEqual(
+        ["rekordbox", "--from-computer", computer.Address, "--tray", "id"]));
 Check(PythonWorker.Arguments("id", null, null).SequenceEqual(["rekordbox", "--tray", "id"]));
 app.ResetSelection();
 app.Connect(null, options);
@@ -351,11 +366,22 @@ if (args.Contains("--ui"))
                 panel.Search.Clear();
                 Click(panel.GeneralTab);
                 Check(panel.General.IsVisible);
-                Check(panel.Computers.Items.Count == 2);
+                Check(panel.Computers.Items.Count == 3);
+                Check(!panel.Primary.IsEnabled && (string)panel.Primary.Content == "_Connect");
+                panel.Computers.SelectedIndex = 2;
+                Check(panel.Primary.IsEnabled && panel.Hint.Text.StartsWith("Any computer"));
+                panel.Computers.SelectedIndex = 1;
+                Check(panel.Primary.IsEnabled && panel.Hint.Text.Contains("Studio"));
+                panel.ShowComputers(new([HostList.Demo.Computers[0]]));
+                Check(!panel.Primary.IsEnabled && panel.Computers.SelectedIndex == -1);
+                panel.ShowComputers(HostList.Demo);
+                Check(panel.Computers.SelectedIndex == 1);
+                panel.Computers.SelectedIndex = 0;
+                Check(panel.Primary.IsEnabled && panel.Hint.Text.Contains("Booth"));
                 Check(panel.ComputerGroup.IsVisible);
                 if (args.Contains("--render")) Render(panel, "hosts");
                 var submenu = (ToolStripMenuItem)items[5];
-                Check(submenu.DropDownItems[0].Enabled && !submenu.DropDownItems[1].Enabled);
+                Check(submenu.DropDownItems[0].Enabled && submenu.DropDownItems[1].Enabled);
                 Check(panel.RolePicker.SelectedIndex == 1);
                 panel.RolePicker.IsDropDownOpen = true;
                 panel.UpdateLayout();
@@ -381,12 +407,10 @@ if (args.Contains("--ui"))
                 Check(submenu.DropDownItems[0].Text!.Contains(" + "));
                 if (args.Contains("--render")) Render(panel, "decks");
                 panel.RolePicker.SelectedIndex = 1;
-                Check(panel.ComputerGroup.IsVisible && !submenu.DropDownItems[1].Enabled);
+                Check(panel.ComputerGroup.IsVisible && submenu.DropDownItems[1].Enabled);
                 panel.UpdateLayout();
-                var host = panel.Computers.ItemContainerGenerator.ContainerFromIndex(0);
-                var button = FindConnectButton(host);
-                Check(button != null);
-                Click(button!);
+                Check(panel.Computers.SelectedIndex == 0);
+                Click(panel.Primary);
                 Check(!panel.ComputerGroup.IsVisible);
             }
             if (testingDecks && heading.EndsWith("Linked"))
@@ -445,16 +469,6 @@ if (args.Contains("--ui"))
     Check(thread.Join(50000));
 }
 
-static System.Windows.Controls.Button? FindConnectButton(System.Windows.DependencyObject parent)
-{
-    if (parent is System.Windows.Controls.Button button && button.IsVisible) return button;
-    for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
-    {
-        var result = FindConnectButton(System.Windows.Media.VisualTreeHelper.GetChild(parent, i));
-        if (result != null) return result;
-    }
-    return null;
-}
 static void Click(System.Windows.Controls.Primitives.ButtonBase control)
 {
     var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(control)!;

@@ -1125,7 +1125,7 @@ def find_peer(wanted, peers):
                (p["name"].lower(), p["name"].lower().split(".")[0])]
     if len(matches) == 1:
         return matches[0]
-    lines = [f"  {p['name']}  ({p['os']})" for p in peers
+    lines = [f"  {p['name']}  ({p['ip']})" for p in peers
              if p["online"] and p["os"] in ("macOS", "windows")]
     problem = "More than one computer is" if matches else "No computer is"
     raise BridgeError(f'{problem} called "{wanted}" on Tailscale. Online '
@@ -2331,8 +2331,11 @@ def main():
     rekordbox = roles.add_parser("rekordbox", help="run on the computer with rekordbox")
     if WINDOWS:
         rekordbox.add_argument("--tray", help=argparse.SUPPRESS)
-        rekordbox.add_argument("--from-mac", type=ipaddress.IPv4Address,
-                               help="only accept the decks Mac at this Tailscale address")
+        rekordbox.add_argument("--from-computer", type=ipaddress.IPv4Address,
+                               help="only accept the decks computer at this Tailscale address")
+        # Older tray builds use this spelling.
+        rekordbox.add_argument("--from-mac", dest="from_computer",
+                               type=ipaddress.IPv4Address, help=argparse.SUPPRESS)
     decks = roles.add_parser("decks", help="run on the computer wired to the decks")
     target = decks.add_mutually_exclusive_group(required=True)
     if WINDOWS:
@@ -2357,9 +2360,9 @@ def main():
     decks.add_argument("--record", metavar="FILE",
                        help="save the traffic to a file, for troubleshooting")
     args = parser.parse_args()
-    allowed_ip = getattr(args, "from_mac", None)
+    allowed_ip = getattr(args, "from_computer", None)
     if allowed_ip and allowed_ip not in TAILNET:
-        parser.error("--from-mac requires a Tailscale IPv4 address")
+        parser.error("--from-computer requires a Tailscale IPv4 address")
 
     if getattr(args, "tray", None) is not None:
         if args.role == "decks" and (not args.to or args.record or args.dhcp == "on"

@@ -29,7 +29,7 @@ sealed class Tray : ApplicationContext
     readonly Preferences preferences;
     readonly SetHistory history;
     readonly ToolStripMenuItem playing = new("Now playing");
-    readonly ToolStripMenuItem computers = new("Tailscale &computers");
+    readonly ToolStripMenuItem computers = new("&Computers");
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 15000 };
     readonly bool demo;
     HostList hosts = HostList.Loading;
@@ -111,7 +111,7 @@ sealed class Tray : ApplicationContext
         Log(demo ? "Simulation only. No network access." : "Ready to connect.");
         RefreshStatus();
         UpdateComputers();
-        if (demo || preferences.Connection.Decks) RefreshComputers();
+        if (demo || preferences.Connection.Decks || preferences.Connection.DeckComputer != null) RefreshComputers();
         if (preferences.Connection.Decks) RefreshPorts();
         icon.Visible = true;
     }
@@ -129,6 +129,7 @@ sealed class Tray : ApplicationContext
                 hosts = next;
                 UpdateComputers();
                 Window?.ShowComputers(hosts);
+                if (controller.State.Phase == Phase.Idle) RefreshStatus();
             }
         }
         finally { discovering = false; }
@@ -155,7 +156,7 @@ sealed class Tray : ApplicationContext
         try { preferences.SetConnection(connection); }
         catch (Exception ex) { Log($"Could not save connection settings. {ex.Message}"); }
         controller.ResetSelection();
-        UpdateComputers();
+        if (connection.Decks || switched) UpdateComputers();
         if (switched) RefreshPorts();
         RefreshStatus();
     }
@@ -175,11 +176,7 @@ sealed class Tray : ApplicationContext
             rows.Add(Caption($"Connect to {first.Name} + {second.Name}"), null, (_, _) => Toggle());
         foreach (var computer in hosts.Computers)
         {
-            bool eligible = preferences.Connection.Decks || computer.IsMac;
-            var row = new ToolStripMenuItem(Caption(eligible
-                ? $"Connect to {computer.Name}  ·  {computer.Address}"
-                : $"{computer.Name}  ·  Windows  ·  {computer.Address}"));
-            row.Enabled = eligible;
+            var row = new ToolStripMenuItem(Caption($"Connect to {computer.Name}  ·  {computer.Address}"));
             row.Click += (_, _) => Choose(computer);
             rows.Add(row);
         }
@@ -197,7 +194,11 @@ sealed class Tray : ApplicationContext
             if (single.Problem(hosts, ports) != null) Open(false);
             else controller.Connect(computer, new(single.Port, preferences.AutoDhcp, null, single.ReadAhead));
         }
-        else controller.Connect(computer);
+        else
+        {
+            Configure(preferences.Connection with { DeckComputer = computer.Address });
+            Toggle();
+        }
     }
 
     void Toggle()
@@ -209,8 +210,8 @@ sealed class Tray : ApplicationContext
             return;
         }
         var connection = preferences.Connection;
-        if (!connection.Decks) controller.Connect(controller.Target);
-        else if (connection.Problem(hosts, ports) != null) Open(false);
+        if (connection.Problem(hosts, ports) != null) Open(false);
+        else if (!connection.Decks) controller.Connect(connection.Target(hosts));
         else controller.Connect(connection.Target(hosts), new(connection.Port, preferences.AutoDhcp, connection.Second, connection.ReadAhead));
     }
 
@@ -231,9 +232,19 @@ sealed class Tray : ApplicationContext
         controller.State.Phase is not (Phase.Idle or Phase.Failed)
         ? preferences.Connection with { Library = target.Address, Second = controller.ActiveDecks?.Second } : null;
 
-    Status CurrentStatus => preferences.Connection.Decks && controller.State.Phase == Phase.Idle
-        ? Status.Idle with { Hint = "Connect to the computer running rekordbox over Tailscale." }
-        : controller.State;
+    Status CurrentStatus
+    {
+        get
+        {
+            if (controller.State.Phase != Phase.Idle) return controller.State;
+            var connection = preferences.Connection;
+            string hint = connection.Decks ? "Connect to the computer running rekordbox over Tailscale." :
+                connection.DeckComputer == Connection.AnyComputer ? "Any computer that can reach this bridge over Tailscale can connect." :
+                connection.Target(hosts) is { } chosen ? $"Only {chosen.Name} can connect to this library." :
+                connection.Problem(hosts, ports) ?? Status.Idle.Hint;
+            return Status.Idle with { Hint = hint };
+        }
+    }
 
     void RefreshStatus()
     {
@@ -242,7 +253,7 @@ sealed class Tray : ApplicationContext
         hint.Text = Caption(s.Hint);
         details.Text = Caption(s.Details);
         details.Visible = s.Details.Length > 0;
-        action.Text = s.Phase == Phase.Idle && !preferences.Connection.Decks ? "&Listen only" : s.Action;
+        action.Text = s.Action;
         action.Enabled = s.Phase != Phase.Stopping;
         computers.Visible = s.Phase is Phase.Idle or Phase.Failed;
         var tooltip = $"ProLink Bridge · {prefix}{s.Heading}";
@@ -265,7 +276,6 @@ sealed class Tray : ApplicationContext
             Window.RefreshRequested += RefreshPorts;
             Window.Configured += Configure;
             Window.ShowPorts(ports);
-            Window.Chosen += Choose;
             Window.ShowComputers(hosts);
             Window.Closed += (_, _) => Window = null;
             Window.StatusChanged(CurrentStatus, ActiveSelection);

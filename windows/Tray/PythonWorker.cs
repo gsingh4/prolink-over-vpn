@@ -40,7 +40,7 @@ sealed class PythonWorker : IWorker
             yield return "rekordbox";
             if (target != null)
             {
-                yield return "--from-mac";
+                yield return "--from-computer";
                 yield return target.Address;
             }
         }
@@ -79,8 +79,8 @@ sealed class PythonWorker : IWorker
             await RunSession(launch, update =>
             {
                 report(update);
-                if (target == null || update.Address == null || request != null || lifetime.IsCancellationRequested) return;
-                // A Mac already talking to us owns its session independently.
+                if (target is not { CanRequestStart: true } || update.Address == null || request != null || lifetime.IsCancellationRequested) return;
+                // A computer already talking to us owns its session independently.
                 request = update.Peer != null ? Task.CompletedTask :
                     MacRequest.Run(IPAddress.Parse(update.Address),
                         new IPEndPoint(IPAddress.Parse(target.Address), MacRequest.Port),

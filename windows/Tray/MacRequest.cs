@@ -9,10 +9,10 @@ namespace ProLink;
 static class MacRequest
 {
     internal const int Port = 47801;
-    internal const string Requesting = "Asking the Mac to connect…";
-    internal const string Accepted = "The Mac accepted. Waiting for the decks bridge to respond.";
-    internal const string Stopped = "The Mac stopped. Check its Activity, then reconnect.";
-    internal const string Manual = "On the Mac, allow this PC in General or connect manually.";
+    internal const string Requesting = "Asking the decks computer to connect…";
+    internal const string Accepted = "The decks computer accepted. Waiting for the decks bridge to respond.";
+    internal const string Stopped = "The decks computer stopped. Check its Activity, then reconnect.";
+    internal const string Manual = "On the decks computer, allow this computer in General or click Connect.";
 
     internal static async Task Run(IPAddress local, IPEndPoint remote, Action<string> status,
         CancellationToken stop)
@@ -35,8 +35,8 @@ static class MacRequest
                 sent = false;
                 status(reply[0] switch
                 {
-                    (byte)'B' => "The Mac is already busy. Its current session was left running.",
-                    (byte)'N' => "Enable Connect without a password on the Mac and check its settings.",
+                    (byte)'B' => "The decks computer is already busy. Its current session was left running.",
+                    (byte)'N' => "Enable Connect without a password on the decks computer and check its settings.",
                     _ => Manual
                 });
                 return;
@@ -46,7 +46,7 @@ static class MacRequest
             int count = await stream.ReadAsync(reply, stop);
             if (count == 1 && reply[0] == 'E')
                 status(Stopped);
-            else status("The Mac control connection closed. Check the Mac if the link drops.");
+            else status("The control connection closed. Check the decks computer if the link drops.");
         }
         catch (Exception ex) when (ex is SocketException or IOException or OperationCanceledException)
         {

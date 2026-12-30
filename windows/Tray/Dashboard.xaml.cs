@@ -91,6 +91,10 @@ partial class Dashboard : Window
         RolePicker.SelectionChanged += (_, _) => {
             if (!syncing) Configured?.Invoke(preferences.Connection with { Decks = RolePicker.SelectedIndex == 0 });
         };
+        Computers.SelectionChanged += (_, _) => {
+            if (!syncing && !preferences.Connection.Decks)
+                Configured?.Invoke(preferences.Connection with { DeckComputer = (Computers.SelectedItem as ComputerOption)?.Address });
+        };
         LibraryPicker.SelectionChanged += (_, _) => {
             if (!syncing && LibraryPicker.SelectedItem is Choice<string?> library)
                 Configured?.Invoke(preferences.Connection with {
@@ -176,7 +180,6 @@ partial class Dashboard : Window
     }
 
     internal event Action? RefreshRequested;
-    internal event Action<Computer>? Chosen;
     HostList hosts = HostList.Loading;
     Update? lastSample;
     internal event Action<Connection>? Configured;
@@ -195,6 +198,8 @@ partial class Dashboard : Window
         public override string ToString() => Label;
     }
 
+    record ComputerOption(string Name, string Detail, string Address);
+
     void SyncChoices()
     {
         var selection = activeSelection ?? preferences.Connection;
@@ -204,13 +209,21 @@ partial class Dashboard : Window
         DeckSettings.Visibility = selection.Decks ? Visibility.Visible : Visibility.Collapsed;
         string? problem = selection.Problem(hosts, ports);
         Primary.IsEnabled = phase != Phase.Stopping && (!editable || problem == null);
-        if (!selection.Decks) return;
-
         syncing = true;
         try
         {
+            if (!selection.Decks)
+            {
+                var choices = hosts.Computers.Select(c => new ComputerOption(c.Name, c.Address, c.Address)).ToList();
+                choices.Add(new("Any computer", "Accept an incoming connection over Tailscale", Connection.AnyComputer));
+                if (Computers.ItemsSource is not List<ComputerOption> previous || !choices.SequenceEqual(previous))
+                    Computers.ItemsSource = choices;
+                Computers.SelectedIndex = choices.FindIndex(c => c.Address == selection.DeckComputer);
+                HostHint.Text = hosts.Message ?? "Online on Tailscale";
+                return;
+            }
             var libraries = hosts.Computers.Select(c => new Choice<string?>(
-                $"{c.Name}  ·  {c.Description}", c.Address)).ToList();
+                $"{c.Name}  ·  {c.Address}", c.Address)).ToList();
             libraries.Insert(0, new("Choose a computer…", null));
             if (selection.Library != null && selection.Target(hosts) == null)
                 libraries.Add(new(selection.Library, selection.Library));
@@ -245,20 +258,11 @@ partial class Dashboard : Window
     internal void ShowComputers(HostList list)
     {
         hosts = list;
-        HostHint.Text = list.Message ?? (list.Computers.Any(c => c.IsMac)
-            ? "Connect to an approved Mac or use Listen only to accept a connection from a Mac or Windows PC."
-            : "Use Listen only, then connect from the computer wired to the decks.");
-        Computers.ItemsSource = list.Computers;
         SyncChoices();
         Sample(lastSample);
     }
 
     void RefreshHosts(object sender, RoutedEventArgs e) => RefreshRequested?.Invoke();
-    void ClickName(object sender, MouseButtonEventArgs e) => ChooseHost(sender, e);
-    void ChooseHost(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: Computer { IsMac: true } computer }) Chosen?.Invoke(computer);
-    }
     internal void StatusChanged(Status status, Connection? active = null)
     {
         activeSelection = active;
@@ -267,7 +271,7 @@ partial class Dashboard : Window
         if (phase == Phase.Starting) General.ScrollToTop();
         Heading.Text = status.Heading;
         Hint.Text = status.Hint;
-        Primary.Content = phase == Phase.Idle && !preferences.Connection.Decks ? "_Listen only" : status.Action.Replace('&', '_');
+        Primary.Content = status.Action.Replace('&', '_');
         Primary.IsDefault = phase is Phase.Idle or Phase.Failed;
         DrawSymbol();
     }
@@ -311,7 +315,7 @@ partial class Dashboard : Window
         if (update?.Reads is long reads) rows.Add(new("Read-ahead", $"{update.Hits} of {reads} reads answered"));
         if (update?.Ethernet is string port)
             rows.Add(new("Ethernet", update.Serving == true ? $"{port} · DHCP running" : port));
-        if (address != null) rows.Add(new("This PC on Tailscale", address));
+        if (address != null) rows.Add(new("This computer on Tailscale", address));
         if (Facts.ItemsSource is not List<Fact> prior || !prior.SequenceEqual(rows)) Facts.ItemsSource = rows;
     }
 

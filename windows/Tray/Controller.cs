@@ -22,7 +22,7 @@ record Status(Phase Phase, string Heading, string Hint, string Details = "")
         _ => "&Disconnect"
     };
 
-    public static readonly Status Idle = new(Phase.Idle, "Disconnected", "Choose a Mac below or listen for a connection.");
+    public static readonly Status Idle = new(Phase.Idle, "Disconnected", "Choose the computer wired to the decks, then connect.");
 }
 
 interface IWorker
@@ -63,12 +63,11 @@ sealed class Controller(IWorker worker)
     public void Connect(Computer? target = null, DeckOptions? decks = null)
     {
         if (session != null) return;
-        if (decks == null && target is { IsMac: false }) return;
         if (decks != null && (target == null || target.Address == decks.Second || decks is { Port: null, AutoDhcp: true })) return;
         ActiveDecks = decks;
         Target = target;
         session = new();
-        Show(new(Phase.Starting, "Starting…", "Approve the Windows administrator prompt."));
+        Show(new(Phase.Starting, "Starting…", "Approve the administrator prompt."));
         Completion = Listen(session, decks);
     }
 
@@ -93,10 +92,11 @@ sealed class Controller(IWorker worker)
     {
         bool connected = false;
         string? failure = null;
-        string? macStopped = null;
+        string? remoteStopped = null;
         string waiting = decks?.Second != null ? "Start the bridge in rekordbox mode on both library computers." :
             decks != null ? $"Start the bridge in rekordbox mode on {Target!.Name}." :
-            Target == null ? "Connect from the computer wired to the decks." : MacRequest.Requesting;
+            Target == null ? "Connect from the computer wired to the decks." :
+            Target.CanRequestStart ? MacRequest.Requesting : $"On {Target.Name}, select this computer and click Connect.";
         void Receive(Update u)
         {
             if (session != owner || owner.IsCancellationRequested) return;
@@ -105,7 +105,7 @@ sealed class Controller(IWorker worker)
             if (u.Invitation != null)
             {
                 waiting = u.Invitation;
-                if (waiting == MacRequest.Stopped) macStopped = waiting;
+                if (waiting == MacRequest.Stopped) remoteStopped = waiting;
                 if (State.Phase is Phase.Waiting or Phase.Reconnecting)
                     Show(State with { Hint = waiting }, Snapshot);
                 else Logged?.Invoke(waiting);
@@ -116,7 +116,7 @@ sealed class Controller(IWorker worker)
             if (u.Peer == null)
             {
                 Show(connected
-                    ? new(Phase.Reconnecting, "Reconnecting…", macStopped ?? $"Check Tailscale and {Target?.Name ?? "the decks computer"}.", u.Address)
+                    ? new(Phase.Reconnecting, "Reconnecting…", remoteStopped ?? $"Check Tailscale and {Target?.Name ?? "the decks computer"}.", u.Address)
                     : new(Phase.Waiting, decks?.Second != null ? "Waiting for the libraries" :
                         $"Waiting for {Target?.Name ?? "the decks computer"}", waiting, u.Address), u);
                 return;
@@ -176,7 +176,7 @@ sealed class Demo : IWorker
                 Links = decks.Second == null ? null : [new(peer, sample.Peer != null, 23), new(decks.Second, sample.Peer != null, 37)],
                 Ethernet = "Ethernet", Serving = decks.AutoDhcp, Delay = update.Peer == null ? null : 23
             });
-            if (decks == null && target != null && update == sequence[0]) report(new(Invitation: MacRequest.Accepted));
+            if (decks == null && target is { CanRequestStart: true } && update == sequence[0]) report(new(Invitation: MacRequest.Accepted));
         }
         await Task.Delay(3000, stop);
         throw new IOException("Simulated adapter failure.");

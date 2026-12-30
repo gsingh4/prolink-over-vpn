@@ -4,18 +4,14 @@ using System.Text.Json;
 
 namespace ProLink;
 
-record Computer(string Name, string Address, string OS)
-{
-    public bool IsMac => OS == "macOS";
-    public string Description => $"{OS}  ·  {Address}";
-}
+record Computer(string Name, string Address, bool CanRequestStart);
 
 record HostList(Computer[] Computers, string? Message = null)
 {
     public static readonly HostList Loading = new([], "Checking Tailscale…");
     public static readonly HostList Demo = new([
-        new("studio-mac", "100.64.0.2", "macOS"),
-        new("library-pc", "100.64.0.3", "Windows")]);
+        new("Booth", "100.64.0.2", true),
+        new("Studio", "100.64.0.3", false)]);
 }
 
 static class Tailscale
@@ -44,18 +40,17 @@ static class Tailscale
             var name = node.DNSName?.Split('.')[0];
             if (string.IsNullOrWhiteSpace(name)) name = node.HostName;
             computers.Add(new(string.IsNullOrWhiteSpace(name) ? ip : name, ip,
-                node.OS == "macOS" ? "macOS" : "Windows"));
+                node.OS == "macOS"));
         }
-        return new(computers.OrderByDescending(c => c.IsMac)
-            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Address).ToArray(),
-            computers.Count == 0 ? "No Mac or Windows computers online." : null);
+        return new(computers.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Address).ToArray(),
+            computers.Count == 0 ? "No computers online." : null);
     }
 
     public static async Task<HostList> Discover()
     {
         var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             "Tailscale", "tailscale.exe");
-        if (!File.Exists(exe)) return new([], "Tailscale CLI not found. Check the Windows installation.");
+        if (!File.Exists(exe)) return new([], "Tailscale CLI not found. Check your Tailscale installation.");
         try
         {
             using var child = Process.Start(new ProcessStartInfo(exe, "status --json")

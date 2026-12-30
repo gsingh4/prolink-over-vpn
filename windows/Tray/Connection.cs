@@ -4,13 +4,22 @@ using System.Text.Json;
 namespace ProLink;
 
 record Connection(bool Decks = false, string? Library = null, Guid? Port = null,
-                  string? Second = null, bool ReadAhead = false)
+                  string? Second = null, bool ReadAhead = false, string? DeckComputer = null)
 {
-    public Computer? Target(HostList hosts) => hosts.Computers.FirstOrDefault(c => c.Address == Library);
+    // Missing or offline selections must never broaden access to the whole tailnet.
+    public const string AnyComputer = "*";
+    public Computer? Target(HostList hosts) =>
+        hosts.Computers.FirstOrDefault(c => c.Address == (Decks ? Library : DeckComputer));
 
     public string? Problem(HostList hosts, PortList ports)
     {
-        if (!Decks) return null;
+        if (!Decks)
+        {
+            if (DeckComputer == AnyComputer) return null;
+            if (hosts.Message != null) return hosts.Message;
+            if (DeckComputer == null) return "Choose the computer wired to the decks.";
+            return Target(hosts) == null ? $"Computer {DeckComputer} is offline. Choose another or refresh." : null;
+        }
         if (hosts.Message != null) return hosts.Message;
         if (Target(hosts) == null)
             return Library == null ? "Choose the computer running rekordbox." :

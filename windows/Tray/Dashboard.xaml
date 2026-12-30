@@ -169,13 +169,13 @@
      </Border>
      <DockPanel Margin="0,10,0,23" LastChildFill="False">
       <Button x:Name="Primary" DockPanel.Dock="Right" Click="PerformAction" MinWidth="103"/>
-      <Button x:Name="CopyAddress" DockPanel.Dock="Left" Click="CopyIP" Content="Copy _PC address" ToolTip="Copy this PC’s Tailscale address"/>
+      <Button x:Name="CopyAddress" DockPanel.Dock="Left" Click="CopyIP" Content="Copy _address" ToolTip="Copy this computer’s Tailscale address"/>
      </DockPanel>
      <Border x:Name="RoleGroup" Style="{StaticResource Group}" Margin="0,0,0,12">
       <StackPanel>
        <DockPanel Margin="0,8">
-        <TextBlock Width="155" VerticalAlignment="Center" Text="This PC"/>
-        <ComboBox x:Name="RolePicker" AutomationProperties.Name="This PC">
+        <TextBlock Width="155" VerticalAlignment="Center" Text="This computer"/>
+        <ComboBox x:Name="RolePicker" AutomationProperties.Name="This computer">
          <ComboBoxItem Content="Is wired to the decks"/>
          <ComboBoxItem Content="Runs rekordbox"/>
         </ComboBox>
@@ -220,56 +220,51 @@
       <StackPanel>
        <DockPanel Margin="0,10,0,6">
         <Button DockPanel.Dock="Right" Content="_Refresh" Click="RefreshHosts" Padding="10,3"/>
-        <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Online on Tailscale"/>
+        <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Computers"/>
        </DockPanel>
        <TextBlock x:Name="HostHint" Style="{StaticResource Detail}" Margin="0,0,0,10"/>
-       <ItemsControl x:Name="Computers">
-        <ItemsControl.ItemTemplate>
-         <DataTemplate>
-          <StackPanel>
-           <Border Style="{StaticResource Rule}"/>
-           <DockPanel Margin="0,9">
-            <Grid DockPanel.Dock="Right" VerticalAlignment="Center">
-             <Button Content="Connect" Click="ChooseHost" AutomationProperties.Name="{Binding Name}"
-                     ToolTip="Ask this Mac to start the decks bridge">
-              <Button.Style>
-               <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                <Style.Triggers>
-                 <DataTrigger Binding="{Binding IsMac}" Value="False">
-                  <Setter Property="Visibility" Value="Collapsed"/>
-                 </DataTrigger>
-                </Style.Triggers>
-               </Style>
-              </Button.Style>
-             </Button>
-             <TextBlock Text="Use Listen only" Foreground="{DynamicResource Muted}" FontSize="13">
-              <TextBlock.Style>
-               <Style TargetType="TextBlock">
-                <Style.Triggers>
-                 <DataTrigger Binding="{Binding IsMac}" Value="True">
-                  <Setter Property="Visibility" Value="Collapsed"/>
-                 </DataTrigger>
-                </Style.Triggers>
-               </Style>
-              </TextBlock.Style>
-             </TextBlock>
-            </Grid>
-            <StackPanel Margin="0,0,8,0" Background="Transparent" MouseLeftButtonUp="ClickName">
-             <StackPanel.Style>
-              <Style TargetType="StackPanel">
-               <Style.Triggers>
-                <DataTrigger Binding="{Binding IsMac}" Value="True"><Setter Property="Cursor" Value="Hand"/></DataTrigger>
-               </Style.Triggers>
-              </Style>
-             </StackPanel.Style>
-             <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"/>
-             <TextBlock Text="{Binding Description}" Style="{StaticResource Detail}"/>
-            </StackPanel>
-           </DockPanel>
-          </StackPanel>
-         </DataTemplate>
-        </ItemsControl.ItemTemplate>
-       </ItemsControl>
+       <ListBox x:Name="Computers" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,6"
+                AutomationProperties.Name="Computers" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+        <ListBox.ItemContainerStyle>
+         <Style TargetType="ListBoxItem">
+          <Setter Property="Cursor" Value="Hand"/>
+          <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+          <Setter Property="Template">
+           <Setter.Value>
+            <ControlTemplate TargetType="ListBoxItem">
+             <Border x:Name="Option" Background="Transparent" BorderThickness="1" BorderBrush="Transparent"
+                     Padding="10,7" CornerRadius="6" Margin="0,1">
+              <DockPanel>
+               <Grid Width="16" Height="16" Margin="0,0,12,0" DockPanel.Dock="Left">
+                <Ellipse x:Name="Ring" Stroke="{DynamicResource Muted}" StrokeThickness="1.5"/>
+                <Ellipse x:Name="Dot" Fill="White" Width="6" Height="6" Visibility="Collapsed"/>
+               </Grid>
+               <StackPanel>
+                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Ink}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="{Binding Detail}" Style="{StaticResource Detail}"/>
+               </StackPanel>
+              </DockPanel>
+             </Border>
+             <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+               <Setter TargetName="Option" Property="Background" Value="{DynamicResource Hover}"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+               <Setter TargetName="Option" Property="Background" Value="{DynamicResource Selected}"/>
+               <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource Blue}"/>
+               <Setter TargetName="Ring" Property="Fill" Value="{DynamicResource Blue}"/>
+               <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True">
+               <Setter TargetName="Option" Property="BorderBrush" Value="{DynamicResource Blue}"/>
+              </Trigger>
+             </ControlTemplate.Triggers>
+            </ControlTemplate>
+           </Setter.Value>
+          </Setter>
+         </Style>
+        </ListBox.ItemContainerStyle>
+       </ListBox>
       </StackPanel>
      </Border>
      <Border Style="{StaticResource Group}" Margin="0,12,0,0">
