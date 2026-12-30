@@ -6,6 +6,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let model: AppModel
+    private let requests = WindowsRequests()
     private let menu = NSMenu()
     private var statusItem: NSStatusItem!
     private var changes: AnyCancellable?
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) { model.refresh() }
 
     private func update() {
+        requests.update(model)
         let summary = model.summary
         statusItem.button?.image = LinkGlyph.image(summary.tone)
         statusItem.button?.appearsDisabled = summary.tone == .idle

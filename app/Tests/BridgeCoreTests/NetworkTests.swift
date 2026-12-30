@@ -141,6 +141,17 @@ final class LookupTests: XCTestCase {
                        Tailscale(isRunning: false, peers: []))
     }
 
+    func testWindowsRequestIdentities() throws {
+        let json = """
+        {"BackendState":"Running","TailscaleIPs":["fd7a::1","100.64.0.8"],"Peer":{
+          "a":{"ID":"stable-id","HostName":"studio","OS":"windows","Online":true,"TailscaleIPs":["100.64.0.1"]},
+          "b":{"ID":"other","HostName":"mac","OS":"macOS","Online":true,"TailscaleIPs":["100.64.0.2"]}}}
+        """
+        let status = try XCTUnwrap(Tailscale.parse(Data(json.utf8)))
+        XCTAssertEqual(status.localIP, "100.64.0.8")
+        XCTAssertEqual(status.peers.compactMap(\.windowsNodeID), ["stable-id"])
+    }
+
     func testPorts() throws {
         let lan = EthernetPort(id: "en7", name: "USB LAN"), other = EthernetPort(id: "en8", name: "USB LAN 2")
         XCTAssertNil(try EthernetPort.choose(from: []))

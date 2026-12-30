@@ -695,6 +695,21 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
     }
 
+    func testRemoteRequestNeverFallsBackToPassword() {
+        let bridge = Bridge { _, _ in XCTFail("A remote request opened a password prompt") }
+        bridge.connect(BridgeSettings(role: .decks, peerIP: "100.64.0.1"), requireHelper: true)
+        guard case .failed = bridge.phase else { return XCTFail("Missing helper was accepted") }
+        XCTAssertNil(bridge.settings)
+    }
+
+    func testRemoteRequestWithUnresponsiveHelper() {
+        let slow = SlowHelper(delay: nil)
+        let bridge = Bridge(helper: slow.connect, helperTimeout: 0.1) { _, _ in XCTFail("password prompt") }
+        bridge.connect(BridgeSettings(role: .decks, peerIP: "100.64.0.1"), requireHelper: true)
+        wait(bridge) { !$0.isActive }
+        guard case .failed = bridge.phase else { return XCTFail("Expected helper failure") }
+    }
+
     func testAsksForAPasswordIfTheHelperIsGone() {
         var arguments: [String] = []
         let bridge = Bridge(helper: { NSXPCConnection(machServiceName: "com.gsingh4.nowhere") }) { arguments = $0; $1(.cancelled) }

@@ -36,6 +36,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var peers: [Peer] = []
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
+    @Published private(set) var localIP: String?
+    @Published var allowedPC: String? {
+        didSet { defaults.set(allowedPC, forKey: "allowedPC") }
+    }
+    @Published var requestError: String?
+    private(set) var requestOwner: UUID?
     @Published private(set) var loginItemError: String?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
@@ -43,6 +49,7 @@ final class AppModel: ObservableObject {
         self.bridge = bridge
         self.history = history
         self.defaults = defaults
+        allowedPC = defaults.string(forKey: "allowedPC")
         readsAhead = defaults.bool(forKey: "readsAhead")
         hiddenPeerIDs = Set(defaults.stringArray(forKey: "hiddenPeerIDs") ?? [])
         self.peers = peers
@@ -63,6 +70,28 @@ final class AppModel: ObservableObject {
 
     var peer: Peer? { peers.first { $0.id == peerID } }
     var otherPeer: Peer? { peers.first { $0.id == otherPeerID } }
+
+    /// Resolve explicit permission against the current Tailscale inventory.
+    /// Never authorize by a saved display name or a remembered offline IP.
+    var requestingPC: Peer? {
+        guard role == .decks, !tailscaleIsOff, let allowedPC, !allowedPC.isEmpty else { return nil }
+        return peers.first { $0.windowsNodeID == allowedPC && $0.online }
+    }
+
+    func acceptRequest(from ip: String, owner: UUID) -> Bool {
+        guard let pc = requestingPC, pc.ip == ip, !phase.isActive, !isChangingHelper,
+              let connection = settings(pc, nil) else { return false }
+        findHelper()
+        guard helperState == .ready else { return false }
+        picked = pc
+        start(connection, owner: owner)
+        return phase.isActive
+    }
+
+    func stopRequest(_ owner: UUID) {
+        guard requestOwner == owner else { return }
+        disconnect()
+    }
 
     /// Whether the menu offers computers to connect to. Not during a connection, because switching would stop the music.
     var offersComputers: Bool { role == .decks && !phase.isActive }
@@ -216,12 +245,14 @@ final class AppModel: ObservableObject {
         connect()
     }
 
-    private func start(_ settings: BridgeSettings) {
+    private func start(_ settings: BridgeSettings, owner: UUID? = nil) {
+        requestOwner = owner
         history.start()
-        bridge.connect(settings)
+        bridge.connect(settings, requireHelper: owner != nil)
     }
 
     func disconnect() {
+        requestOwner = nil
         bridge.disconnect()
         history.save()
     }
@@ -242,6 +273,7 @@ final class AppModel: ObservableObject {
 
     func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
         tailscaleIsOff = tailscale?.isRunning != true
+        localIP = tailscale?.localIP
         self.ports = ports
         guard let tailscale, tailscale.isRunning || !tailscale.peers.isEmpty else { return }
         var found = tailscale.peers

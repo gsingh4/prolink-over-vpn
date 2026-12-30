@@ -62,6 +62,33 @@ struct GeneralSettings: View {
 
             if model.role == .decks {
                 Section {
+                    Picker("Allow connections from", selection: $model.allowedPC) {
+                        Text("Off").tag(String?.none)
+                        ForEach(model.peers.filter { $0.windowsNodeID != nil }) { pc in
+                            Text("\(pc.name) · \(pc.ip)").tag(pc.windowsNodeID)
+                        }
+                        if let id = model.allowedPC, !model.peers.contains(where: { $0.windowsNodeID == id }) {
+                            Text("PC unavailable").tag(String?.some(id))
+                        }
+                    }
+                    .disabled(model.phase.isActive)
+                } footer: {
+                    if model.allowedPC != nil {
+                        if let error = model.requestError {
+                            Text(error)
+                        } else if model.helperState == .outdated {
+                            Button("Update helper for Windows connections") { model.setHelper(installed: true) }
+                                .disabled(model.phase.isActive || model.isChangingHelper)
+                        } else if model.helperState == .missing {
+                            Text("Turn on Connect without a password to start from Windows.")
+                        } else if model.requestingPC == nil || model.localIP == nil {
+                            Text("Waiting for this Mac and the selected PC to be online on Tailscale.")
+                        } else {
+                            Text("The selected PC can start a session while this app is open.")
+                        }
+                    }
+                }
+                Section {
                     Toggle(isOn: $model.readsAhead) {
                         Text("Load tracks ahead")
                         Text("Experimental. Turn this off if tracks don't load.")
