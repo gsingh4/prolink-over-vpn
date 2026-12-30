@@ -4,7 +4,7 @@ Makes a computer running rekordbox somewhere else appear to be plugged into the
 same switch as your decks, so you can load its tracks with LINK EXPORT.
 
 ```
-rekordbox computer ── Tailscale ── this Mac ── Ethernet ── switch ── decks
+rekordbox computer ── Tailscale ── decks computer ── Ethernet ── switch ── decks
 ```
 
 ![The app's settings window](docs/settings-light.png)
@@ -70,6 +70,58 @@ This Swift bridge replaces the Python one on Macs. It gives the same results on
 recorded deck traffic, and rekordbox joins it in the rehearsal below. It has not
 been used with real decks yet, so the Python one is still here.
 
+## Windows PC wired to the decks
+
+**Experimental.** This is the Windows decks backend and interactive launcher.
+It has been tested with simulated decks and loopback UDP. Live Ethernet,
+hardware and playback still need testing. The Mac app and the Windows
+rekordbox launcher work as before. No tray app or remote-start feature is
+required on the decks PC.
+
+1. Connect the Windows PC to the decks' switch by Ethernet. Keep a separate
+   internet connection for Tailscale, such as Wi-Fi.
+2. On the PC install Python 3 with the `py` launcher, Tailscale and
+   [Npcap](https://npcap.com/#download). Npcap supplies
+   [Ethernet frame I/O](https://npcap.com/guide/npcap-tutorial.html).
+   TAP-Windows6 is for the Windows **rekordbox** role only.
+3. On the remote Mac or PC, start the [rekordbox side](#the-rekordbox-computer).
+   On a Mac running the menu bar app choose **Runs rekordbox** and **Connect**.
+   Tailscale must let the decks PC reach that computer on UDP 47800.
+4. Double-click [start-decks-side.bat](start-decks-side.bat) on the decks PC.
+   Approve elevation. Select the physical Ethernet port, then the online
+   computer running rekordbox. Only answer **yes** for automatic DHCP if this
+   is a dedicated switch without a router. Otherwise leave it off.
+5. If the bridge starts handing out addresses, restart the decks. When the
+   bridge says `Connected`, open or restart rekordbox in EXPORT mode on the
+   remote computer. Click LINK and test browsing from the decks.
+6. Press Ctrl+C to stop. See the [Windows hardware checks](docs/windows-decks.md)
+   for troubleshooting and verification.
+
+List ports and check the Npcap library without elevation, opening a capture
+handle or sending frames. Run from the repository root.
+
+```powershell
+py -3 -I prolink_bridge.py decks --list-interfaces
+```
+
+For manual selection, run one of these commands in an administrator terminal.
+Replace the sample name with the remote computer's Tailscale name or IPv4
+address. Use the listed Ethernet name or GUID. Omit `--interface` only when
+exactly one wired adapter is connected.
+
+```powershell
+# Dedicated, isolated deck switch
+py -3 -I prolink_bridge.py decks --to studio-mac --interface "Ethernet 2" --dhcp auto
+
+# Router already supplies addresses
+py -3 -I prolink_bridge.py decks --to library-pc --interface "Ethernet 2"
+```
+
+Automatic DHCP probes for an existing server before serving addresses and
+yields if the router answers later. A missed reply is possible. Never enable
+it on a shared network. Without `--dhcp` the bridge checks for a router but
+does not offer leases. This mode supports a single library computer.
+
 ## Or use the terminal
 
 ### The rekordbox computer
@@ -91,6 +143,10 @@ sudo /usr/bin/python3 prolink_bridge.py rekordbox
 If macOS asks, allow rekordbox to find devices on the local network.
 
 ### The decks
+
+For Windows use the [Windows decks launcher](#windows-pc-wired-to-the-decks).
+
+**macOS**
 
 Connect this Mac to the decks' switch with an Ethernet cable. Wi-Fi won't work.
 

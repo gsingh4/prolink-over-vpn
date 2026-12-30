@@ -5,9 +5,9 @@ Makes a remote computer running rekordbox appear to be plugged into the same
 Ethernet switch as your decks, by carrying Ethernet frames over Tailscale.
 
     rekordbox computer (macOS/Windows):  prolink_bridge.py rekordbox
-    computer wired to the decks (macOS): prolink_bridge.py decks --to NAME
+    computer wired to decks (macOS/Windows): prolink_bridge.py decks --to NAME
 
-Standard library only. See README.md for setup.
+Windows decks require Npcap. No Python packages needed. See README.md.
 """
 
 import argparse
@@ -725,6 +725,173 @@ def choose_deck_port(requested):
 # Windows network interface
 # --------------------------------------------------------------------------
 
+class WiredPort(collections.namedtuple("WiredPort", "name guid active")):
+    @property
+    def device(self):
+        return rf"\Device\NPF_{self.guid}"
+
+
+def windows_adapters():
+    """Read all MACs, including virtual ones. Only offer physical Ethernet."""
+    from pathlib import Path
+    powershell = (Path(os.environ["SystemRoot"]) / "System32" /
+                  "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    script = """
+    $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $adapters = Get-NetAdapter -IncludeHidden | Select-Object Name, InterfaceGuid,
+        HardwareInterface, Virtual, InterfaceType, Status, MacAddress
+    ConvertTo-Json -InputObject @($adapters) -Compress
+    """
+    try:
+        data = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive",
+                               "-Command", script], capture_output=True,
+                              timeout=20, check=True)
+        return parse_windows_adapters(json.loads(data.stdout))
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        raise BridgeError("Can't list Ethernet adapters. Check that "
+                          f"Get-NetAdapter works in Windows PowerShell. {e}")
+
+
+def parse_windows_adapters(rows):
+    import uuid
+    ports, macs = [], set()
+    for row in rows:
+        raw = (row.get("MacAddress") or "").replace("-", "").replace(":", "")
+        mac = bytes.fromhex(raw) if re.fullmatch("[0-9a-fA-F]{12}", raw) else None
+        if mac:
+            macs.add(mac)
+        if (not row.get("HardwareInterface") or row.get("Virtual")
+                or row.get("InterfaceType") != 6 or not row.get("Name")
+                or row.get("Status") == "Not Present" or not mac):
+            continue
+        guid = "{" + str(uuid.UUID(str(row["InterfaceGuid"]))).upper() + "}"
+        ports.append(WiredPort(row["Name"], guid, row["Status"] == "Up"))
+    return sorted(ports, key=lambda p: p.name.casefold()), macs
+
+
+def choose_windows_port(ports, requested):
+    if requested:
+        matches = [p for p in ports if requested.casefold() in
+                   (p.name.casefold(), p.guid.casefold())]
+        if len(matches) != 1:
+            raise BridgeError(f'"{requested}" is not a unique wired Ethernet '
+                              'port. Run decks --list-interfaces.')
+        if not matches[0].active:
+            raise BridgeError(f'"{matches[0].name}" is not connected. '
+                              "Check the cable to the decks' switch.")
+        return matches[0]
+    active = [p for p in ports if p.active]
+    if not active:
+        raise BridgeError("No connected physical Ethernet port. Connect this "
+                          "PC to the decks' switch and run decks --list-interfaces.")
+    if len(active) > 1:
+        raise BridgeError("More than one Ethernet port is connected: "
+                          + ", ".join(p.name for p in active)
+                          + '. Choose one with --interface "NAME".')
+    return active[0]
+
+
+class PcapHeader(ctypes.Structure):
+    # Windows timeval uses two 32-bit longs, even in a 64-bit process.
+    _fields_ = [("seconds", ctypes.c_int32), ("micros", ctypes.c_int32),
+                ("captured", ctypes.c_uint32), ("length", ctypes.c_uint32)]
+
+
+def load_npcap():
+    """Only load the system Npcap installation, never a DLL from the checkout."""
+    try:
+        system = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system))
+        if not 0 < size < len(system):
+            raise OSError("Can't find the Windows system directory")
+        path = os.path.join(system.value, "Npcap", "wpcap.dll")
+        lib = ctypes.CDLL(path, winmode=0x100 | 0x800)  # DLL directory + System32
+        handle, text, number = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
+        pointer = ctypes.POINTER
+
+        def bind(name, result, *args):
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, result
+
+        bind("pcap_open_live", handle, text, number, number, number, text)
+        bind("pcap_datalink", number, handle)
+        bind("pcap_setnonblock", number, handle, number, text)
+        bind("pcap_next_ex", number, handle, pointer(pointer(PcapHeader)),
+             pointer(ctypes.c_void_p))
+        bind("pcap_sendpacket", number, handle, text, number)
+        bind("pcap_geterr", text, handle)
+        bind("pcap_close", None, handle)
+        return lib
+    except (OSError, AttributeError) as e:
+        raise BridgeError("Can't load Npcap. Install Npcap from "
+                          f"https://npcap.com/ on the decks PC. ({e})")
+
+
+class NpcapPort:
+    """One serialized handle, with bounded reads so writes and shutdown can run."""
+
+    def __init__(self, device):
+        self.lock = threading.Lock()
+        self.lib = load_npcap()
+        error = ctypes.create_string_buffer(256)
+        # Promiscuous mode is needed for unicast to the remote rekordbox MAC.
+        self.handle = self.lib.pcap_open_live(device.encode("ascii"), 65535,
+                                             1, 1, error)
+        if not self.handle:
+            raise BridgeError("Can't open the Ethernet adapter with Npcap. "
+                              + error.value.decode(errors="replace"))
+        try:
+            if self.lib.pcap_datalink(self.handle) != 1:  # DLT_EN10MB
+                raise BridgeError("Npcap didn't open an Ethernet adapter.")
+            if self.lib.pcap_setnonblock(self.handle, 1, error) != 0:
+                raise BridgeError("Can't enable nonblocking Npcap reads. "
+                                  + error.value.decode(errors="replace"))
+        except BaseException:
+            self.close()
+            raise
+
+    def failed(self, operation):
+        detail = self.lib.pcap_geterr(self.handle) or b"unknown error"
+        raise BridgeError(f"Npcap {operation} failed: "
+                          + detail.decode(errors="replace"))
+
+    def read(self):
+        header = ctypes.POINTER(PcapHeader)()
+        data = ctypes.c_void_p()
+        frames = []
+        with self.lock:
+            if not self.handle:
+                raise BridgeError("Ethernet adapter closed")
+            for _ in range(32):
+                result = self.lib.pcap_next_ex(self.handle, ctypes.byref(header),
+                                               ctypes.byref(data))
+                if result == 0:
+                    break
+                if result != 1:
+                    self.failed("read")
+                length = header.contents.captured
+                if 14 <= length <= 65535 and length == header.contents.length:
+                    # Npcap owns the buffer until the next call.
+                    frames.append(ctypes.string_at(data, length))
+        if not frames:
+            time.sleep(0.002)
+        return frames
+
+    def write(self, frame):
+        with self.lock:
+            if not self.handle:
+                raise BridgeError("Ethernet adapter closed")
+            if self.lib.pcap_sendpacket(self.handle, frame, len(frame)) != 0:
+                self.failed("send")
+
+    def close(self):
+        with self.lock:
+            if self.handle:
+                self.lib.pcap_close(self.handle)
+                self.handle = None
+
+
 class WindowsVirtualNic:
     """The TAP-Windows6 virtual network adapter that ships with OpenVPN."""
 
@@ -894,7 +1061,22 @@ def own_tailscale_ip():
     return ip
 
 
-def tailscale_peers():
+def tailscale_status():
+    if WINDOWS:
+        root = os.environ.get("ProgramW6432") or os.environ["ProgramFiles"]
+        program = os.path.join(root, "Tailscale", "tailscale.exe")
+        if not os.path.isfile(program):
+            raise BridgeError("Cannot find Tailscale in Program Files. "
+                              "Use decks --to with the library computer's Tailscale IP.")
+        try:
+            result = subprocess.run([program, "status", "--json"], capture_output=True,
+                                    timeout=10, check=True)
+            status = json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise BridgeError("Cannot read Tailscale status. Open Tailscale and sign in.")
+        if status.get("BackendState") != "Running":
+            raise BridgeError("Tailscale is off. Open Tailscale and sign in.")
+        return status
     program = shutil.which("tailscale") or next(
         (p for p in ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale",
                      "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
@@ -905,7 +1087,11 @@ def tailscale_peers():
     command = [program, "status", "--json"]
     if os.environ.get("SUDO_USER"):  # The Mac app only answers its own user.
         command = ["sudo", "-u", os.environ["SUDO_USER"]] + command
-    status = json.loads(run(*command))
+    return json.loads(run(*command))
+
+
+def tailscale_peers():
+    status = tailscale_status()
     return [{"name": (p.get("DNSName") or p.get("HostName", "")).rstrip("."),
              "ip": next((ip for ip in p.get("TailscaleIPs") or []
                          if ":" not in ip), None),
@@ -954,9 +1140,15 @@ class Recorder:
                                     65535, 1))
         self.file.flush()
 
+    def close(self):
+        with self.lock:
+            self.file.close()
+
     def add(self, frame):
         now = time.time()
         with self.lock:
+            if self.file.closed:
+                return
             self.file.write(struct.pack("=IIII", int(now), int(now % 1 * 1e6),
                                         len(frame), len(frame)) + frame)
             self.file.flush()
@@ -973,17 +1165,23 @@ class Bridge:
         self.port = None
         self.tunnel = None
         self.failure = None
+        self.stopping = threading.Event()
 
     def start_reader(self):
-        threading.Thread(target=self._read_forever, daemon=True).start()
+        reader = threading.Thread(target=self._read_forever, daemon=True)
+        reader.start()
+        return reader
 
     def _read_forever(self):
         try:
-            while True:
+            while not self.stopping.is_set():
                 for frame in self.port.read():
+                    if self.stopping.is_set():
+                        return
                     self.from_port(frame)
         except Exception as e:
-            self.failure = e
+            if not self.stopping.is_set():
+                self.failure = e
 
     def write_port(self, frame):
         try:
@@ -1016,7 +1214,7 @@ class Bridge:
     def loop(self, on_first_connect=lambda: None):
         was_up = connected_once = False
         next_hello, next_report = 0, time.monotonic() + 30
-        while True:
+        while not self.stopping.is_set():
             now = time.monotonic()
             if tray and tray.poll(self, now):
                 return
@@ -1145,23 +1343,46 @@ class DecksSide(Bridge):
         self.probe_id = int.from_bytes(os.urandom(4), "big")
 
     def run(self):
-        if WINDOWS or sys.platform != "darwin":
-            raise BridgeError("The decks side only runs on macOS.")
+        if not WINDOWS and sys.platform != "darwin":
+            raise BridgeError("The decks side runs on Windows or macOS.")
         ip, peer = own_tailscale_ip(), resolve_peer(self.to)
-        device, label = choose_deck_port(self.interface)
+        if ip == peer:
+            raise BridgeError("Choose a different computer for rekordbox.")
+        if WINDOWS:
+            ports, macs = windows_adapters()
+            selected = choose_windows_port(ports, self.interface)
+            device, label = selected.device, selected.name
+            # Npcap can return locally injected frames. Never mistake our
+            # own DHCP probe or server for devices on the switch.
+            macs.update([stable_mac("prolink-bridge-probe"),
+                         stable_mac("prolink-bridge-dhcp")])
+        else:
+            device, label = choose_deck_port(self.interface)
+            macs = {i["mac"] for i in parse_ifconfig(run("ifconfig", "-a")).values()
+                    if i["mac"]}
         log(f"Using {label} ({device}) for the decks")
-        self.filter = DeckFilter(
-            i["mac"] for i in parse_ifconfig(run("ifconfig", "-a")).values()
-            if i["mac"])
+        self.filter = DeckFilter(macs)
         self.tunnel = Tunnel((ip, 0), self.from_tunnel, peer=(peer, PORT))
-        if self.record_to:
-            self.recorder = Recorder(self.record_to)
-            log(f"Recording deck traffic to {self.record_to}")
-        self.port = BpfPort(device)
-        self.start_reader()
-        self.check_dhcp()
-        log(f"Connecting to {peer}")
-        self.loop()
+        reader = None
+        try:
+            self.port = NpcapPort(device) if WINDOWS else BpfPort(device)
+            if self.record_to:
+                self.recorder = Recorder(self.record_to)
+                log(f"Recording deck traffic to {self.record_to}")
+            reader = self.start_reader()
+            self.check_dhcp()
+            log(f"Connecting to {peer}")
+            self.loop()
+        finally:
+            self.stopping.set()
+            self.other_dhcp.set()
+            if WINDOWS and self.port:
+                self.port.close()
+                if reader:
+                    reader.join()
+            self.tunnel.sock.close()
+            if self.recorder:
+                self.recorder.close()
 
     def check_dhcp(self):
         """Look for a DHCP server on the wire, so there is exactly one."""
@@ -1184,12 +1405,22 @@ class DecksSide(Bridge):
     def router_answers(self):
         self.write_port(dhcp_query(stable_mac("prolink-bridge-probe"),
                                    self.probe_id, DISCOVER))
-        return self.other_dhcp.wait(1.5)
+        answered = self.other_dhcp.wait(1.5)
+        if self.failure:
+            raise BridgeError(f"Cannot check the deck network: {self.failure}")
+        return answered
 
     def make_way_for_router(self):
         """Stop handing out addresses if a router gets plugged in later."""
-        while not self.router_answers():
-            time.sleep(30)
+        try:
+            while not self.stopping.is_set() and not self.router_answers():
+                self.stopping.wait(30)
+        except BridgeError as e:
+            if not self.stopping.is_set():
+                self.failure = e
+            return
+        if self.stopping.is_set():
+            return
         self.dhcp = None
         log("A router was connected to the deck network, so it hands out the "
             "addresses now. Turn the decks off and on")
@@ -1214,7 +1445,10 @@ class DecksSide(Bridge):
         return found
 
     def from_port(self, frame):
-        if self.recorder:
+        if WINDOWS and (frame[6:12] in self.filter.host_macs
+                        or frame[6:12] in self.filter.remotes):
+            return  # Local Windows traffic or an echo of an injected frame.
+        if self.recorder and not WINDOWS:
             self.recorder.add(frame)
         udp = parse_udp(frame)
         if (is_dhcp(udp, 67, 68)
@@ -1229,14 +1463,18 @@ class DecksSide(Bridge):
                 return
         frame = self.filter.from_wire(frame)
         if frame:
+            if self.recorder and WINDOWS:
+                self.recorder.add(frame)
             self.announce(frame, "deck", "Found {name} at {ip}")
             self.tunnel.send_frame(frame)
 
     def from_tunnel(self, frame):
-        if self.recorder:
+        if self.recorder and not WINDOWS:
             self.recorder.add(frame)
         if not self.filter.from_tunnel(frame):
             return
+        if self.recorder and WINDOWS:
+            self.recorder.add(frame)
         dhcp = self.dhcp
         if dhcp and is_dhcp(parse_udp(frame), 68, 67):
             reply = dhcp.answer(frame)
@@ -1265,6 +1503,50 @@ def stay_awake():
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
 
 
+def list_windows_ports():
+    ports, _ = windows_adapters()
+    if not ports:
+        raise BridgeError("No physical Ethernet ports found.")
+    for port in ports:
+        state = "connected" if port.active else "disconnected"
+        print(f"{port.name}  ({state})  {port.guid}")
+    try:
+        load_npcap()
+        print("Npcap library available")
+    except BridgeError as e:
+        print(f"WARNING: {e}")
+
+
+def setup_windows_decks(args):
+    """Interactive launcher. Recheck link state by GUID when opening the port."""
+    def choose(prompt, items, label):
+        if not items:
+            raise BridgeError(f"No choices for {prompt}. Check the Ethernet "
+                              "cable and Tailscale connection.")
+        print(prompt)
+        for index, item in enumerate(items, 1):
+            print(f"  {index}. {label(item)}")
+        while True:
+            answer = input("Number (Enter cancels): ").strip()
+            if not answer:
+                raise KeyboardInterrupt
+            if answer.isdecimal() and len(answer) <= 6 and 1 <= int(answer) <= len(items):
+                return items[int(answer) - 1]
+
+    ports, _ = windows_adapters()
+    port = choose("Ethernet port wired to the decks", [p for p in ports if p.active],
+                  lambda p: p.name)
+    args.interface = port.guid
+    peers = [p for p in tailscale_peers()
+             if p["online"] and p["ip"] and p["os"] in ("macOS", "windows")]
+    peer = choose("Computer running rekordbox", peers,
+                  lambda p: f"{p['name']}  ({p['ip']})")
+    args.to = peer["ip"]
+    print("Only give out addresses on a dedicated deck switch without a router.")
+    enable = input("Use automatic DHCP on this switch? [y/N] ").strip().lower()
+    args.dhcp = "auto" if enable in ("y", "yes") else None
+
+
 def main():
     global tray
     parser = argparse.ArgumentParser(
@@ -1276,11 +1558,17 @@ def main():
         rekordbox.add_argument("--tray", help=argparse.SUPPRESS)
         rekordbox.add_argument("--from-mac", type=ipaddress.IPv4Address,
                                help="only accept the decks Mac at this Tailscale address")
-    decks = roles.add_parser("decks", help="run on the Mac wired to the decks")
-    decks.add_argument("--to", required=True, metavar="NAME",
-                       help="Tailscale name or 100.x.y.z address of the "
-                            "rekordbox computer")
-    decks.add_argument("--interface", metavar="enN",
+    decks = roles.add_parser("decks", help="run on the computer wired to the decks")
+    target = decks.add_mutually_exclusive_group(required=True)
+    if WINDOWS:
+        target.add_argument("--list-interfaces", action="store_true",
+                            help="list physical Ethernet ports and exit")
+        target.add_argument("--setup", action="store_true",
+                            help="choose the Ethernet port and library interactively")
+    target.add_argument("--to", metavar="NAME",
+                        help="Tailscale name or 100.x.y.z address of the "
+                             "rekordbox computer")
+    decks.add_argument("--interface", metavar="NAME",
                        help="Ethernet port the decks are on (default: the "
                             "connected one)")
     decks.add_argument("--dhcp", nargs="?", const="on", choices=["on", "auto"],
@@ -1303,10 +1591,17 @@ def main():
             sys.exit(TrayChannel.NO_READER)  # No adapter or rule opened yet.
 
     try:
+        if getattr(args, "list_interfaces", False):
+            return list_windows_ports()
         if not is_admin():
             raise BridgeError("Run this as administrator." if WINDOWS else
                               "Run this with sudo; it needs access to the "
                               "network adapter.")
+        if getattr(args, "setup", False):
+            if args.interface or args.dhcp:
+                parser.error("--setup asks for the Ethernet port and DHCP mode")
+            load_npcap()  # Report a missing driver before asking for choices.
+            setup_windows_decks(args)
         log(f"ProLink bridge version {VERSION}")
         if tray and tray.stopped:
             return
@@ -1324,7 +1619,7 @@ def main():
         if isinstance(e, BridgeError):
             sys.exit(f"Error: {e}")
         raise
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         print("\nStopped")
     finally:
         if tray:
