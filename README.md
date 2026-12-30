@@ -17,6 +17,8 @@ Ethernet frames itself, inside Tailscale's encrypted connection.
 Both computers need Tailscale. If the rekordbox computer belongs to someone
 else, they share it with you in Tailscale; you don't need to share yours back.
 
+For [Windows-initiated connections](windows/README.md#one-time-mac-setup), both apps need the update. Windows also needs permission to reach the Mac over Tailscale on TCP 47801.
+
 ## Use the Mac app
 
 ProLink Bridge lives in the menu bar and works on either end. Build it with
@@ -53,8 +55,8 @@ sudo /Library/PrivilegedHelperTools/com.gsingh4.prolink-bridge.helper remove-hel
 The menu then says what to do next, until it says **Linked**. Disconnecting or
 quitting the app stops the bridge.
 
-It works with a computer that runs the bridge from a terminal. There's no
-Windows app, so Windows uses the steps below. How the app looks and speaks is
+It works with a computer that runs the bridge from a terminal. For Windows, see the
+[tray app](windows/README.md) or the batch launcher below. How the app looks and speaks is
 described in [docs/design-system.md](docs/design-system.md).
 
 The app contains the bridge as a command, which takes the same options as
@@ -120,7 +122,9 @@ Both computers must run the same version, which each prints as it starts. To
 update, copy `prolink_bridge.py` over, stop the old bridge, and start it again.
 
 Confirmed working on 26 December 2026: rekordbox for Mac to an XDJ-XZ, with a
-36 ms round trip. The Windows side has not been tried.
+36 ms round trip. The Windows batch launcher has also been confirmed to
+share a rekordbox library with a decks-side Mac. Tray app parity and sustained
+playback on Windows still need live testing.
 
 ## Two rekordbox computers
 

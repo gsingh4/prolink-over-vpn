@@ -45,12 +45,84 @@ class BridgeError(Exception):
     """A problem the user can fix; shown without a traceback."""
 
 
+class TrayChannel:
+    """Write-only session. A closed tray pipe means stop, including UI loss."""
+
+    NO_READER = 125  # PythonWorker treats this as benign only on cancellation.
+
+    @classmethod
+    def open(cls, session):
+        # The unelevated server only receives data. Explicitly request
+        # SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS on the elevated client.
+        import msvcrt
+        from ctypes import wintypes as w
+
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+        create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD,
+                           w.DWORD, w.HANDLE)
+        create.restype = w.HANDLE
+        handle = create(r"\\.\pipe\ProLink-" + session, 0x40000000, 0, None,
+                        3, 0x100000, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return cls(msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY))
+
+    def __init__(self, pipe):
+        self.pipe = pipe
+        self.lock = threading.Lock()
+        self.stopped = False
+        self.next_update = 0
+        self.sample = None
+
+    def send(self, **fields):
+        data = (json.dumps(fields) + "\n").encode("ascii")
+        with self.lock:
+            if not self.stopped:
+                try:
+                    if os.write(self.pipe, data) != len(data):
+                        self.stopped = True
+                except OSError:
+                    self.stopped = True
+
+    def poll(self, bridge, now):
+        # Heartbeat even when nothing changes, to notice a lost reader.
+        if now >= self.next_update:
+            self.next_update = now + 0.5
+            tunnel = bridge.tunnel
+            status = {"Address": tunnel.sock.getsockname()[0]}
+            if tunnel.up:
+                def devices(kind):
+                    return [{"Name": d.name, "Address": d.ip}
+                            for d in bridge.present(kind)]
+
+                total = tunnel.sent + tunnel.received
+                if self.sample and self.sample[0] == tunnel.peer:
+                    _, previous, then = self.sample
+                    status["Speed"] = round((total - previous) / (now - then))
+                self.sample = tunnel.peer, total, now
+                status.update(Peer=tunnel.peer[0],
+                              Decks=devices("deck"), Local=devices("rekordbox"),
+                              Sent=tunnel.sent, Received=tunnel.received,
+                              Problem=next(iter(bridge.problems()), None))
+            else:
+                self.sample = None
+            self.send(**status)
+        return self.stopped
+
+
+tray = None
+
+
 def log(message):
-    print(time.strftime("%H:%M:%S"), message, flush=True)
+    if tray:
+        tray.send(Log=message)
+    else:
+        print(time.strftime("%H:%M:%S"), message, flush=True)
 
 
 def run(*cmd, check=True):
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW if tray else 0)
     if check and result.returncode:
         detail = (result.stderr or result.stdout).strip()
         raise BridgeError(f"`{' '.join(cmd)}` failed: {detail}")
@@ -375,7 +447,7 @@ class Tunnel:
     HELLO, HELLO_REPLY, FRAME = 1, 2, 3
     CHUNK = 1200  # keeps datagrams under Tailscale's 1280-byte MTU
 
-    def __init__(self, bind, on_frame, peer=None):
+    def __init__(self, bind, on_frame, peer=None, on_session=None, allowed_ip=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
         self.sock.settimeout(0.5)
@@ -385,6 +457,8 @@ class Tunnel:
             raise BridgeError(f"Can't listen on {bind[0]}:{bind[1]} ({e}). "
                               "Is the bridge already running?")
         self.on_frame = on_frame
+        self.on_session = on_session
+        self.allowed_ip = allowed_ip
         self.caller = peer is not None
         self.peer = peer
         self.last_heard = None
@@ -453,12 +527,16 @@ class Tunnel:
                 self.on_frame(frame)
 
     def _accept(self, sender, kind):
+        if self.allowed_ip and sender[0] != self.allowed_ip:
+            return False
         if self.caller or (self.up and self.peer):
             return sender == self.peer
         if kind != self.HELLO or ipaddress.ip_address(sender[0]) not in TAILNET:
             return False
         self.peer = sender
         self.partial.clear()
+        if self.on_session:
+            self.on_session()
         return True
 
     def _reassemble(self, fragment, number, chunk):
@@ -673,9 +751,9 @@ class WindowsVirtualNic:
         self._firewall("add", "dir=in", "action=allow", "protocol=UDP",
                        f"localport={PORT}", f"remoteip={TAILNET}")
 
-    def _firewall(self, verb, *settings):
+    def _firewall(self, verb, *settings, require_success=False):
         run("netsh", "advfirewall", "firewall", verb, "rule",
-            f"name={self.RULE}", *settings, check=verb == "add")
+            f"name={self.RULE}", *settings, check=require_success or verb == "add")
 
     @classmethod
     def _adapters(cls):
@@ -780,7 +858,7 @@ class WindowsVirtualNic:
             f"name={self.name}", "source=dhcp", check=False)
 
     def close(self):
-        self._firewall("delete")
+        self._firewall("delete", require_success=tray is not None)
         # The handle closes with the process, which unplugs the adapter.
 
 
@@ -940,6 +1018,8 @@ class Bridge:
         next_hello, next_report = 0, time.monotonic() + 30
         while True:
             now = time.monotonic()
+            if tray and tray.poll(self, now):
+                return
             if self.failure:
                 raise BridgeError(f"The network adapter stopped working: "
                                   f"{self.failure}")
@@ -966,20 +1046,29 @@ class Bridge:
 
 
 class RekordboxSide(Bridge):
-    def __init__(self):
+    def __init__(self, allowed_ip=None):
         super().__init__()
+        self.allowed_ip = allowed_ip
         self.address = None  # On the deck network
         self.address_problem = None
 
     def run(self):
         ip = own_tailscale_ip()
-        self.tunnel = Tunnel((ip, PORT), self.from_tunnel)
+        self.tunnel = Tunnel((ip, PORT), self.from_tunnel,
+                             on_session=self.reset_decks, allowed_ip=self.allowed_ip)
         self.port = WindowsVirtualNic() if WINDOWS else MacVirtualNic()
         try:
             log(f"Ready. Waiting for the decks side to connect to {ip}")
             self.loop(on_first_connect=self.connected)
         finally:
             self.port.close()
+
+    def reset_decks(self):
+        # A new HELLO can arrive before either the UI or loop sees a drop.
+        # Keep local announcements from the adapter reader.
+        for mac, device in list(self.devices.items()):
+            if device.kind == "deck":
+                del self.devices[mac]
 
     def from_port(self, frame):
         # Multicast and IPv6 never reach the decks, so don't upload them.
@@ -1177,11 +1266,16 @@ def stay_awake():
 
 
 def main():
+    global tray
     parser = argparse.ArgumentParser(
         description="Use rekordbox on a remote computer with your decks, over "
                     "Tailscale.")
     roles = parser.add_subparsers(dest="role", required=True)
-    roles.add_parser("rekordbox", help="run on the computer with rekordbox")
+    rekordbox = roles.add_parser("rekordbox", help="run on the computer with rekordbox")
+    if WINDOWS:
+        rekordbox.add_argument("--tray", help=argparse.SUPPRESS)
+        rekordbox.add_argument("--from-mac", type=ipaddress.IPv4Address,
+                               help="only accept the decks Mac at this Tailscale address")
     decks = roles.add_parser("decks", help="run on the Mac wired to the decks")
     decks.add_argument("--to", required=True, metavar="NAME",
                        help="Tailscale name or 100.x.y.z address of the "
@@ -1196,6 +1290,17 @@ def main():
     decks.add_argument("--record", metavar="FILE",
                        help="save the traffic to a file, for troubleshooting")
     args = parser.parse_args()
+    allowed_ip = getattr(args, "from_mac", None)
+    if allowed_ip and allowed_ip not in TAILNET:
+        parser.error("--from-mac requires a Tailscale IPv4 address")
+
+    if getattr(args, "tray", None) is not None:
+        if not re.fullmatch("[0-9a-f]{32}", args.tray):
+            parser.error("Invalid tray session")
+        try:
+            tray = TrayChannel.open(args.tray)
+        except OSError:
+            sys.exit(TrayChannel.NO_READER)  # No adapter or rule opened yet.
 
     try:
         if not is_admin():
@@ -1203,17 +1308,28 @@ def main():
                               "Run this with sudo; it needs access to the "
                               "network adapter.")
         log(f"ProLink bridge version {VERSION}")
+        if tray and tray.stopped:
+            return
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         stay_awake()
         if args.role == "rekordbox":
-            RekordboxSide().run()
+            RekordboxSide(str(allowed_ip) if allowed_ip else None).run()
         else:
             DecksSide(args.to, args.interface, args.dhcp,
                       args.record).run()
-    except BridgeError as e:
-        sys.exit(f"Error: {e}")
+    except Exception as e:
+        if tray:
+            tray.send(Error=str(e))
+            sys.exit(1)
+        if isinstance(e, BridgeError):
+            sys.exit(f"Error: {e}")
+        raise
     except KeyboardInterrupt:
         print("\nStopped")
+    finally:
+        if tray:
+            os.close(tray.pipe)
+            tray = None
 
 
 if __name__ == "__main__":

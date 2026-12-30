@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ProLinkTray</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../prolink_bridge.py" Link="prolink_bridge.py" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Tests" />
+  </ItemGroup>
+  <ItemGroup><Using Include="System.IO" /></ItemGroup>
+</Project>
