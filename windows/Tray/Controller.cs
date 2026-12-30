@@ -2,10 +2,12 @@ namespace ProLink;
 
 enum Phase { Idle, Starting, Waiting, Connected, Linked, Reconnecting, Stopping, Failed }
 
+record DeckOptions(Guid? Port, bool AutoDhcp = false);
 record Device(string Name, string Address);
 record Update(string? Log = null, string? Error = null, string? Address = null,
     string? Peer = null, Device[]? Decks = null, Device[]? Local = null, string? Problem = null,
-    long? Sent = null, long? Received = null, long? Speed = null, string? Invitation = null);
+    long? Sent = null, long? Received = null, long? Speed = null, string? Invitation = null,
+    string? Stage = null, string? Ethernet = null, bool? Serving = null, long? Delay = null);
 
 record Status(Phase Phase, string Heading, string Hint, string Details = "")
 {
@@ -23,7 +25,7 @@ record Status(Phase Phase, string Heading, string Hint, string Details = "")
 
 interface IWorker
 {
-    Task Run(Action<Update> report, CancellationToken stop, Computer? target);
+    Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks);
 }
 
 // Called on the UI thread, including reports from the worker.
@@ -48,13 +50,22 @@ sealed class Controller(IWorker worker)
         Changed?.Invoke();
     }
 
-    public void Connect(Computer? target = null)
+    public void ResetSelection()
     {
-        if (session != null || target is { IsMac: false }) return;
+        if (session != null) return;
+        Target = null;
+        Show(Status.Idle);
+    }
+
+    public void Connect(Computer? target = null, DeckOptions? decks = null)
+    {
+        if (session != null) return;
+        if (decks == null && target is { IsMac: false }) return;
+        if (decks != null && (target == null || decks is { Port: null, AutoDhcp: true })) return;
         Target = target;
         session = new();
         Show(new(Phase.Starting, "Starting…", "Approve the Windows administrator prompt."));
-        Completion = Listen(session);
+        Completion = Listen(session, decks);
     }
 
     public Task Stop()
@@ -74,12 +85,13 @@ sealed class Controller(IWorker worker)
         return stopping && State.Phase == Phase.Failed ? State.Hint : null;
     }
 
-    async Task Listen(CancellationTokenSource owner)
+    async Task Listen(CancellationTokenSource owner, DeckOptions? decks)
     {
         bool connected = false;
         string? failure = null;
         string? macStopped = null;
-        string waiting = Target == null ? "Connect from the Mac to this Tailscale address." : MacRequest.Requesting;
+        string waiting = decks != null ? $"Start the bridge in rekordbox mode on {Target!.Name}." :
+            Target == null ? "Connect from the computer wired to the decks." : MacRequest.Requesting;
         void Receive(Update u)
         {
             if (session != owner || owner.IsCancellationRequested) return;
@@ -94,12 +106,13 @@ sealed class Controller(IWorker worker)
                 else Logged?.Invoke(waiting);
                 return;
             }
+            if (u.Stage != null) Show(new(Phase.Starting, "Starting…", u.Stage));
             if (u.Address == null) return;
             if (u.Peer == null)
             {
                 Show(connected
-                    ? new(Phase.Reconnecting, "Reconnecting…", macStopped ?? "Check Tailscale and the decks Mac.", u.Address)
-                    : new(Phase.Waiting, $"Waiting for {Target?.Name ?? "the decks Mac"}", waiting, u.Address), u);
+                    ? new(Phase.Reconnecting, "Reconnecting…", macStopped ?? $"Check Tailscale and {Target?.Name ?? "the decks computer"}.", u.Address)
+                    : new(Phase.Waiting, $"Waiting for {Target?.Name ?? "the decks computer"}", waiting, u.Address), u);
                 return;
             }
             connected = true;
@@ -108,16 +121,18 @@ sealed class Controller(IWorker worker)
             string hint = u.Problem switch
             {
                 string p when p.StartsWith("no decks found") => "Turn on the decks and check their Ethernet cables.",
-                string p when p.StartsWith("rekordbox hasn't joined") => "Open rekordbox in EXPORT mode. If it’s open, restart it.",
+                string p when p.StartsWith("rekordbox hasn't joined") => decks == null
+                    ? "Open rekordbox in EXPORT mode. If it’s open, restart it."
+                    : $"Open or restart rekordbox in EXPORT mode on {Target!.Name}.",
                 { Length: > 0 } p => char.ToUpperInvariant(p[0]) + p[1..],
                 _ => linked ? "Check LINK in rekordbox and browse from the decks." : "Waiting for device announcements."
             };
             Show(new(linked ? Phase.Linked : Phase.Connected, linked ? "Linked" : "Connected", hint,
-                $"Mac {u.Peer}" + (devices.Length > 0 ? $" · {devices}" : "")), u);
+                $"{(decks == null ? "Decks" : "rekordbox")} {u.Peer}" + (devices.Length > 0 ? $" · {devices}" : "")), u);
         }
         try
         {
-            await worker.Run(Receive, owner.Token, Target);
+            await worker.Run(Receive, owner.Token, Target, decks);
             if (!owner.IsCancellationRequested) failure ??= "The bridge exited unexpectedly. Check Activity.";
         }
         catch (OperationCanceledException) { } // Includes a declined UAC prompt.
@@ -134,9 +149,10 @@ sealed class Controller(IWorker worker)
 
 sealed class Demo : IWorker
 {
-    public async Task Run(Action<Update> report, CancellationToken stop, Computer? target)
+    public async Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks)
     {
-        const string ip = "100.64.0.1", peer = "100.64.0.2";
+        const string ip = "100.64.0.1";
+        string peer = target?.Address ?? "100.64.0.2";
         Update[] sequence = [new(Address: ip), new(Address: ip, Peer: peer, Problem: "Open rekordbox in EXPORT mode."),
             new(Address: ip, Peer: peer, Decks: [new("XDJ-XZ", "10.77.83.129")],
                 Local: [new("rekordbox", "10.77.83.183")], Speed: 166912, Sent: 3428352, Received: 1048576),
@@ -144,8 +160,10 @@ sealed class Demo : IWorker
         foreach (var update in sequence)
         {
             await Task.Delay(3000, stop);
-            report(update);
-            if (target != null && update == sequence[0]) report(new(Invitation: MacRequest.Accepted));
+            report(decks == null ? update : update with {
+                Ethernet = "Ethernet", Serving = decks.AutoDhcp, Delay = update.Peer == null ? null : 23
+            });
+            if (decks == null && target != null && update == sequence[0]) report(new(Invitation: MacRequest.Accepted));
         }
         await Task.Delay(3000, stop);
         throw new IOException("Simulated adapter failure.");

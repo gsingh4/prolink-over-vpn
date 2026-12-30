@@ -17,7 +17,9 @@ Ethernet frames itself, inside Tailscale's encrypted connection.
 Both computers need Tailscale. If the rekordbox computer belongs to someone
 else, they share it with you in Tailscale; you don't need to share yours back.
 
-For [Windows-initiated connections](windows/README.md#one-time-mac-setup), both apps need the update. Windows also needs permission to reach the Mac over Tailscale on TCP 47801.
+The [Windows tray](windows/README.md) can run either role. Only the optional
+[request to start a decks Mac from a Windows library](windows/README.md#one-time-mac-setup)
+needs the companion Mac update and access to TCP 47801.
 
 ## Use the Mac app
 
@@ -72,11 +74,10 @@ been used with real decks yet, so the Python one is still here.
 
 ## Windows PC wired to the decks
 
-**Experimental.** This is the Windows decks backend and interactive launcher.
-It has been tested with simulated decks and loopback UDP. Live Ethernet,
-hardware and playback still need testing. The Mac app and the Windows
-rekordbox launcher work as before. No tray app or remote-start feature is
-required on the decks PC.
+**Experimental.** In the [Windows tray](windows/README.md#windows-wired-to-the-decks)
+choose **This PC → Is wired to the decks**. You can also use the standalone
+launcher below. Simulated decks and loopback UDP have been tested. Browsing
+and playback with physical decks still need verification.
 
 1. Connect the Windows PC to the decks' switch by Ethernet. Keep a separate
    internet connection for Tailscale, such as Wi-Fi.

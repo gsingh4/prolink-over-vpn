@@ -56,6 +56,39 @@ class PortTests(unittest.TestCase):
         output.assert_any_call(f"Deck switch  (connected)  {GUID}")
         output.assert_any_call("WARNING: Missing Npcap")
 
+    def test_tray_port_lookup_needs_no_admin_or_capture(self):
+        with patch.object(pb, "WINDOWS", True), \
+                patch.object(pb.sys, "argv", ["bridge", "decks", "--ports-json"]), \
+                patch.object(pb, "windows_adapters", return_value=([ETHERNET], {HOST})), \
+                patch.object(pb, "is_admin", side_effect=AssertionError), \
+                patch.object(pb, "load_npcap", side_effect=AssertionError), \
+                patch("builtins.print") as output:
+            pb.main()
+        self.assertEqual(pb.json.loads(output.call_args[0][0]), [
+            {"Name": ETHERNET.name, "Id": GUID.strip("{}"), "Active": True}])
+
+    def test_tray_requires_explicit_port_for_auto_dhcp_and_rejects_forced_mode(self):
+        for args in (["--dhcp", "auto"], ["--interface", GUID, "--dhcp", "on"]):
+            argv = ["bridge", "decks", "--to", "100.64.0.2", "--tray", "a" * 32] + args
+            with patch.object(pb, "WINDOWS", True), patch.object(pb.sys, "argv", argv), \
+                    patch.object(pb.sys, "stderr"), patch.object(pb.TrayChannel, "open", side_effect=AssertionError):
+                with self.assertRaises(SystemExit) as error:
+                    pb.main()
+                self.assertEqual(error.exception.code, 2)
+
+    def test_closed_tray_after_final_probe_cannot_start_dhcp(self):
+        side = pb.DecksSide("100.64.0.2", GUID, "auto")
+        channel = Mock(stopped=False)
+        def probe():
+            if side.router_answers.call_count == 4:
+                channel.stopped = True
+            return False
+        side.router_answers = Mock(side_effect=probe)
+        with patch.object(pb, "tray", channel), patch.object(pb, "DhcpServer", side_effect=AssertionError):
+            side.check_dhcp()
+        self.assertTrue(side.stopping.is_set())
+        self.assertIsNone(side.dhcp)
+
     def test_interactive_uses_stable_port_and_online_computers(self):
         peers = [dict(name="offline", online=False, os="macOS", ip="100.64.0.1"),
                  dict(name="library", online=True, os="windows", ip="100.64.0.2")]

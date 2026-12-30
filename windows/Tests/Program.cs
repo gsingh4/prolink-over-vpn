@@ -123,13 +123,41 @@ quitting = app.StopForQuit();
 fake.Exit.SetException(new IOException("Disconnect failed"));
 await stopped;
 Check(await quitting == "Disconnect failed");
+var pc = HostList.Demo.Computers[1];
+var ethernet = PortList.Demo.Ports[0];
+var options = new DeckOptions(ethernet.Id, true);
+var connection = new Connection(true, pc.Address);
+Check(connection.Problem(HostList.Demo, PortList.Demo) == null);
+Check(connection.Problem(new([]), PortList.Demo) != null);
+Check(connection.Problem(HostList.Demo, new([ethernet, ethernet with { Id = Guid.NewGuid() }])) != null);
+Check((connection with { Port = Guid.NewGuid() }).Problem(HostList.Demo, PortList.Demo) != null);
+Check(PythonWorker.Arguments("id", pc, options).SequenceEqual([
+    "decks", "--to", pc.Address, "--interface", ethernet.Id.ToString("B"), "--dhcp", "auto", "--tray", "id"]));
+Check(PythonWorker.Arguments("id", HostList.Demo.Computers[0], new(null)).SequenceEqual([
+    "decks", "--to", "100.64.0.2", "--tray", "id"]));
+Check(PythonWorker.Arguments("id", null, null).SequenceEqual(["rekordbox", "--tray", "id"]));
+app.ResetSelection();
+app.Connect(null, options);
+app.Connect(pc, new(null, true));
+Check(app.State.Phase == Phase.Idle);
+app.Connect(pc, options);
+Check(fake.Target == pc && fake.Options == options);
+fake.Send(new(Stage: "Opening Ethernet"));
+Check(app.State.Hint == "Opening Ethernet");
+fake.Send(new(Address: "local"));
+Check(app.State.Hint.Contains(pc.Name) && app.State.Hint.Contains("rekordbox"));
+fake.Send(connected);
+Check(app.State.Details == "rekordbox peer");
+stopped = app.Stop();
+fake.Exit.SetResult();
+await stopped;
 Console.WriteLine("Controller checks passed.");
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 string marker = "";
 bool waiting = false;
 System.Diagnostics.Process LaunchOffline(string id) => LaunchChild(id, false);
-System.Diagnostics.Process LaunchChild(string id, bool failCleanup)
+System.Diagnostics.Process LaunchChild(string id, bool failCleanup, bool wired = false)
 {
     marker = Path.Combine(AppContext.BaseDirectory, id + ".closed");
     var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(
@@ -137,8 +165,10 @@ System.Diagnostics.Process LaunchChild(string id, bool failCleanup)
     {
         WorkingDirectory = AppContext.BaseDirectory,
         UseShellExecute = true,
-        ArgumentList = { "-3", "-I", Path.Combine(AppContext.BaseDirectory, "offline.py"), "rekordbox", "--tray", id }
+        ArgumentList = { "-3", "-I", Path.Combine(AppContext.BaseDirectory, "offline.py") }
     };
+    foreach (var argument in PythonWorker.Arguments(id, wired ? pc : null, wired ? options : null))
+        info.ArgumentList.Add(argument);
     if (failCleanup) info.ArgumentList.Insert(3, "--fail-cleanup");
     return System.Diagnostics.Process.Start(info)!;
 }
@@ -154,6 +184,24 @@ await PythonWorker.RunSession(LaunchOffline, update =>
 Check(waiting && File.Exists(marker));
 File.Delete(marker);
 Console.WriteLine("Python pipe and cleanup passed.");
+
+foreach (bool duringSetup in new[] { true, false })
+{
+    using var stopDecks = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+    bool observed = false;
+    await PythonWorker.RunSession(id => LaunchChild(id, false, true), u =>
+    {
+        if (duringSetup ? u.Stage?.StartsWith("Checking") == true : u.Peer == pc.Address)
+        {
+            if (!duringSetup) Check(u.Ethernet == "Ethernet" && u.Serving == false && u.Delay == 27);
+            observed = true;
+            stopDecks.Cancel();
+        }
+    }, stopDecks.Token, wired: true);
+    Check(observed && File.Exists(marker));
+    File.Delete(marker);
+}
+Console.WriteLine("Decks setup cancellation, status and cleanup passed.");
 
 using var delayed = new CancellationTokenSource();
 await PythonWorker.RunSession(id =>
@@ -194,6 +242,17 @@ try
 }
 catch (OperationCanceledException) { Console.WriteLine("Simulated UAC refusal passed."); }
 
+if (args.Contains("--ports"))
+{
+    var physical = await PortList.Discover();
+    if (physical.Message != null) throw new IOException(physical.Message);
+    foreach (var port in physical.Ports)
+    {
+        Check(port.Id != Guid.Empty);
+        Console.WriteLine($"Physical Ethernet port {port.Name}, active={port.Active}");
+    }
+}
+
 if (args.Contains("--ui"))
 {
     var thread = new Thread(() =>
@@ -210,10 +269,11 @@ if (args.Contains("--ui"))
         using var timer = new System.Windows.Forms.Timer { Interval = 100 };
         var seen = new HashSet<string>();
         bool rendered = false;
+        bool testingDecks = false;
         int ticks = 0;
         timer.Tick += (_, _) =>
         {
-            Check(++ticks < 250);
+            Check(++ticks < 400);
             var items = tray.Menu.Items;
             string heading = items[0].Text!;
             if (seen.Add(heading)) Console.WriteLine(heading);
@@ -246,12 +306,43 @@ if (args.Contains("--ui"))
                 if (args.Contains("--render")) Render(panel, "hosts");
                 var submenu = (ToolStripMenuItem)items[5];
                 Check(submenu.DropDownItems[0].Enabled && !submenu.DropDownItems[1].Enabled);
+                Check(panel.RolePicker.SelectedIndex == 1);
+                panel.RolePicker.IsDropDownOpen = true;
+                panel.UpdateLayout();
+                Check(panel.RolePicker.IsDropDownOpen);
+                panel.RolePicker.SelectedIndex = 0;
+                panel.RolePicker.IsDropDownOpen = false;
+                Check(panel.DeckSettings.IsVisible && !panel.Primary.IsEnabled && !panel.ComputerGroup.IsVisible);
+                Check(submenu.DropDownItems[1].Enabled && panel.LibraryPicker.Items.Count == 3);
+                panel.LibraryPicker.SelectedIndex = 2;
+                Check(panel.Primary.IsEnabled && !panel.AutomaticDhcp.IsEnabled);
+                panel.PortPicker.SelectedIndex = 2;
+                Check(!panel.Primary.IsEnabled);
+                panel.PortPicker.SelectedIndex = 1;
+                Check(panel.Primary.IsEnabled && panel.AutomaticDhcp.IsEnabled);
+                Click(panel.AutomaticDhcp);
+                panel.PortPicker.SelectedIndex = 0;
+                Check(panel.AutomaticDhcp.IsChecked == false);
+                panel.PortPicker.SelectedIndex = 1;
+                if (args.Contains("--render")) Render(panel, "decks");
+                panel.RolePicker.SelectedIndex = 1;
+                Check(panel.ComputerGroup.IsVisible && !submenu.DropDownItems[1].Enabled);
                 panel.UpdateLayout();
                 var host = panel.Computers.ItemContainerGenerator.ContainerFromIndex(0);
                 var button = FindConnectButton(host);
                 Check(button != null);
                 Click(button!);
                 Check(!panel.ComputerGroup.IsVisible);
+            }
+            if (testingDecks && heading.EndsWith("Linked"))
+            {
+                var panel = tray.Window!;
+                Check(panel.Facts.Items.Count == 8);
+                Check(panel.AutomaticDhcp.IsChecked == true);
+                if (args.Contains("--render")) Render(panel, "wired-link");
+                Console.WriteLine("Decks demo reached Linked with Windows library.");
+                items[9].PerformClick();
+                timer.Stop();
             }
             if (heading.EndsWith("Linked") && !rendered)
             {
@@ -274,9 +365,13 @@ if (args.Contains("--ui"))
             if (heading.EndsWith("Bridge stopped"))
             {
                 Check(seen.Count == 7);
-                items[4].PerformClick();
-                items[9].PerformClick();
-                timer.Stop();
+                var panel = tray.Window!;
+                panel.RolePicker.SelectedIndex = 0;
+                Check(panel.Primary.IsEnabled && panel.LibraryPicker.SelectedIndex == 2);
+                Click(panel.AutomaticDhcp);
+                testingDecks = true;
+                Click(panel.Primary);
+                Check(!panel.RolePicker.IsEnabled && panel.Primary.IsEnabled);
             }
         };
         timer.Start();
@@ -321,13 +416,15 @@ static void Render(Dashboard panel, string name)
 sealed class Fake : IWorker
 {
     public Computer? Target;
+    public DeckOptions? Options;
     public int Starts;
     public TaskCompletionSource Exit = null!;
     public CancellationToken Stop;
     public Action<Update> Send = null!;
-    public Task Run(Action<Update> report, CancellationToken stop, Computer? target)
+    public Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks)
     {
         Target = target;
+        Options = decks;
         Starts++;
         Stop = stop;
         Send = report;

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -19,6 +20,19 @@ sealed class Preferences(bool demo)
     public bool Notify { get; private set; }
     public AppearanceMode Mode { get; private set; }
 
+    public Connection Connection { get; private set; } = new();
+    public bool AutoDhcp { get; set; }
+
+    public void SetConnection(Connection next)
+    {
+        if (Connection == next) return;
+        if (Connection.Decks != next.Decks || Connection.Port != next.Port) AutoDhcp = false;
+        Connection = next;
+        if (folder == null) return;
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "connection.json"), JsonSerializer.Serialize(next));
+    }
+
     public void Load()
     {
         if (folder == null) return;
@@ -26,6 +40,8 @@ sealed class Preferences(bool demo)
         var path = Path.Combine(folder, "appearance");
         if (File.Exists(path) && Enum.TryParse<AppearanceMode>(File.ReadAllText(path), out var value)
             && Enum.IsDefined(value)) Mode = value;
+        var file = Path.Combine(folder, "connection.json");
+        if (File.Exists(file)) Connection = JsonSerializer.Deserialize<Connection>(File.ReadAllText(file)) ?? new();
     }
 
     public void SetAlerts(bool enabled)
@@ -68,6 +84,20 @@ partial class Dashboard : Window
         title = prefix + "ProLink Bridge";
         InitializeComponent();
         Height = Math.Min(Height, SystemParameters.WorkArea.Height - 20);
+        RolePicker.SelectedIndex = preferences.Connection.Decks ? 0 : 1;
+        RolePicker.SelectionChanged += (_, _) => {
+            if (!syncing) Configured?.Invoke(preferences.Connection with { Decks = RolePicker.SelectedIndex == 0 });
+        };
+        LibraryPicker.SelectionChanged += (_, _) => {
+            if (!syncing && LibraryPicker.SelectedItem is Choice<string?> library)
+                Configured?.Invoke(preferences.Connection with { Library = library.Value });
+        };
+        PortPicker.SelectionChanged += (_, _) => {
+            if (!syncing && PortPicker.SelectedItem is Choice<Guid?> port)
+                Configured?.Invoke(preferences.Connection with { Port = port.Value });
+        };
+        AutomaticDhcp.Checked += (_, _) => preferences.AutoDhcp = true;
+        AutomaticDhcp.Unchecked += (_, _) => preferences.AutoDhcp = false;
         Alerts.IsChecked = preferences.Notify;
         Alerts.Checked += SaveAlerts;
         Alerts.Unchecked += SaveAlerts;
@@ -134,14 +164,67 @@ partial class Dashboard : Window
     internal event Action<Computer>? Chosen;
     HostList hosts = HostList.Loading;
     Update? lastSample;
+    internal event Action<Connection>? Configured;
+    PortList ports = PortList.Loading;
+    bool syncing;
+
+    internal void ShowPorts(PortList list)
+    {
+        ports = list;
+        SyncChoices();
+    }
+
+    record Choice<T>(string Label, T Value)
+    {
+        public override string ToString() => Label;
+    }
+
+    void SyncChoices()
+    {
+        var selection = preferences.Connection;
+        bool editable = phase is Phase.Idle or Phase.Failed;
+        RoleGroup.IsEnabled = editable;
+        ComputerGroup.Visibility = editable && !selection.Decks ? Visibility.Visible : Visibility.Collapsed;
+        DeckSettings.Visibility = selection.Decks ? Visibility.Visible : Visibility.Collapsed;
+        string? problem = selection.Problem(hosts, ports);
+        Primary.IsEnabled = phase != Phase.Stopping && (!editable || problem == null);
+        if (!selection.Decks) return;
+
+        syncing = true;
+        try
+        {
+            var libraries = hosts.Computers.Select(c => new Choice<string?>(
+                $"{c.Name}  ·  {c.Description}", c.Address)).ToList();
+            libraries.Insert(0, new("Choose a computer…", null));
+            if (selection.Library != null && selection.Target(hosts) == null)
+                libraries.Add(new(selection.Library, selection.Library));
+            LibraryPicker.ItemsSource = libraries;
+            LibraryPicker.SelectedItem = libraries.First(c => c.Value == selection.Library);
+
+            var adapters = ports.Ports.Select(p => new Choice<Guid?>(
+                p.Active ? p.Name : $"{p.Name} (unplugged)", p.Id)).ToList();
+            adapters.Insert(0, new("Automatic", null));
+            var selected = ports.Ports.FirstOrDefault(p => p.Id == selection.Port);
+            if (selection.Port != null && selected == null) adapters.Add(new("Unavailable", selection.Port));
+            PortPicker.ItemsSource = adapters;
+            PortPicker.SelectedItem = adapters.First(c => c.Value == selection.Port);
+            AutomaticDhcp.IsEnabled = selected?.Active == true;
+            AutomaticDhcp.IsChecked = preferences.AutoDhcp;
+            NetworkHint.Text = editable && problem != null ? problem :
+                selected?.Active == true ? "Use DHCP only on a dedicated deck switch without a router." :
+                "Select a specific Ethernet port to enable DHCP on a dedicated deck switch.";
+        }
+        finally { syncing = false; }
+    }
 
     internal void ShowComputers(HostList list)
     {
         hosts = list;
         HostHint.Text = list.Message ?? (list.Computers.Any(c => c.IsMac)
-            ? "Click Connect beside a Mac to start from Windows. Allow this PC in the Mac’s General settings first."
-            : "No decks Mac online. Windows computers can share a library.");
+            ? "Connect to an approved Mac or use Listen only to accept a connection from a Mac or Windows PC."
+            : "Use Listen only, then connect from the computer wired to the decks.");
         Computers.ItemsSource = list.Computers;
+        SyncChoices();
         Sample(lastSample);
     }
 
@@ -154,12 +237,11 @@ partial class Dashboard : Window
     internal void StatusChanged(Status status)
     {
         phase = status.Phase;
-        ComputerGroup.Visibility = phase is Phase.Idle or Phase.Failed ? Visibility.Visible : Visibility.Collapsed;
+        SyncChoices();
         if (phase == Phase.Starting) General.ScrollToTop();
         Heading.Text = status.Heading;
         Hint.Text = status.Hint;
-        Primary.Content = phase == Phase.Idle ? "_Listen only" : status.Action.Replace('&', '_');
-        Primary.IsEnabled = phase != Phase.Stopping;
+        Primary.Content = phase == Phase.Idle && !preferences.Connection.Decks ? "_Listen only" : status.Action.Replace('&', '_');
         Primary.IsDefault = phase is Phase.Idle or Phase.Failed;
         DrawSymbol();
     }
@@ -184,11 +266,15 @@ partial class Dashboard : Window
             foreach (var d in update.Decks ?? []) rows.Add(new(d.Name, d.Address, "\uE958  "));
             foreach (var d in update.Local ?? []) rows.Add(new(d.Name, d.Address, "\uE7F8  "));
             var name = hosts.Computers.FirstOrDefault(c => c.Address == peer)?.Name;
-            rows.Add(new(name == null ? "Decks Mac" : $"Decks Mac · {name}", peer));
+            string role = preferences.Connection.Decks ? "rekordbox" : "Decks";
+            rows.Add(new(name == null ? role : $"{role} · {name}", peer));
+            if (update.Delay is long delay) rows.Add(new("Round trip", $"{delay} ms"));
             if (update.Speed is long speed) rows.Add(new("Speed", Bytes(speed) + "/s"));
             if (update.Sent is long sent && update.Received is long received)
                 rows.Add(new("Transferred", $"{Bytes(sent)} sent  ·  {Bytes(received)} received"));
         }
+        if (update?.Ethernet is string port)
+            rows.Add(new("Ethernet", update.Serving == true ? $"{port} · DHCP running" : port));
         if (address != null) rows.Add(new("This PC on Tailscale", address));
         if (Facts.ItemsSource is not List<Fact> prior || !prior.SequenceEqual(rows)) Facts.ItemsSource = rows;
     }

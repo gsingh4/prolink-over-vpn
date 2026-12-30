@@ -31,6 +31,8 @@ sealed class Tray : ApplicationContext
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 15000 };
     readonly bool demo;
     HostList hosts = HostList.Loading;
+    PortList ports = PortList.Loading;
+    bool loadingPorts;
     bool discovering;
     bool quitting;
 
@@ -74,11 +76,16 @@ sealed class Tray : ApplicationContext
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Open(false); };
         controller.Sampled += () => Window?.Sample(controller.Snapshot);
         controller.Logged += Log;
-        controller.Changed += RefreshStatus;
+        controller.Changed += () =>
+        {
+            if (controller.State.Phase is Phase.Idle or Phase.Failed) preferences.AutoDhcp = false;
+            RefreshStatus();
+        };
         Log(demo ? "Simulation only. No network access." : "Ready to connect.");
         RefreshStatus();
         UpdateComputers();
-        if (demo) RefreshComputers();
+        if (demo || preferences.Connection.Decks) RefreshComputers();
+        if (preferences.Connection.Decks) RefreshPorts();
         icon.Visible = true;
     }
 
@@ -100,6 +107,35 @@ sealed class Tray : ApplicationContext
         finally { discovering = false; }
     }
 
+    async void RefreshPorts()
+    {
+        if (loadingPorts || quitting || !preferences.Connection.Decks) return;
+        loadingPorts = true;
+        try
+        {
+            ports = PortList.Loading;
+            Window?.ShowPorts(ports);
+            ports = demo ? PortList.Demo : await Task.Run(PortList.Discover);
+            if (!quitting) Window?.ShowPorts(ports);
+        }
+        finally { loadingPorts = false; }
+    }
+
+    void Configure(Connection connection)
+    {
+        if (controller.State.Phase is not (Phase.Idle or Phase.Failed)) return;
+        bool switched = preferences.Connection.Decks != connection.Decks;
+        try { preferences.SetConnection(connection); }
+        catch (Exception ex) { Log($"Could not save connection settings. {ex.Message}"); }
+        controller.ResetSelection();
+        if (switched)
+        {
+            UpdateComputers();
+            RefreshPorts();
+        }
+        RefreshStatus();
+    }
+
     void UpdateComputers()
     {
         var rows = computers.DropDownItems;
@@ -112,28 +148,41 @@ sealed class Tray : ApplicationContext
         if (hosts.Message != null) rows.Add(hosts.Message).Enabled = false;
         foreach (var computer in hosts.Computers)
         {
-            var row = new ToolStripMenuItem(Caption(computer.IsMac
+            bool eligible = preferences.Connection.Decks || computer.IsMac;
+            var row = new ToolStripMenuItem(Caption(eligible
                 ? $"Connect to {computer.Name}  ·  {computer.Address}"
                 : $"{computer.Name}  ·  Windows  ·  {computer.Address}"));
-            row.Enabled = computer.IsMac;
+            row.Enabled = eligible;
             row.Click += (_, _) => Choose(computer);
             rows.Add(row);
         }
         rows.Add(new ToolStripSeparator());
-        rows.Add("&Refresh", null, (_, _) => RefreshComputers());
+        rows.Add("&Refresh", null, (_, _) => { RefreshComputers(); RefreshPorts(); });
     }
 
     void Choose(Computer computer)
     {
-        if (quitting || !hosts.Computers.Contains(computer)) return;
-        controller.Connect(computer);
+        if (quitting || controller.State.Phase is not (Phase.Idle or Phase.Failed) || !hosts.Computers.Contains(computer)) return;
+        if (preferences.Connection.Decks)
+        {
+            Configure(preferences.Connection with { Library = computer.Address });
+            Toggle();
+        }
+        else controller.Connect(computer);
     }
 
     void Toggle()
     {
         if (quitting) return;
-        if (controller.State.Phase is Phase.Idle or Phase.Failed) controller.Connect(controller.Target);
-        else _ = controller.Stop();
+        if (controller.State.Phase is not (Phase.Idle or Phase.Failed))
+        {
+            _ = controller.Stop();
+            return;
+        }
+        var connection = preferences.Connection;
+        if (!connection.Decks) controller.Connect(controller.Target);
+        else if (connection.Problem(hosts, ports) != null) Open(false);
+        else controller.Connect(connection.Target(hosts), new(connection.Port, preferences.AutoDhcp));
     }
 
     void Log(string message)
@@ -149,14 +198,18 @@ sealed class Tray : ApplicationContext
         return (text.Length > 82 ? text[..79] + "…" : text).Replace("&", "&&");
     }
 
+    Status CurrentStatus => preferences.Connection.Decks && controller.State.Phase == Phase.Idle
+        ? Status.Idle with { Hint = "Connect to the computer running rekordbox over Tailscale." }
+        : controller.State;
+
     void RefreshStatus()
     {
-        var s = controller.State;
+        var s = CurrentStatus;
         heading.Text = Caption(prefix + s.Heading);
         hint.Text = Caption(s.Hint);
         details.Text = Caption(s.Details);
         details.Visible = s.Details.Length > 0;
-        action.Text = s.Phase == Phase.Idle ? "&Listen only" : s.Action;
+        action.Text = s.Phase == Phase.Idle && !preferences.Connection.Decks ? "&Listen only" : s.Action;
         action.Enabled = s.Phase != Phase.Stopping;
         computers.Visible = s.Phase is Phase.Idle or Phase.Failed;
         var tooltip = $"ProLink Bridge · {prefix}{s.Heading}";
@@ -176,15 +229,22 @@ sealed class Tray : ApplicationContext
         {
             Window = new Dashboard(preferences, Toggle, lines, prefix);
             Window.RefreshRequested += RefreshComputers;
+            Window.RefreshRequested += RefreshPorts;
+            Window.Configured += Configure;
+            Window.ShowPorts(ports);
             Window.Chosen += Choose;
             Window.ShowComputers(hosts);
             Window.Closed += (_, _) => Window = null;
-            Window.StatusChanged(controller.State);
+            Window.StatusChanged(CurrentStatus);
             Window.Sample(controller.Snapshot);
             System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(Window);
         }
         Window.SelectPage(activity);
-        if (!activity) RefreshComputers();
+        if (!activity)
+        {
+            RefreshComputers();
+            if (controller.State.Phase is Phase.Idle or Phase.Failed) RefreshPorts();
+        }
         if (!Window.IsVisible) Window.Show();
         if (Window.WindowState == System.Windows.WindowState.Minimized)
             Window.WindowState = System.Windows.WindowState.Normal;

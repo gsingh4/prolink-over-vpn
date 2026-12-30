@@ -28,6 +28,55 @@
     </Setter.Value>
    </Setter>
   </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+   <Setter Property="HorizontalAlignment" Value="Stretch"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ComboBox">
+      <Grid>
+       <ToggleButton x:Name="Picker" Focusable="False" ClickMode="Press"
+                     IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+        <ToggleButton.Template>
+         <ControlTemplate TargetType="ToggleButton">
+          <Border x:Name="Box" Background="{DynamicResource ButtonFill}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="6">
+           <TextBlock Margin="8,5" HorizontalAlignment="Right" FontFamily="Segoe MDL2 Assets" FontSize="11" Text="&#xE70D;" Foreground="{DynamicResource Ink}"/>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </ToggleButton.Template>
+       </ToggleButton>
+       <TextBlock Margin="9,5,30,5" Text="{TemplateBinding Text}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
+       <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
+        <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" CornerRadius="6" BorderThickness="1" Padding="3"
+                MinWidth="{Binding ActualWidth, ElementName=Picker}" MaxWidth="480">
+         <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+        </Border>
+       </Popup>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".65"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="ComboBoxItem">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ComboBoxItem">
+      <Border x:Name="Option" Background="Transparent" Padding="8,6" CornerRadius="4"><ContentPresenter/></Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsSelected" Value="True"><Setter TargetName="Option" Property="Background" Value="{DynamicResource Selected}"/></Trigger>
+       <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
   <Style x:Key="Tab" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
    <Setter Property="Padding" Value="12,5"/>
@@ -118,6 +167,42 @@
       <Button x:Name="Primary" DockPanel.Dock="Right" Click="PerformAction" MinWidth="103"/>
       <Button x:Name="CopyAddress" DockPanel.Dock="Left" Click="CopyIP" Content="Copy _PC address" ToolTip="Copy this PC’s Tailscale address"/>
      </DockPanel>
+     <Border x:Name="RoleGroup" Style="{StaticResource Group}" Margin="0,0,0,12">
+      <StackPanel>
+       <DockPanel Margin="0,8">
+        <TextBlock Width="155" VerticalAlignment="Center" Text="This PC"/>
+        <ComboBox x:Name="RolePicker" AutomationProperties.Name="This PC">
+         <ComboBoxItem Content="Is wired to the decks"/>
+         <ComboBoxItem Content="Runs rekordbox"/>
+        </ComboBox>
+       </DockPanel>
+       <Border Style="{StaticResource Rule}"/>
+       <StackPanel x:Name="DeckSettings">
+        <DockPanel Margin="0,8">
+         <TextBlock Width="155" VerticalAlignment="Center" Text="rekordbox computer"/>
+         <ComboBox x:Name="LibraryPicker" AutomationProperties.Name="rekordbox computer"/>
+        </DockPanel>
+        <Border Style="{StaticResource Rule}"/>
+        <DockPanel Margin="0,8">
+         <TextBlock Width="155" VerticalAlignment="Center" Text="Ethernet port"/>
+         <ComboBox x:Name="PortPicker" AutomationProperties.Name="Ethernet port"/>
+        </DockPanel>
+        <Border Style="{StaticResource Rule}"/>
+        <DockPanel Margin="0,10,0,6">
+         <Button DockPanel.Dock="Right" Content="_Refresh" Click="RefreshHosts" Padding="10,3"/>
+         <CheckBox x:Name="AutomaticDhcp" VerticalAlignment="Center" Foreground="{DynamicResource Ink}" VerticalContentAlignment="Center">
+          <TextBlock TextWrapping="Wrap" Text="Provide DHCP if no router answers"/>
+         </CheckBox>
+        </DockPanel>
+        <TextBlock x:Name="NetworkHint" Style="{StaticResource Detail}" Margin="0,0,0,10"/>
+        <Border Style="{StaticResource Rule}"/>
+       </StackPanel>
+       <Grid Style="{StaticResource Row}">
+        <TextBlock VerticalAlignment="Center" Text="Bridge port"/>
+        <TextBlock VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" Text="UDP 47800"/>
+       </Grid>
+      </StackPanel>
+     </Border>
      <Border x:Name="ComputerGroup" Style="{StaticResource Group}" Margin="0,0,0,12">
       <StackPanel>
        <DockPanel Margin="0,10,0,6">
@@ -144,7 +229,7 @@
                </Style>
               </Button.Style>
              </Button>
-             <TextBlock Text="rekordbox only" Foreground="{DynamicResource Muted}" FontSize="13">
+             <TextBlock Text="Use Listen only" Foreground="{DynamicResource Muted}" FontSize="13">
               <TextBlock.Style>
                <Style TargetType="TextBlock">
                 <Style.Triggers>
@@ -172,19 +257,6 @@
          </DataTemplate>
         </ItemsControl.ItemTemplate>
        </ItemsControl>
-      </StackPanel>
-     </Border>
-     <Border Style="{StaticResource Group}">
-      <StackPanel>
-       <Grid Style="{StaticResource Row}">
-        <TextBlock VerticalAlignment="Center" Text="This PC"/>
-        <TextBlock VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" Text="Runs rekordbox"/>
-       </Grid>
-       <Border Style="{StaticResource Rule}"/>
-       <Grid Style="{StaticResource Row}">
-        <TextBlock VerticalAlignment="Center" Text="Bridge port"/>
-        <TextBlock VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" Text="UDP 47800"/>
-       </Grid>
       </StackPanel>
      </Border>
      <Border Style="{StaticResource Group}" Margin="0,12,0,0">

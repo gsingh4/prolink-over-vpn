@@ -10,7 +10,39 @@ sealed class PythonWorker : IWorker
 {
     const int NoReader = 125; // TrayChannel.NO_READER, before adapter setup
 
-    static Process Start(string session, Computer? target)
+    internal static IEnumerable<string> Arguments(string session, Computer? target, DeckOptions? decks)
+    {
+        if (decks != null)
+        {
+            ArgumentNullException.ThrowIfNull(target);
+            yield return "decks";
+            yield return "--to";
+            yield return target.Address;
+            if (decks.Port is Guid port)
+            {
+                yield return "--interface";
+                yield return port.ToString("B");
+                if (decks.AutoDhcp)
+                {
+                    yield return "--dhcp";
+                    yield return "auto";
+                }
+            }
+        }
+        else
+        {
+            yield return "rekordbox";
+            if (target != null)
+            {
+                yield return "--from-mac";
+                yield return target.Address;
+            }
+        }
+        yield return "--tray";
+        yield return session;
+    }
+
+    static Process Start(string session, Computer? target, DeckOptions? decks)
     {
         string launcher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "pyw.exe");
         string script = Path.Combine(AppContext.BaseDirectory, "prolink_bridge.py");
@@ -20,18 +52,16 @@ sealed class PythonWorker : IWorker
         {
             WorkingDirectory = AppContext.BaseDirectory,
             UseShellExecute = true, Verb = "runas",
-            ArgumentList = { "-3", "-I", script, "rekordbox", "--tray", session }
+            ArgumentList = { "-3", "-I", script }
         };
-        if (target != null)
-        {
-            info.ArgumentList.Add("--from-mac");
-            info.ArgumentList.Add(target.Address);
-        }
+        foreach (string argument in Arguments(session, target, decks)) info.ArgumentList.Add(argument);
         return Process.Start(info) ?? throw new IOException("Could not start Python.");
     }
 
-    public Task Run(Action<Update> report, CancellationToken stop, Computer? target) =>
-        RunWithRequest(id => Start(id, target), report, stop, target);
+    public Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks) =>
+        decks == null
+            ? RunWithRequest(id => Start(id, target, null), report, stop, target)
+            : RunSession(id => Start(id, target, decks), report, stop, wired: true);
 
     internal static async Task RunWithRequest(Func<string, Process> launch, Action<Update> report,
         CancellationToken stop, Computer? target)
@@ -58,7 +88,7 @@ sealed class PythonWorker : IWorker
         }
     }
 
-    internal static async Task RunSession(Func<string, Process> launch, Action<Update> report, CancellationToken stop)
+    internal static async Task RunSession(Func<string, Process> launch, Action<Update> report, CancellationToken stop, bool wired = false)
     {
         string session = Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream("ProLink-" + session, PipeDirection.In, 1,
@@ -94,7 +124,8 @@ sealed class PythonWorker : IWorker
                 await exited;
             }
             if (stop.IsCancellationRequested && process.ExitCode is not (0 or NoReader))
-                throw new IOException("The bridge failed during shutdown. Check the ProLink Bridge firewall rule.");
+                throw new IOException(wired ? "The decks bridge failed during shutdown. Check Activity." :
+                    "The bridge failed during shutdown. Check the ProLink Bridge firewall rule.");
             if (!stop.IsCancellationRequested && process.ExitCode != 0)
                 throw new IOException($"Python exited with code {process.ExitCode}. Check Activity.");
         }

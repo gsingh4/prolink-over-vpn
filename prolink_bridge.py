@@ -90,6 +90,10 @@ class TrayChannel:
             self.next_update = now + 0.5
             tunnel = bridge.tunnel
             status = {"Address": tunnel.sock.getsockname()[0]}
+            if isinstance(bridge, DecksSide):
+                status.update(Ethernet=bridge.port_name, Serving=bridge.dhcp is not None)
+                if tunnel.up:
+                    status["Delay"] = tunnel.rtt
             if tunnel.up:
                 def devices(kind):
                     return [{"Name": d.name, "Address": d.ip}
@@ -746,7 +750,8 @@ def windows_adapters():
     try:
         data = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive",
                                "-Command", script], capture_output=True,
-                              timeout=20, check=True)
+                              timeout=20, check=True,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return parse_windows_adapters(json.loads(data.stdout))
     except (OSError, subprocess.SubprocessError, ValueError) as e:
         raise BridgeError("Can't list Ethernet adapters. Check that "
@@ -1338,6 +1343,7 @@ class DecksSide(Bridge):
         self.record_to, self.recorder = record, None
         self.to, self.interface = to, interface
         self.dhcp_mode, self.dhcp = dhcp, None
+        self.port_name = None
         self.filter = None
         self.other_dhcp = threading.Event()
         self.probe_id = int.from_bytes(os.urandom(4), "big")
@@ -1352,6 +1358,9 @@ class DecksSide(Bridge):
             ports, macs = windows_adapters()
             selected = choose_windows_port(ports, self.interface)
             device, label = selected.device, selected.name
+            self.port_name = label
+            if not self.setup_stage(f"Opening {label} for the decks…"):
+                return
             # Npcap can return locally injected frames. Never mistake our
             # own DHCP probe or server for devices on the switch.
             macs.update([stable_mac("prolink-bridge-probe"),
@@ -1371,6 +1380,8 @@ class DecksSide(Bridge):
                 log(f"Recording deck traffic to {self.record_to}")
             reader = self.start_reader()
             self.check_dhcp()
+            if self.stopping.is_set():
+                return
             log(f"Connecting to {peer}")
             self.loop()
         finally:
@@ -1384,10 +1395,28 @@ class DecksSide(Bridge):
             if self.recorder:
                 self.recorder.close()
 
+    def setup_stage(self, message):
+        # The normal heartbeat starts only after the DHCP probes. Notice a
+        # closed tray before opening the adapter or starting a DHCP server.
+        if tray:
+            tray.send(Stage=message)
+            if tray.stopped:
+                self.stopping.set()
+        return not self.stopping.is_set()
+
     def check_dhcp(self):
         """Look for a DHCP server on the wire, so there is exactly one."""
         log("Checking the deck network")
-        if any(self.router_answers() for _ in range(4)):
+        router = False
+        for _ in range(4):
+            if not self.setup_stage("Checking the deck switch for a router…"):
+                return
+            router = self.router_answers()
+            if router:
+                break
+        if not self.setup_stage("Setting up the deck network…"):
+            return
+        if router:
             if self.dhcp_mode == "on":
                 raise BridgeError("A router is already handing out addresses "
                                   "on the deck network. Run without --dhcp.")
@@ -1399,8 +1428,10 @@ class DecksSide(Bridge):
             log(f"Handing out {DhcpServer.NETWORK} addresses. Turn the decks "
                 "off and on so they pick one up")
         else:
+            tip = ("disconnect, select the deck Ethernet port and enable DHCP"
+                   if tray else "stop and rerun with --dhcp")
             log("WARNING: nothing hands out addresses on the deck network. If "
-                "the switch has no router, stop and rerun with --dhcp")
+                f"the switch has no router, {tip}")
 
     def router_answers(self):
         self.write_port(dhcp_query(stable_mac("prolink-bridge-probe"),
@@ -1561,6 +1592,8 @@ def main():
     decks = roles.add_parser("decks", help="run on the computer wired to the decks")
     target = decks.add_mutually_exclusive_group(required=True)
     if WINDOWS:
+        decks.add_argument("--tray", help=argparse.SUPPRESS)
+        target.add_argument("--ports-json", action="store_true", help=argparse.SUPPRESS)
         target.add_argument("--list-interfaces", action="store_true",
                             help="list physical Ethernet ports and exit")
         target.add_argument("--setup", action="store_true",
@@ -1583,6 +1616,9 @@ def main():
         parser.error("--from-mac requires a Tailscale IPv4 address")
 
     if getattr(args, "tray", None) is not None:
+        if args.role == "decks" and (not args.to or args.record or args.dhcp == "on"
+                                     or (args.dhcp and not args.interface)):
+            parser.error("Invalid decks tray options")
         if not re.fullmatch("[0-9a-f]{32}", args.tray):
             parser.error("Invalid tray session")
         try:
@@ -1591,6 +1627,11 @@ def main():
             sys.exit(TrayChannel.NO_READER)  # No adapter or rule opened yet.
 
     try:
+        if getattr(args, "ports_json", False):
+            ports, _ = windows_adapters()
+            print(json.dumps([{"Name": p.name, "Id": p.guid.strip("{}"), "Active": p.active}
+                              for p in ports]))
+            return
         if getattr(args, "list_interfaces", False):
             return list_windows_ports()
         if not is_admin():
@@ -1612,6 +1653,8 @@ def main():
         else:
             DecksSide(args.to, args.interface, args.dhcp,
                       args.record).run()
+    except (KeyboardInterrupt, EOFError):
+        print("\nStopped")
     except Exception as e:
         if tray:
             tray.send(Error=str(e))
@@ -1619,8 +1662,6 @@ def main():
         if isinstance(e, BridgeError):
             sys.exit(f"Error: {e}")
         raise
-    except (KeyboardInterrupt, EOFError):
-        print("\nStopped")
     finally:
         if tray:
             os.close(tray.pipe)

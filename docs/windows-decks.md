@@ -20,8 +20,17 @@ switch. Windows runs the decks role for every check below.
 
 ## Verify each combination
 
-Run the [Windows launcher](../start-decks-side.bat) separately with a Mac
-library and a Windows library. Enter cancels at either selection prompt.
+Try the [Windows tray](../windows/README.md#windows-wired-to-the-decks)
+with a Mac library and a Windows library. Repeat with the
+[standalone launcher](../start-decks-side.bat). Enter cancels either launcher prompt.
+
+- [ ] Select **Is wired to the decks**. Verify unplugged ports and offline
+      libraries prevent connection. Connect a cable and refresh. Confirm the
+      intended port and library are selected.
+- [ ] Cancel during the router check. Verify the adapter can be reopened
+      and no DHCP server is left running. Repeat with Quit during a session.
+- [ ] Disconnect and switch to **Runs rekordbox**. Verify **Listen only**
+      works with a second Windows PC wired to the decks.
 
 - [ ] The launcher lists only connected Ethernet ports and online Mac and
       Windows library candidates. Verify the name and address before choosing.
