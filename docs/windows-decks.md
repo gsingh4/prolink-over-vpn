@@ -1,0 +1,47 @@
+# Windows decks hardware checks
+
+Use an idle setup and have a USB backup. Stop other decks bridges on the same
+switch. Windows runs the decks role for every check below.
+
+## Before connecting
+
+- [ ] Run `py -3 -m unittest`. The Windows driver tests use a simulated Npcap
+      library, an in-memory Ethernet switch and local UDP sockets.
+- [ ] Run `py -3 -I prolink_bridge.py decks --list-interfaces`. Check the
+      intended wired port is listed and connected. Verify that Wi-Fi,
+      Tailscale, TAP and virtual switches are absent.
+- [ ] Check the Npcap library is available. If missing, install
+      [Npcap](https://npcap.com/#download) on the decks PC. A successful DLL
+      load alone doesn't verify access to the driver.
+- [ ] For a dedicated switch, keep the PC's Internet connection on a separate
+      adapter. Confirm the Ethernet cable goes to the decks' switch.
+- [ ] Start a version 3 rekordbox listener on the other computer. Verify
+      Tailscale connectivity in the direction from the decks PC to the library.
+
+## Verify each combination
+
+Run the [Windows launcher](../start-decks-side.bat) separately with a Mac
+library and a Windows library. Enter cancels at either selection prompt.
+
+- [ ] The launcher lists only connected Ethernet ports and online Mac and
+      Windows library candidates. Verify the name and address before choosing.
+- [ ] On an isolated switch without a router, enable automatic DHCP and check
+      the bridge reports handing out 10.77.83.0/24 addresses. Restart the
+      decks. Verify the decks and remote library receive distinct addresses.
+- [ ] On a switch with a router, leave DHCP off. Confirm the bridge reports
+      an existing router and the remote library gets an address from it.
+- [ ] Confirm `Connected`, then a player discovery line and a rekordbox
+      announcement. Start LINK in rekordbox and browse tracks on each deck.
+- [ ] Load and play an MP3 and a WAV from the remote library. Confirm artwork,
+      waveform, seeking and playback. Record the result for each combination.
+- [ ] After stopping playback, disconnect and restart the remote listener.
+      Check the existing bridge reconnects and can browse again.
+- [ ] Press Ctrl+C. Confirm the console stops, then reopen the same adapter.
+      No TAP adapter or additional inbound firewall rule should be needed on
+      the decks PC.
+
+If the library connects but unicast traffic fails, check that the physical
+adapter and switch pass frames addressed to the remote rekordbox MAC.
+Try a different dedicated USB Ethernet adapter. If both locations use a
+router, check that their subnets do not overlap. Do not commit traffic
+recordings, library data or real network details.
