@@ -18,6 +18,12 @@ sealed class PythonWorker : IWorker
             yield return "decks";
             yield return "--to";
             yield return target.Address;
+            if (decks.Second != null)
+            {
+                yield return "--also";
+                yield return decks.Second;
+            }
+            if (decks.ReadAhead) yield return "--read-ahead";
             if (decks.Port is Guid port)
             {
                 yield return "--interface";

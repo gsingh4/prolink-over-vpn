@@ -46,4 +46,14 @@ bridge.Tunnel = lambda bind, callback, peer=None, **kwargs: SimpleNamespace(
     sock=SimpleNamespace(getsockname=lambda: bind, close=lambda: None),
     up=bool(peer), peer=peer, peer_version=None, rtt=27, sent=20, received=42,
     caller=bool(peer), hello=lambda: None, poll=lambda: time.sleep(0.05))
+if "--also" in sys.argv:
+    bridge.select = SimpleNamespace(select=lambda *args: ([], [], []))
+    def simulate_player(self):
+        data = bytearray(0xd4)
+        data[:11] = bridge.PROLINK_MAGIC + b"\x0a"
+        data[0x21], data[0x28], data[0x29], data[0x2f], data[0x89] = 1, 17, 4, 33, 0x48
+        self.watch.deck(bridge.build_udp(bytes(6), bytes(6), "10.0.0.1", "10.0.0.2",
+                                         50002, 50002, bytes(data)), time.monotonic())
+        return True
+    bridge.DecksSide.router_answers = simulate_player
 bridge.main()

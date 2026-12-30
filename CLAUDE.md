@@ -14,7 +14,7 @@ rekordbox computer ── Tailscale ── this Mac ── Ethernet ── switc
 There are two implementations that must stay compatible on the wire:
 
 - **Swift** (`app/`): the menu bar app and the `prolink-bridge` command. macOS only. New features go here.
-- **Python** (`prolink_bridge.py`, standard library only): the only version for Windows, and the only one confirmed with real decks. It lacks read-ahead, dropout cover, `--also` and playlist preparation.
+- **Python** (`prolink_bridge.py`, standard library only): the only version for Windows, and the only one confirmed with real decks. It supports `--also`, in-memory read-ahead and player reporting. The Windows tray owns set history. Dropout cover and playlist preparation are Swift-only.
 
 ## Commands
 

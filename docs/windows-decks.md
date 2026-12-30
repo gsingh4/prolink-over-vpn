@@ -18,6 +18,13 @@ switch. Windows runs the decks role for every check below.
 - [ ] Start a version 3 rekordbox listener on the other computer. Verify
       Tailscale connectivity in the direction from the decks PC to the library.
 
+## Two libraries, read-ahead and history
+
+- [ ] Start listeners on two different computers. Select both on Windows and confirm that both appear on the decks. Browse and load a different track from each, including tracks with the same library number if possible.
+- [ ] Stop one listener while the other is in use. Confirm the remaining library still loads, restart the missing listener and confirm recovery. Try each tray shortcut and verify the saved pair is unchanged.
+- [ ] Repeat with **Load tracks ahead** on. Check Set progress and the read counters. Seek across the track and compare with the option off. Remount a library and verify that no stale audio is served.
+- [ ] Verify the title, artist, player number and BPM. Cue a track for under 30 seconds, then play another on air for over 30 seconds. Confirm only the latter enters history. Close the panel during playback, reopen, export and verify offsets. Relaunch the tray and check that the set persists.
+
 ## Verify each combination
 
 Try the [Windows tray](../windows/README.md#windows-wired-to-the-decks)

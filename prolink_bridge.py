@@ -21,6 +21,7 @@ import platform
 import queue
 import re
 import shutil
+import select
 import signal
 import socket
 import struct
@@ -88,25 +89,36 @@ class TrayChannel:
         # Heartbeat even when nothing changes, to notice a lost reader.
         if now >= self.next_update:
             self.next_update = now + 0.5
-            tunnel = bridge.tunnel
+            links = bridge.links
+            live = [link for link in links if link.up]
+            tunnel = live[0] if live else links[0]
             status = {"Address": tunnel.sock.getsockname()[0]}
             if isinstance(bridge, DecksSide):
                 status.update(Ethernet=bridge.port_name, Serving=bridge.dhcp is not None)
-                if tunnel.up:
+                if len(links) > 1:
+                    status["Links"] = [dict(Address=l.peer[0], Up=l.up, Delay=l.rtt if l.up else None,
+                                            Sent=l.sent, Received=l.received) for l in links]
+                elif live:
                     status["Delay"] = tunnel.rtt
-            if tunnel.up:
+                if bridge.ahead:
+                    status.update(Reads=bridge.ahead.reads, Hits=bridge.ahead.hits)
+            if live:
+                players = bridge.watch.current(now, bridge.ahead, len(links) > 1)
+                if players:
+                    status["Players"] = players
                 def devices(kind):
                     return [{"Name": d.name, "Address": d.ip}
                             for d in bridge.present(kind)]
 
-                total = tunnel.sent + tunnel.received
+                sent, received = sum(l.sent for l in links), sum(l.received for l in links)
+                total = sent + received
                 if self.sample and self.sample[0] == tunnel.peer:
                     _, previous, then = self.sample
                     status["Speed"] = round((total - previous) / (now - then))
                 self.sample = tunnel.peer, total, now
                 status.update(Peer=tunnel.peer[0],
                               Decks=devices("deck"), Local=devices("rekordbox"),
-                              Sent=tunnel.sent, Received=tunnel.received,
+                              Sent=sent, Received=received,
                               Problem=next(iter(bridge.problems()), None))
             else:
                 self.sample = None
@@ -402,6 +414,7 @@ class DeckFilter:
     def __init__(self, host_macs=()):
         self.host_macs = set(host_macs)
         self.decks = set()
+        self.deck_ips = set()
         self.remotes = set()
 
     def from_wire(self, frame):
@@ -413,6 +426,7 @@ class DeckFilter:
         if (udp and udp[2] in PROLINK_PORTS and udp[3].startswith(PROLINK_MAGIC)
                 and src not in self.remotes):
             self.decks.add(src)
+            self.deck_ips.add(udp[0])
         if dst != BROADCAST and dst not in self.remotes:
             return None
         if is_dhcp(udp, 67, 68):
@@ -1162,13 +1176,641 @@ class Recorder:
 Device = collections.namedtuple("Device", "name ip kind seen")
 
 
+# --------------------------------------------------------------------------
+# Player status and rekordbox database messages (see BridgeCore/PlayerWatch)
+# --------------------------------------------------------------------------
+
+def uint(data, offset, size=4):
+    return int.from_bytes(data[offset:offset + size], "big")
+
+
+class DatabaseStreams:
+    """Reassemble menu items even when TCP splits or repeats a reply."""
+    MAGIC = b"\x11\x87\x23\x49\xae"
+    LIMIT = 1 << 20
+
+    def __init__(self):
+        self.streams = {}
+
+    @classmethod
+    def message(cls, data):
+        # Caller keeps incomplete messages and resynchronizes on malformed ones.
+        if len(data) < 32:
+            return None
+        if (data[5], data[10], data[13], data[15], uint(data, 16)) != (
+                0x11, 0x10, 0x0f, 0x14, 12) or data[14] > 12:
+            raise ValueError
+        pos, fields = 32, []
+        for field in data[20:20 + data[14]]:
+            kind = data[pos] if pos < len(data) else None
+            if field == 3 and kind != 0x14:  # Omitted empty blob.
+                fields.append(None)
+                continue
+            if kind is None:
+                return None
+            pos += 1
+            if kind in (15, 16, 17):
+                size = 1 << (kind - 15)
+                fields.append(uint(data, pos, size))
+            elif kind in (0x14, 0x26):
+                if pos + 4 > len(data):
+                    return None
+                size = uint(data, pos) * (2 if kind == 0x26 else 1)
+                pos += 4
+                if size > cls.LIMIT:
+                    raise ValueError
+                if pos + size > len(data):
+                    return None
+                text = None
+                if kind == 0x26:
+                    text = data[pos:pos + size].decode("utf-16-be", "replace").split("\0")[0]
+                    text = "".join(c for c in text if c.isprintable())[:4096]
+                fields.append(text)
+            else:
+                raise ValueError
+            pos += size
+            if pos > len(data):
+                return None
+        return pos, fields
+
+    def items(self, frame):
+        if (ethertype(frame) != IPV4 or len(frame) <= 54 or frame[23] != 6
+                or uint(frame, 20, 2) & 0x3fff):
+            return
+        tcp, end = 14 + (frame[14] & 15) * 4, min(len(frame), 14 + uint(frame, 16, 2))
+        if tcp < 34 or tcp + 20 > end:
+            return
+        start = tcp + (frame[tcp + 12] >> 4) * 4
+        if start < tcp + 20 or start >= end:
+            return
+        key = frame[26:34] + frame[tcp:tcp + 4]
+        seq, body = uint(frame, tcp + 4), frame[start:end]
+        expected, data = self.streams.get(key, (seq, b""))
+        gap = ((seq - expected + 2**31) % 2**32) - 2**31
+        if key not in self.streams or abs(gap) >= self.LIMIT:
+            if not body.startswith(self.MAGIC):
+                return
+            data = b""
+        elif gap < 0:
+            if len(body) <= -gap:
+                return
+            body, seq = body[-gap:], expected
+        elif gap:
+            data = b""
+        data += body
+        while data:
+            found = data.find(self.MAGIC)
+            if found < 0:
+                data = data[-4:]
+                break
+            data = data[found:]
+            try:
+                message = self.message(data)
+            except ValueError:
+                data = data[5:]
+                continue
+            if not message:
+                break
+            length, fields = message
+            if (uint(data, 11, 2) == 0x4101 and len(fields) >= 7
+                    and isinstance(fields[1], int) and isinstance(fields[3], str)
+                    and isinstance(fields[5], str) and isinstance(fields[6], int)):
+                yield (key, uint(data, 6)), fields[1], fields[3], fields[5], fields[6] & 0xffff
+            data = data[length:]
+        if len(self.streams) >= 50 and key not in self.streams:
+            del self.streams[next(iter(self.streams))]
+        self.streams[key] = (seq + len(body)) % 2**32, data if len(data) <= self.LIMIT else b""
+
+
+class PlayerWatch:
+    def __init__(self):
+        self.players, self.servers, self.tracks, self.subjects = {}, {}, {}, {}
+        self.database = DatabaseStreams()
+
+    def deck(self, frame, now):
+        udp = parse_udp(frame)
+        if not udp or udp[2] != 50002:
+            return
+        data = udp[3]
+        if len(data) <= 0x9e or not data.startswith(PROLINK_MAGIC + b"\x0a"):
+            return
+        flags, pitch, bpm = data[0x89], uint(data, 0x8c), uint(data, 0x92, 2)
+        playing = bool(flags & 64) if len(data) >= 0xd4 and flags else data[0x7b] in (3, 4)
+        self.players[data[0x21]] = now, dict(
+            Number=data[0x21], Track=uint(data, 0x2c), Source=data[0x28],
+            Rekordbox=data[0x29] == 4, Playing=playing, OnAir=bool(flags & 8),
+            Bpm=round(bpm * pitch / 104857600, 1) if pitch and bpm != 65535 else None)
+
+    def library(self, frame, ahead=None):
+        if prolink_name(frame):
+            ip, _, _, payload = parse_udp(frame)
+            if len(payload) > 0x24:
+                self.servers[payload[0x24]] = ip
+        for answer, number, text, second, kind in self.database.items(frame):
+            ip = socket.inet_ntoa(frame[26:30])
+            key = ip, number
+            if kind & 255 == 4:
+                if len(self.subjects) >= 100:
+                    self.subjects.clear()
+                self.subjects[answer] = key
+                if text:
+                    if len(self.tracks) >= 5000 and key not in self.tracks:
+                        del self.tracks[next(iter(self.tracks))]
+                    artist = second if kind >> 8 == 7 and second else self.tracks.get(key, ("", ""))[1]
+                    self.tracks[key] = text, artist
+            elif kind == 7 and text:
+                subject = self.subjects.get(answer)
+                if subject in self.tracks:
+                    self.tracks[subject] = self.tracks[subject][0], text
+            elif kind == 0 and ahead:
+                ahead.location(frame, key, text)
+
+    def current(self, now, ahead=None, multiple=False):
+        players = []
+        for _, (seen, player) in sorted(self.players.items()):
+            if not player["Track"] or now - seen > DEVICE_TIMEOUT:
+                continue
+            server = self.servers.get(player["Source"])
+            if not server and not multiple:
+                known = set(self.servers.values()) or {ip for ip, _ in self.tracks}
+                if len(known) == 1:
+                    server = next(iter(known))
+            key = (server, player["Track"]) if player["Rekordbox"] else None
+            title, artist = self.tracks.get(key, (None, None))
+            players.append(dict(player, Title=title, Artist=artist,
+                                Fetched=ahead.progress(key) if ahead and key else None))
+        return players
+
+
+# --------------------------------------------------------------------------
+# In-memory read-ahead. Only observe NFSv2 traffic between an admitted deck
+# and its library. Unknown requests and cache misses still go to rekordbox.
+# --------------------------------------------------------------------------
+
+def udp_checksum(addresses, body):
+    pseudo = addresses + struct.pack(">HH", 17, len(body))
+    return checksum(pseudo + body + bytes(len(body) % 2))
+
+
+def udp_fragments(route, sport, dport, payload, packet):
+    """Split a locally answered read at an Ethernet MTU of 1500."""
+    frame = build_udp(*route, sport, dport, payload)
+    body = frame[34:]
+    check = udp_checksum(frame[26:34], body) or 0xffff
+    body = body[:6] + struct.pack(">H", check) + body[8:]
+    for start in range(0, len(body), 1480):
+        part = body[start:start + 1480]
+        flags = start // 8 | (0x2000 if start + len(part) < len(body) else 0)
+        ip = frame[14:16] + struct.pack(">HHH", 20 + len(part), packet, flags) + frame[22:24] + bytes(2) + frame[26:34]
+        yield frame[:14] + ip[:10] + struct.pack(">H", checksum(ip)) + ip[12:] + part
+
+
+class Fragments:
+    """Only consume replies on our private port. Forward deck replies intact."""
+    def __init__(self, deliver):
+        self.deliver = deliver
+        self.groups = {}
+
+    def receive(self, frame, now):
+        if ethertype(frame) != IPV4 or len(frame) < 34 or frame[23] != 17:
+            self.deliver(frame)
+            return
+        flags = uint(frame, 20, 2)
+        start = (flags & 8191) * 8
+        header = (frame[14] & 15) * 4
+        data = frame[14 + header:14 + uint(frame, 16, 2)]
+        if header < 20 or not data or start + len(data) > 65535:
+            self.deliver(frame)
+            return
+        key = frame[:12], frame[26:34], frame[18:20]
+        private = data[:4] == struct.pack(">HH", 2049, ReadAhead.PORT)
+        if not flags & 0x3fff:
+            if not private:
+                self.deliver(frame)
+            body = data
+        else:
+            if len(self.groups) >= 128 and key not in self.groups:
+                self.expire(now, oldest=True)
+            parts, mode, since = self.groups.setdefault(key, ({}, None, now))
+            if start in parts:
+                if mode is False:
+                    self.deliver(frame)
+                return
+            if not start:
+                mode = private
+                self.groups[key] = parts, mode, since
+                if not private:
+                    self.deliver(frame)
+                    for _, pending in sorted(parts.values(), key=lambda part: uint(part[1], 20, 2) & 8191):
+                        self.deliver(pending)
+            elif mode is False:
+                self.deliver(frame)
+            parts[start] = data, frame
+            if len(parts) > 64:
+                del self.groups[key]
+                return
+            position, chunks = 0, []
+            while position in parts:
+                chunk, raw = parts[position]
+                chunks.append(chunk)
+                position += len(chunk)
+                if not uint(raw, 20, 2) & 0x2000:
+                    break
+            else:
+                return
+            del self.groups[key]
+            body = b"".join(chunks)
+        if len(body) >= 8 and uint(body, 0, 2) == 2049 and uint(body, 4, 2) == len(body):
+            # A reused IP ID could combine unrelated fragments. Never cache
+            # an unchecked fragmented answer, even when it has the right XID.
+            supplied = uint(body, 6, 2)
+            if (flags & 0x3fff and not supplied) or (supplied and udp_checksum(frame[26:34], body)):
+                return
+            return uint(body, 2, 2), body[8:]
+
+    def expire(self, now, oldest=False):
+        while self.groups:
+            key = next(iter(self.groups))
+            parts, mode, since = self.groups[key]
+            if not oldest and now - since < 2:
+                break
+            del self.groups[key]
+            if mode is None:
+                for _, frame in parts.values():
+                    self.deliver(frame)
+            oldest = False
+
+
+def nfs_call(data):
+    if len(data) < 24 or uint(data, 4) or uint(data, 8) != 2:
+        return
+    program, version, op = struct.unpack_from(">III", data, 12)
+    if program == 100005 and op == 1:
+        return "mount", None, None, None
+    if (program, version) != (100003, 2) or op not in (4, 6):
+        return
+    pos = 24
+    for _ in range(2):  # RPC credentials, verifier
+        length = uint(data, pos + 4)
+        if length > 400:
+            return
+        pos += 8 + ((length + 3) & ~3)
+    header, handle = data[4:pos], data[pos:pos + 32]
+    pos += 32
+    if op == 6 and pos + 8 <= len(data):
+        offset, count = struct.unpack_from(">II", data, pos)
+        if 0 < count <= 8192:
+            return "read", header, handle, (offset, count)
+    if op == 4 and pos + 4 <= len(data):
+        length = uint(data, pos)
+        if length <= 1024 and pos + 4 + length <= len(data):
+            return "lookup", header, handle, data[pos + 4:pos + 4 + length].decode("utf-16-le", "replace")
+
+
+def nfs_result(data):
+    if len(data) < 28 or uint(data, 4) != 1 or uint(data, 8) or uint(data, 16) > 400:
+        return
+    pos = 20 + ((uint(data, 16) + 3) & ~3)
+    if data[pos:pos + 8] == bytes(8):
+        return data[pos + 8:]
+
+
+def identity(attrs):
+    return attrs[20:24], attrs[40:44], attrs[52:60]
+
+
+class ReadFile:
+    def __init__(self, route, header, attrs, now):
+        self.route, self.header, self.attrs = route, header, attrs
+        self.size = uint(attrs, 20)
+        self.last = now
+        self.blocks = {}
+        self.pending = set()
+        self.cursor = 0
+        self.cached = 0
+
+    def read(self, offset, count):
+        end = min(self.size, offset + count)
+        if offset >= end:
+            return
+        chunks = []
+        while offset < end:
+            index, start = divmod(offset, 8192)
+            if index not in self.blocks:
+                return
+            chunk = self.blocks[index][start:start + end - offset]
+            if not chunk:
+                return
+            chunks.append(chunk)
+            offset += len(chunk)
+        return b"".join(chunks)
+
+
+class ReadAhead:
+    PORT = 20490
+    CAPACITY = 512 << 20
+
+    def __init__(self, send, deliver, reachable):
+        self.send, self.deliver, self.reachable = send, deliver, reachable
+        self.fragments = Fragments(deliver)
+        self.files, self.forwarded, self.requests = {}, {}, {}
+        self.roots, self.paths, self.ways, self.tracks = {}, {}, {}, {}
+        self.waiting = {}
+        self.window = {}
+        self.serial = int.from_bytes(os.urandom(4), "big")
+        self.reads = self.hits = self.cached = self.early = 0
+        self.next_tick = 0
+
+    def progress(self, track):
+        file = self.files.get(self.tracks.get(track))
+        return file.cached / file.size if file else None
+
+    def forget(self, key):
+        file = self.files.pop(key, None)
+        if file:
+            self.cached -= file.cached
+            for caller, pending in list(self.waiting.items()):
+                if pending[0] is file:
+                    del self.waiting[caller]
+                    self.send(pending[2])
+            # A pending observation must not keep an evicted file in memory.
+            self.forwarded = {c: r for c, r in self.forwarded.items() if r[-1] is not file}
+            self.requests = {i: r for i, r in self.requests.items() if r[0] is not file}
+        self.tracks = {t: f for t, f in self.tracks.items() if f != key}
+
+    def reset(self, server):
+        for key in list(self.files):
+            if key[0] == server:
+                self.forget(key)
+        for table in (self.roots, self.paths, self.ways, self.forwarded, self.tracks):
+            for key in list(table):
+                if key[0] == server:
+                    del table[key]
+        self.requests = {i: r for i, r in self.requests.items() if r[1][3] != server}
+
+    def location(self, frame, track, path):
+        # Database paths are only NFS names. Never interpret them as local paths.
+        names = tuple(name for name in path.split("/") if name)
+        if (not path.startswith("/") or not 1 <= len(names) <= 64 or
+                any(n in (".", "..") or len(n.encode("utf-16-le")) > 510 for n in names)):
+            return
+        pair = track[0], socket.inet_ntoa(frame[30:34])
+        if len(self.paths) >= 128 and pair not in self.paths:
+            del self.paths[next(iter(self.paths))]
+        recent = self.paths.setdefault(pair, {})
+        if recent.get(names) == track:
+            return
+        recent[names] = track
+        if len(recent) > 8:
+            del recent[next(iter(recent))]
+        if pair in self.roots:
+            route, header, root = self.roots[pair]
+            self.lookup(route, header, root, names, track, time.monotonic())
+
+    def lookup(self, route, header, parent, names, track, now):
+        name = names[0].encode("utf-16-le")
+        args = parent + struct.pack(">I", len(name)) + name + bytes(-len(name) % 4)
+        self.ask(None, route, header + args, (names[1:], track, header), now)
+
+    def ask(self, file, route, data, detail, now):
+        if len(self.requests) >= 64 or not self.reachable(route):
+            return False
+        self.serial = (self.serial + 1) & 0xffffffff
+        frame = build_udp(*route, self.PORT, 2049, struct.pack(">I", self.serial) + data)
+        self.requests[self.serial] = file, route, frame, detail, now, 0
+        self.send(frame)
+        return True
+
+    def answer(self, route, caller, file, args):
+        data = file.read(*args)
+        if data is None:
+            return False
+        self.hits += 1
+        server, deck, port, xid = caller
+        reply = struct.pack(">II", xid, 1) + bytes(20) + file.attrs
+        reply += struct.pack(">I", len(data)) + data + bytes(-len(data) % 4)
+        self.serial = (self.serial + 1) & 0xffffffff
+        for part in udp_fragments((route[1], route[0], server, deck),
+                                  2049, port, reply, self.serial & 65535):
+            self.deliver(part)
+        return True
+
+    def deck(self, frame, now):
+        udp = parse_udp(frame)
+        call = nfs_call(udp[3]) if udp else None
+        if not call:
+            return self.send(frame)
+        deck, port, destination, payload = udp
+        server, xid = socket.inet_ntoa(frame[30:34]), uint(payload, 0)
+        route = frame[6:12], frame[:6], deck, server
+        op, header, handle, args = call
+        if op == "mount":
+            self.reset(server)
+            return self.send(frame)
+        if destination != 2049 or port == self.PORT:
+            return self.send(frame)
+        key = server, handle
+        file = self.files.get(key)
+        if op == "lookup":
+            pair = server, deck
+            paths = self.paths.get(pair, {})
+            if any(names[0] == args for names in paths) and pair not in self.roots:
+                self.roots[pair] = route, header, handle
+                for names, track in paths.items():
+                    if names[0] == args:
+                        self.lookup(route, header, handle, names, track, now)
+            args = self.ways.get(key, ()) + (args,)
+        else:
+            self.reads += 1
+            offset, count = args
+            if file and file.route[1] == route[1] and file.header == header:
+                file.last = now
+                file.route = route
+                block = offset // 8192
+                if block not in file.blocks and block < (file.size + 8191) // 8192:
+                    file.cursor = block
+                caller = server, deck, port, xid
+                retry = self.waiting.pop(caller, None)
+                if self.answer(route, caller, file, args):
+                    return
+                # Avoid uploading the same block twice. A retransmission or
+                # delayed prefetch always gives the original call a way through.
+                last = (min(offset + count, file.size) - 1) // 8192
+                if (not retry and len(self.waiting) < 128 and offset < file.size and
+                        all(i in file.pending or i in file.blocks for i in range(block, last + 1))):
+                    self.waiting[caller] = file, route, frame, args, now
+                    return
+        if len(self.forwarded) >= 2048:
+            del self.forwarded[next(iter(self.forwarded))]
+        self.forwarded[server, deck, port, xid] = now, route, op, header, key, args, file
+        self.send(frame)
+
+    def library(self, frame, now):
+        datagram = self.fragments.receive(frame, now)
+        if not datagram:
+            return
+        port, payload = datagram
+        server, deck = socket.inet_ntoa(frame[26:30]), socket.inet_ntoa(frame[30:34])
+        xid, result = uint(payload, 0), nfs_result(payload)
+        route = frame[:6], frame[6:12], deck, server
+        if port == self.PORT:
+            request = self.requests.get(xid)
+            if not request or request[1] != route:
+                return
+            file, _, _, detail, sent, attempt = self.requests.pop(xid)
+            if file is None:
+                names, track, header = detail
+                if not result or len(result) != 100:
+                    return
+                if names:
+                    self.lookup(route, header, result[:32], names, track, now)
+                elif uint(result, 32) == 1:
+                    key = server, result[:32]
+                    read = header[:16] + struct.pack(">I", 6) + header[20:]
+                    if self.open_file(key, route, read, result[32:], now):
+                        self.tracks[track] = key
+                        self.early += 1
+                return
+            key, block = detail
+            file.pending.discard(block)
+            if not result or not self.store(file, block * 8192, result):
+                self.forget(key)
+                return
+            if not attempt:
+                limit = self.window.get(server, 4)
+                self.window[server] = min(16, limit + 1 / limit)
+            return
+
+        caller = server, deck, port, xid
+        observed = self.forwarded.pop(caller, None)
+        # A late LOOKUP can reassign a handle even after our observation expired.
+        if result and len(result) == 100 and (not observed or observed[2] == "lookup"):
+            looked_up = server, result[:32]
+            cached = self.files.get(looked_up)
+            if cached and identity(cached.attrs) != identity(result[32:]):
+                self.forget(looked_up)
+            for old, call in list(self.forwarded.items()):
+                if call[2] == "read" and call[4] == looked_up and call[-1] is None:
+                    del self.forwarded[old]
+        if not observed or observed[1] != route or not result:
+            return
+        _, _, op, header, key, args, previous = observed
+        if op == "lookup" and len(result) == 100:
+            key = server, result[:32]
+            if len(self.ways) >= 5000:
+                self.ways.clear()
+            if len(args) <= 64:
+                self.ways[key] = args
+            track = self.paths.get((server, deck), {}).get(args)
+            if track:
+                self.tracks[track] = key
+        elif op == "read" and len(result) >= 72:
+            current = self.files.get(key)
+            if previous and current is not previous:
+                return
+            if current and not previous and identity(current.attrs) != identity(result):
+                self.forget(key)
+                return
+            file = self.open_file(key, route, header, result[:68], now)
+            if file:
+                self.store(file, args[0], result)
+
+    def open_file(self, key, route, header, attrs, now):
+        file = self.files.get(key)
+        if file and (identity(file.attrs) != identity(attrs) or file.route[1] != route[1]
+                     or file.header != header):
+            self.forget(key)
+            file = None
+        if not 0 < uint(attrs, 20) <= self.CAPACITY:
+            return
+        if file is None:
+            if len(self.files) >= 128:
+                self.forget(min(self.files, key=lambda k: self.files[k].last))
+            file = self.files[key] = ReadFile(route, header, attrs, now)
+        file.last = now
+        return file
+
+    def store(self, file, offset, result):
+        if len(result) < 72 or identity(result) != identity(file.attrs):
+            return False
+        length = uint(result, 68)
+        if (offset % 8192 or not length or length != min(8192, file.size - offset)
+                or len(result) < 72 + length):
+            return False
+        block = offset // 8192
+        if block not in file.blocks:
+            while self.cached + length > self.CAPACITY:
+                others = [k for k, f in self.files.items() if f is not file]
+                if not others:
+                    return False
+                self.forget(min(others, key=lambda k: self.files[k].last))
+            file.blocks[block] = result[72:72 + length]
+            self.cached += length
+            file.cached += length
+        return True
+
+    def tick(self, now, players):
+        if now < self.next_tick:
+            return
+        self.next_tick = now + 0.005
+        self.fragments.expire(now)
+        for caller, (file, route, frame, args, since) in list(self.waiting.items()):
+            if self.answer(route, caller, file, args):
+                del self.waiting[caller]
+            elif now - since > .35:
+                del self.waiting[caller]
+                self.send(frame)
+        for xid, (file, route, frame, detail, sent, attempt) in list(self.requests.items()):
+            if now - sent < 1 or xid not in self.requests or not self.reachable(route):
+                continue
+            server = route[3]
+            self.window[server] = max(2, self.window.get(server, 4) / 2)
+            if attempt >= 3:
+                del self.requests[xid]
+                if file:
+                    self.forget(detail[0])
+            else:
+                self.requests[xid] = file, route, frame, detail, now, attempt + 1
+                self.send(frame)
+        while self.forwarded:
+            key = next(iter(self.forwarded))
+            if now - self.forwarded[key][0] < 30:
+                break
+            del self.forwarded[key]
+        loaded = {self.tracks.get((players.servers.get(p["Source"]), p["Track"]))
+                  for seen, p in players.players.values()
+                  if now - seen <= DEVICE_TIMEOUT and p["Rekordbox"]}
+        busy = collections.Counter(r[1][3] for r in self.requests.values())
+        wanted = [(k, f) for k, f in self.files.items() if f.cached < f.size
+                  and (now - f.last < 10 or k in loaded) and self.reachable(f.route)]
+        # Give each open file a turn before filling the rest of the window.
+        while wanted:
+            more = []
+            for key, file in wanted:
+                server, handle = key
+                count = (file.size + 8191) // 8192
+                if busy[server] >= self.window.get(server, 4) or len(file.blocks) + len(file.pending) >= count:
+                    continue
+                while file.cursor in file.blocks or file.cursor in file.pending:
+                    file.cursor = (file.cursor + 1) % count
+                block = file.cursor
+                data = file.header + handle + struct.pack(">III", block * 8192, 8192, 0)
+                if self.ask(file, file.route, data, (key, block), now):
+                    file.pending.add(block)
+                    busy[server] += 1
+                    more.append((key, file))
+            wanted = more
+
+
 class Bridge:
     """Shared run loop: a reader thread plus the tunnel."""
 
     def __init__(self):
         self.devices = {}  # MAC: Device, for everything that has joined
         self.port = None
-        self.tunnel = None
+        self.tunnel = self.second = self.ahead = None
+        self.watch = PlayerWatch()
+        self.state = threading.RLock()
         self.failure = None
         self.stopping = threading.Event()
 
@@ -1183,7 +1825,8 @@ class Bridge:
                 for frame in self.port.read():
                     if self.stopping.is_set():
                         return
-                    self.from_port(frame)
+                    with self.state:
+                        self.from_port(frame)
         except Exception as e:
             if not self.stopping.is_set():
                 self.failure = e
@@ -1216,36 +1859,59 @@ class Bridge:
         """What is stopping this from working, most important first."""
         return []
 
+    @property
+    def links(self):
+        return [self.tunnel, self.second] if self.second else [self.tunnel]
+
     def loop(self, on_first_connect=lambda: None):
-        was_up = connected_once = False
+        connected_once = False
+        active = set()
+        links = self.links
         next_hello, next_report = 0, time.monotonic() + 30
         while not self.stopping.is_set():
             now = time.monotonic()
-            if tray and tray.poll(self, now):
-                return
+            with self.state:
+                if tray and tray.poll(self, now):
+                    return
+                if self.ahead:
+                    self.ahead.tick(now, self.watch)
             if self.failure:
-                raise BridgeError(f"The network adapter stopped working: "
-                                  f"{self.failure}")
-            if self.tunnel.caller and now >= next_hello:
-                self.tunnel.hello()
+                raise BridgeError(f"The network adapter stopped working: {self.failure}")
+            if now >= next_hello:
+                for link in links:
+                    if link.caller:
+                        link.hello()
                 next_hello = now + 1
-            self.tunnel.poll()
-            if self.tunnel.up != was_up:
-                was_up = not was_up
-                log(f"Connected to {self.tunnel.peer[0]}" if was_up
-                    else "Lost the connection; retrying")
-                if was_up and not connected_once:
-                    connected_once = True
-                    on_first_connect()
-            if now >= next_report:
+            if len(links) == 1 and not self.ahead:
+                self.tunnel.poll()
+            else:
+                ready, _, _ = select.select([link.sock for link in links], [], [],
+                                             0.01 if self.ahead else 0.25)
+                for link in links:
+                    if link.sock in ready:
+                        link.poll()
+            for index, link in enumerate(links):
+                if link.up and index not in active:
+                    active.add(index)
+                    log(f"Connected to {link.peer[0]}")
+                    if not connected_once:
+                        connected_once = True
+                        on_first_connect()
+                elif not link.up and index in active:
+                    active.remove(index)
+                    log(f"Lost the connection to {link.peer[0]}; retrying")
+            if active and now >= next_report:
                 next_report = now + 30
-                if was_up:
-                    rtt = self.tunnel.rtt
-                    log((f"Round trip {rtt} ms, " if rtt is not None else "")
-                        + f"sent {self.tunnel.sent // 1024} KB, "
-                        f"received {self.tunnel.received // 1024} KB")
-                    for problem in self.problems():
-                        log(f"WARNING: {problem}")
+                for index in sorted(active):
+                    link = links[index]
+                    log(f"{link.peer[0]}: sent {link.sent // 1024} KB, "
+                        f"received {link.received // 1024} KB"
+                        + (f", round trip {link.rtt} ms" if link.rtt is not None else ""))
+                if self.ahead:
+                    log(f"Read-ahead answered {self.ahead.hits} of {self.ahead.reads} reads, "
+                        f"found {self.ahead.early} tracks early")
+                for problem in self.problems():
+                    log(f"WARNING: {problem}")
 
 
 class RekordboxSide(Bridge):
@@ -1267,6 +1933,7 @@ class RekordboxSide(Bridge):
             self.port.close()
 
     def reset_decks(self):
+        self.watch = PlayerWatch()
         # A new HELLO can arrive before either the UI or loop sees a drop.
         # Keep local announcements from the adapter reader.
         for mac, device in list(self.devices.items()):
@@ -1278,13 +1945,17 @@ class RekordboxSide(Bridge):
         if ethertype(frame) in (IPV4, ARP) and (
                 frame[:6] == BROADCAST or not frame[0] & 1):
             frame = fill_in_mac(frame)
+            self.watch.library(frame)
             self.announce(frame, "rekordbox",
                           "{name} on this computer has joined the decks")
             self.tunnel.send_frame(frame)
 
     def from_tunnel(self, frame):
-        self.announce(frame, "deck", "Found {name} at {ip}")
-        self.write_port(frame)
+        with self.state:
+            if not (prolink_name(frame) or "").lower().startswith("rekordbox"):
+                self.watch.deck(frame, time.monotonic())
+                self.announce(frame, "deck", "Found {name} at {ip}")
+            self.write_port(frame)
 
     def connected(self):
         self.port.connect(self.tunnel.send_frame)
@@ -1338,10 +2009,13 @@ class DecksSide(Bridge):
     """dhcp is "on" to hand out addresses to the decks, "auto" to do that only
     if no router does, or None."""
 
-    def __init__(self, to, interface=None, dhcp=None, record=None):
+    def __init__(self, to, interface=None, dhcp=None, record=None, also=None, read_ahead=False):
         super().__init__()
         self.record_to, self.recorder = record, None
-        self.to, self.interface = to, interface
+        self.to, self.interface, self.also = to, interface, also
+        self.owners, self.servers, self.refused = {}, {}, set()
+        if read_ahead:
+            self.ahead = ReadAhead(self.send, self.write_port, self.reachable)
         self.dhcp_mode, self.dhcp = dhcp, None
         self.port_name = None
         self.filter = None
@@ -1352,7 +2026,10 @@ class DecksSide(Bridge):
         if not WINDOWS and sys.platform != "darwin":
             raise BridgeError("The decks side runs on Windows or macOS.")
         ip, peer = own_tailscale_ip(), resolve_peer(self.to)
-        if ip == peer:
+        second = resolve_peer(self.also) if self.also else None
+        if second == peer:
+            raise BridgeError("Choose two different rekordbox computers.")
+        if ip in (peer, second):
             raise BridgeError("Choose a different computer for rekordbox.")
         if WINDOWS:
             ports, macs = windows_adapters()
@@ -1374,6 +2051,9 @@ class DecksSide(Bridge):
         self.tunnel = Tunnel((ip, 0), self.from_tunnel, peer=(peer, PORT))
         reader = None
         try:
+            if second:
+                self.second = Tunnel((ip, 0), lambda f: self.from_tunnel(f, self.second),
+                                     peer=(second, PORT))
             self.port = NpcapPort(device) if WINDOWS else BpfPort(device)
             if self.record_to:
                 self.recorder = Recorder(self.record_to)
@@ -1391,7 +2071,8 @@ class DecksSide(Bridge):
                 self.port.close()
                 if reader:
                     reader.join()
-            self.tunnel.sock.close()
+            for link in self.links:
+                link.sock.close()
             if self.recorder:
                 self.recorder.close()
 
@@ -1457,7 +2138,8 @@ class DecksSide(Bridge):
             "addresses now. Turn the decks off and on")
 
     def problems(self):
-        theirs = self.tunnel.peer_version if self.tunnel else None
+        theirs = next((link.peer_version for link in self.links if link and
+                       link.peer_version and link.peer_version != VERSION), None)
         if theirs and theirs != VERSION:
             return [f"the other computer runs version {theirs} of the bridge, "
                     f"but this one runs version {VERSION}. Copy this "
@@ -1497,24 +2179,86 @@ class DecksSide(Bridge):
             if self.recorder and WINDOWS:
                 self.recorder.add(frame)
             self.announce(frame, "deck", "Found {name} at {ip}")
-            self.tunnel.send_frame(frame)
+            self.watch.deck(frame, time.monotonic())
+            if self.ahead:
+                self.ahead.deck(frame, time.monotonic())
+            else:
+                self.send(frame)
 
-    def from_tunnel(self, frame):
+    def send(self, frame):
+        dst = frame[:6]
+        # Broadcast discovery to both. Never flood an unknown unicast.
+        if dst == BROADCAST:
+            udp = parse_udp(frame)
+            if is_dhcp(udp, 67, 68):
+                dst = udp[3][28:34]
+        owner = self.owners.get(dst)
+        for link in self.links:
+            if dst == BROADCAST or not self.second or (owner and owner[0] is link):
+                link.send_frame(frame)
+
+    def reachable(self, route):
+        owner = self.owners.get(route[1])
+        return bool(owner and owner[0].up and self.servers.get(route[3], owner[0]) is owner[0])
+
+    def from_tunnel(self, frame, link=None):
+        with self.state:
+            self.library_frame(frame, link or self.tunnel)
+
+    def library_frame(self, frame, link):
         if self.recorder and not WINDOWS:
             self.recorder.add(frame)
-        if not self.filter.from_tunnel(frame):
+        dst, src = frame[:6], frame[6:12]
+        if len(frame) < 14:
+            return
+        now = time.monotonic()
+        owner = self.owners.get(src)
+        if owner and owner[0] is not link:
+            if now - owner[1] <= DEVICE_TIMEOUT or owner[0].up:
+                if src not in self.refused:
+                    log("WARNING: the libraries use the same adapter address. Rename one computer and restart its bridge.")
+                    self.refused.add(src)
+                return
+            self.refused.discard(src)
+        udp = parse_udp(frame)
+        claimed = (socket.inet_ntoa(frame[28:32]) if ethertype(frame) == ARP and len(frame) >= 32
+                   else socket.inet_ntoa(frame[26:30]) if ethertype(frame) == IPV4 and len(frame) >= 34 else None)
+        user = self.servers.get(claimed)
+        if user and user is not link and user.up:
+            return
+        allowed = self.filter.from_tunnel(frame)
+        if src not in self.filter.remotes or src in self.filter.decks:
+            return
+        self.owners[src] = link, now
+        # The libraries need to agree on device numbers, never exchange files.
+        if self.second and (dst == BROADCAST or dst in self.filter.remotes):
+            discovery = udp and udp[2] in PROLINK_PORTS and udp[3].startswith(PROLINK_MAGIC)
+            arp = (ethertype(frame) == ARP and len(frame) >= 42 and frame[22:28] == src
+                   and claimed not in self.filter.deck_ips)
+            if discovery or arp:
+                for other in self.links:
+                    if other is not link and (dst == BROADCAST or self.owners.get(dst, (None,))[0] is other):
+                        other.send_frame(frame)
+        if not allowed:
             return
         if self.recorder and WINDOWS:
             self.recorder.add(frame)
         dhcp = self.dhcp
-        if dhcp and is_dhcp(parse_udp(frame), 68, 67):
+        if dhcp and is_dhcp(udp, 68, 67):
             reply = dhcp.answer(frame)
             if reply:
-                self.tunnel.send_frame(reply)
+                link.send_frame(reply)
             return
-        self.announce(frame, "rekordbox",
-                      "{name} is on the deck network at {ip}")
-        self.write_port(frame)
+        if prolink_name(frame):
+            if user is not None and user is not link and self.ahead:
+                self.ahead.reset(claimed)
+            self.servers[claimed] = link
+        self.announce(frame, "rekordbox", "{name} is on the deck network at {ip}")
+        self.watch.library(frame, self.ahead)
+        if self.ahead:
+            self.ahead.library(frame, now)
+        else:
+            self.write_port(frame)
 
 
 # --------------------------------------------------------------------------
@@ -1601,6 +2345,8 @@ def main():
     target.add_argument("--to", metavar="NAME",
                         help="Tailscale name or 100.x.y.z address of the "
                              "rekordbox computer")
+    decks.add_argument("--also", metavar="NAME", help="second rekordbox computer (experimental)")
+    decks.add_argument("--read-ahead", action="store_true", help="load tracks ahead in memory (experimental)")
     decks.add_argument("--interface", metavar="NAME",
                        help="Ethernet port the decks are on (default: the "
                             "connected one)")
@@ -1652,7 +2398,7 @@ def main():
             RekordboxSide(str(allowed_ip) if allowed_ip else None).run()
         else:
             DecksSide(args.to, args.interface, args.dhcp,
-                      args.record).run()
+                      args.record, args.also, args.read_ahead).run()
     except (KeyboardInterrupt, EOFError):
         print("\nStopped")
     except Exception as e:

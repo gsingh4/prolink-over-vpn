@@ -27,12 +27,15 @@ sealed class Tray : ApplicationContext
     readonly string prefix;
     internal Dashboard? Window { get; private set; }
     readonly Preferences preferences;
+    readonly SetHistory history;
+    readonly ToolStripMenuItem playing = new("Now playing");
     readonly ToolStripMenuItem computers = new("Tailscale &computers");
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 15000 };
     readonly bool demo;
     HostList hosts = HostList.Loading;
     PortList ports = PortList.Loading;
     bool loadingPorts;
+    string[] lastPlayers = [];
     bool discovering;
     bool quitting;
 
@@ -42,6 +45,8 @@ sealed class Tray : ApplicationContext
         prefix = demo ? "Demo · " : "";
         controller = new(demo ? new Demo() : new PythonWorker());
         preferences = new(demo);
+        history = demo ? SetHistory.Demo() : new(Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "ProLinkTray", "history.json"));
         try { preferences.Load(); }
         catch (Exception ex) { Log($"Could not load settings. {ex.Message}"); }
         heading.Font = new Font(Menu.Font, FontStyle.Bold);
@@ -62,6 +67,9 @@ sealed class Tray : ApplicationContext
         action.Click += (_, _) => Toggle();
         Menu.Items.Add("&Settings…", null, (_, _) => Open(false));
         Menu.Items.Add("&Activity…", null, (_, _) => Open(true));
+        Menu.Items.Add(playing);
+        playing.Visible = false;
+        Menu.Items.Add("View se&t…", null, (_, _) => { Open(false); Window?.SelectSet(); });
         Menu.Items.Add(new ToolStripSeparator());
         Menu.Items.Add("&Quit", null, async (_, _) =>
         {
@@ -74,7 +82,26 @@ sealed class Tray : ApplicationContext
         });
         icon.ContextMenuStrip = Menu;
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Open(false); };
-        controller.Sampled += () => Window?.Sample(controller.Snapshot);
+        controller.Sampled += () =>
+        {
+            var sample = controller.Snapshot;
+            history.Update(sample, preferences.Connection.Decks, DateTimeOffset.UtcNow);
+            var players = sample?.Players?.Select(p => p.Display).ToArray() ?? [];
+            playing.Visible = players.Length > 0;
+            if (!players.SequenceEqual(lastPlayers))
+            {
+                lastPlayers = players;
+                while (playing.DropDownItems.Count > 0)
+                {
+                    var old = playing.DropDownItems[0];
+                    playing.DropDownItems.RemoveAt(0);
+                    old.Dispose();
+                }
+                foreach (var player in players)
+                    playing.DropDownItems.Add(Caption(player), null, (_, _) => { Open(false); Window?.SelectSet(); });
+            }
+            Window?.Sample(sample);
+        };
         controller.Logged += Log;
         controller.Changed += () =>
         {
@@ -128,11 +155,8 @@ sealed class Tray : ApplicationContext
         try { preferences.SetConnection(connection); }
         catch (Exception ex) { Log($"Could not save connection settings. {ex.Message}"); }
         controller.ResetSelection();
-        if (switched)
-        {
-            UpdateComputers();
-            RefreshPorts();
-        }
+        UpdateComputers();
+        if (switched) RefreshPorts();
         RefreshStatus();
     }
 
@@ -146,6 +170,9 @@ sealed class Tray : ApplicationContext
             old.Dispose();
         }
         if (hosts.Message != null) rows.Add(hosts.Message).Enabled = false;
+        if (preferences.Connection is { Decks: true, Second: not null } pair &&
+            pair.Target(hosts) is { } first && hosts.Computers.FirstOrDefault(c => c.Address == pair.Second) is { } second)
+            rows.Add(Caption($"Connect to {first.Name} + {second.Name}"), null, (_, _) => Toggle());
         foreach (var computer in hosts.Computers)
         {
             bool eligible = preferences.Connection.Decks || computer.IsMac;
@@ -165,8 +192,10 @@ sealed class Tray : ApplicationContext
         if (quitting || controller.State.Phase is not (Phase.Idle or Phase.Failed) || !hosts.Computers.Contains(computer)) return;
         if (preferences.Connection.Decks)
         {
-            Configure(preferences.Connection with { Library = computer.Address });
-            Toggle();
+            // A menu shortcut starts just this library without replacing the saved pair.
+            var single = preferences.Connection with { Library = computer.Address, Second = null };
+            if (single.Problem(hosts, ports) != null) Open(false);
+            else controller.Connect(computer, new(single.Port, preferences.AutoDhcp, null, single.ReadAhead));
         }
         else controller.Connect(computer);
     }
@@ -182,7 +211,7 @@ sealed class Tray : ApplicationContext
         var connection = preferences.Connection;
         if (!connection.Decks) controller.Connect(controller.Target);
         else if (connection.Problem(hosts, ports) != null) Open(false);
-        else controller.Connect(connection.Target(hosts), new(connection.Port, preferences.AutoDhcp));
+        else controller.Connect(connection.Target(hosts), new(connection.Port, preferences.AutoDhcp, connection.Second, connection.ReadAhead));
     }
 
     void Log(string message)
@@ -197,6 +226,10 @@ sealed class Tray : ApplicationContext
         text = text.ReplaceLineEndings(" ");
         return (text.Length > 82 ? text[..79] + "…" : text).Replace("&", "&&");
     }
+
+    Connection? ActiveSelection => preferences.Connection.Decks && controller.Target is { } target &&
+        controller.State.Phase is not (Phase.Idle or Phase.Failed)
+        ? preferences.Connection with { Library = target.Address, Second = controller.ActiveDecks?.Second } : null;
 
     Status CurrentStatus => preferences.Connection.Decks && controller.State.Phase == Phase.Idle
         ? Status.Idle with { Hint = "Connect to the computer running rekordbox over Tailscale." }
@@ -217,7 +250,7 @@ sealed class Tray : ApplicationContext
         var previous = icon.Icon;
         icon.Icon = Glyph(s.Phase);
         previous?.Dispose();
-        Window?.StatusChanged(s);
+        Window?.StatusChanged(s, ActiveSelection);
         if (!quitting && preferences.Notify && s.Phase is Phase.Reconnecting or Phase.Failed)
             icon.ShowBalloonTip(5000, prefix + s.Heading, s.Hint, ToolTipIcon.Warning);
     }
@@ -227,7 +260,7 @@ sealed class Tray : ApplicationContext
         if (quitting) return;
         if (Window == null)
         {
-            Window = new Dashboard(preferences, Toggle, lines, prefix);
+            Window = new Dashboard(preferences, Toggle, lines, prefix, history);
             Window.RefreshRequested += RefreshComputers;
             Window.RefreshRequested += RefreshPorts;
             Window.Configured += Configure;
@@ -235,7 +268,7 @@ sealed class Tray : ApplicationContext
             Window.Chosen += Choose;
             Window.ShowComputers(hosts);
             Window.Closed += (_, _) => Window = null;
-            Window.StatusChanged(CurrentStatus);
+            Window.StatusChanged(CurrentStatus, ActiveSelection);
             Window.Sample(controller.Snapshot);
             System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(Window);
         }
@@ -287,6 +320,7 @@ sealed class Tray : ApplicationContext
     {
         if (disposing)
         {
+            history.Save();
             refresh.Dispose();
             icon.Visible = false;
             icon.Icon?.Dispose();

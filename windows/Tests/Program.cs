@@ -151,13 +151,47 @@ Check(app.State.Details == "rekordbox peer");
 stopped = app.Stop();
 fake.Exit.SetResult();
 await stopped;
+var pair = connection with { Second = HostList.Demo.Computers[0].Address, ReadAhead = true };
+Check(pair.Problem(HostList.Demo, PortList.Demo) == null);
+Check(pair.Problem(new([pc]), PortList.Demo) != null);
+Check((pair with { Second = pc.Address }).Problem(HostList.Demo, PortList.Demo) != null);
+Check(PythonWorker.Arguments("id", pc, new(null, false, pair.Second, true)).SequenceEqual(
+    ["decks", "--to", pc.Address, "--also", "100.64.0.2", "--read-ahead", "--tray", "id"]));
 Console.WriteLine("Controller checks passed.");
+
+var savedPath = Path.Combine(Path.GetTempPath(), $"prolink-history-{Guid.NewGuid():N}.json");
+try
+{
+    var history = new SetHistory(savedPath);
+    var start = DateTimeOffset.UtcNow;
+    var track = new Player(1, 50, 17, true, true, true);
+    void Hear(int seconds, params Player[] players) =>
+        history.Update(new(Peer: pc.Address, Players: players), true, start.AddSeconds(seconds));
+    for (int i = 0; i < 30; ++i) Hear(i, track);
+    Check(history.Sets().Count == 0);
+    Hear(30, track);
+    Check(history.Sets().Single().Tracklist == "00:00 Unknown track\n");
+    var muted = track with { Number = 2, Source = 18, OnAir = false, Title = "Cued" };
+    for (int i = 31; i <= 65; ++i) Hear(i, track with { Artist = "Artist", Title = "Title" }, muted);
+    Check(history.Sets().Single().Tracklist == "00:00 Artist – Title\n");
+    history.Update(new(Address: "waiting"), true, start.AddSeconds(66));
+    for (int i = 90; i <= 120; ++i) Hear(i, muted with { OnAir = true, Title = "Other" });
+    history.Save();
+    Check(new SetHistory(savedPath).Sets().Single().Tracklist == "00:00 Artist – Title\n01:30 Other\n");
+    for (int i = 4000; i <= 4030; ++i) Hear(i, muted);
+    Check(history.Sets().Count == 2);
+    history.Remove(history.Sets()[0]);
+    Hear(4031, muted);
+    Check(new SetHistory(savedPath).Sets().Count == 1);
+    Console.WriteLine("Set history timing, mixer, metadata, save, reload and removal passed.");
+}
+finally { File.Delete(savedPath); }
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 string marker = "";
 bool waiting = false;
 System.Diagnostics.Process LaunchOffline(string id) => LaunchChild(id, false);
-System.Diagnostics.Process LaunchChild(string id, bool failCleanup, bool wired = false)
+System.Diagnostics.Process LaunchChild(string id, bool failCleanup, bool wired = false, bool dual = false)
 {
     marker = Path.Combine(AppContext.BaseDirectory, id + ".closed");
     var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(
@@ -167,7 +201,7 @@ System.Diagnostics.Process LaunchChild(string id, bool failCleanup, bool wired =
         UseShellExecute = true,
         ArgumentList = { "-3", "-I", Path.Combine(AppContext.BaseDirectory, "offline.py") }
     };
-    foreach (var argument in PythonWorker.Arguments(id, wired ? pc : null, wired ? options : null))
+    foreach (var argument in PythonWorker.Arguments(id, wired ? pc : null, dual ? options with { Second = pair.Second, ReadAhead = true } : wired ? options : null))
         info.ArgumentList.Add(argument);
     if (failCleanup) info.ArgumentList.Insert(3, "--fail-cleanup");
     return System.Diagnostics.Process.Start(info)!;
@@ -202,6 +236,22 @@ foreach (bool duringSetup in new[] { true, false })
     File.Delete(marker);
 }
 Console.WriteLine("Decks setup cancellation, status and cleanup passed.");
+
+using (var dualStop = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+{
+    bool received = false;
+    await PythonWorker.RunSession(id => LaunchChild(id, false, true, true), update =>
+    {
+        if (update.Peer == null) return;
+        Check(update.Links is [{ Up: true, Delay: 27 }, { Up: true }] && update.Links[1].Address == pair.Second);
+        Check(update.Players is [{ Playing: true, Track: 33, Source: 17 }] && update.Reads == 0);
+        received = true;
+        dualStop.Cancel();
+    }, dualStop.Token, wired: true);
+    Check(received && File.Exists(marker));
+    File.Delete(marker);
+    Console.WriteLine("Two-library Python snapshot, player and read-ahead counters passed.");
+}
 
 using var delayed = new CancellationTokenSource();
 await PythonWorker.RunSession(id =>
@@ -324,6 +374,11 @@ if (args.Contains("--ui"))
                 panel.PortPicker.SelectedIndex = 0;
                 Check(panel.AutomaticDhcp.IsChecked == false);
                 panel.PortPicker.SelectedIndex = 1;
+                Check(panel.SecondPicker.Items.Count == 2 && panel.SecondPicker.SelectedIndex == 0);
+                panel.SecondPicker.SelectedIndex = 1;
+                Click(panel.ReadAhead);
+                Check(panel.ReadAhead.IsChecked == true && panel.Primary.IsEnabled);
+                Check(submenu.DropDownItems[0].Text!.Contains(" + "));
                 if (args.Contains("--render")) Render(panel, "decks");
                 panel.RolePicker.SelectedIndex = 1;
                 Check(panel.ComputerGroup.IsVisible && !submenu.DropDownItems[1].Enabled);
@@ -337,11 +392,18 @@ if (args.Contains("--ui"))
             if (testingDecks && heading.EndsWith("Linked"))
             {
                 var panel = tray.Window!;
-                Check(panel.Facts.Items.Count == 8);
+                Check(panel.SecondPicker.SelectedIndex == 1 && panel.ReadAhead.IsChecked == true);
+                Check(panel.Facts.Items.Count == 9);
                 Check(panel.AutomaticDhcp.IsChecked == true);
                 if (args.Contains("--render")) Render(panel, "wired-link");
-                Console.WriteLine("Decks demo reached Linked with Windows library.");
-                items[9].PerformClick();
+                Click(panel.SetTab);
+                Check(panel.SetPage.IsVisible && panel.Players.Items.Count == 1);
+                Check(((Player)panel.Players.Items[0]).Fetched == .74);
+                if (args.Contains("--render")) Render(panel, "set");
+                Console.WriteLine("Decks demo reached Linked with two libraries and a player.");
+                Check(panel.Tracklist.Text.Contains("04:47 Demo – Northbound"));
+                Check(panel.SetPicker.Items.Count == 1 && panel.SetActions.IsVisible);
+                items[11].PerformClick();
                 timer.Stop();
             }
             if (heading.EndsWith("Linked") && !rendered)
@@ -376,11 +438,11 @@ if (args.Contains("--ui"))
         };
         timer.Start();
         Application.Run(tray);
-        Console.WriteLine("Tray demo and quit passed.");
+        if (Environment.ExitCode == 0) Console.WriteLine("Tray demo and quit passed.");
     });
     thread.SetApartmentState(ApartmentState.STA);
     thread.Start();
-    Check(thread.Join(30000));
+    Check(thread.Join(50000));
 }
 
 static System.Windows.Controls.Button? FindConnectButton(System.Windows.DependencyObject parent)

@@ -2,12 +2,14 @@ namespace ProLink;
 
 enum Phase { Idle, Starting, Waiting, Connected, Linked, Reconnecting, Stopping, Failed }
 
-record DeckOptions(Guid? Port, bool AutoDhcp = false);
+record DeckOptions(Guid? Port, bool AutoDhcp = false, string? Second = null, bool ReadAhead = false);
+record LibraryLink(string Address, bool Up, long? Delay = null, long Sent = 0, long Received = 0);
 record Device(string Name, string Address);
 record Update(string? Log = null, string? Error = null, string? Address = null,
     string? Peer = null, Device[]? Decks = null, Device[]? Local = null, string? Problem = null,
     long? Sent = null, long? Received = null, long? Speed = null, string? Invitation = null,
-    string? Stage = null, string? Ethernet = null, bool? Serving = null, long? Delay = null);
+    string? Stage = null, string? Ethernet = null, bool? Serving = null, long? Delay = null,
+    LibraryLink[]? Links = null, Player[]? Players = null, long? Reads = null, long? Hits = null);
 
 record Status(Phase Phase, string Heading, string Hint, string Details = "")
 {
@@ -32,6 +34,7 @@ interface IWorker
 sealed class Controller(IWorker worker)
 {
     CancellationTokenSource? session;
+    public DeckOptions? ActiveDecks { get; private set; }
     public Computer? Target { get; private set; }
     public Status State { get; private set; } = Status.Idle;
     public event Action? Changed;
@@ -61,7 +64,8 @@ sealed class Controller(IWorker worker)
     {
         if (session != null) return;
         if (decks == null && target is { IsMac: false }) return;
-        if (decks != null && (target == null || decks is { Port: null, AutoDhcp: true })) return;
+        if (decks != null && (target == null || target.Address == decks.Second || decks is { Port: null, AutoDhcp: true })) return;
+        ActiveDecks = decks;
         Target = target;
         session = new();
         Show(new(Phase.Starting, "Starting…", "Approve the Windows administrator prompt."));
@@ -90,7 +94,8 @@ sealed class Controller(IWorker worker)
         bool connected = false;
         string? failure = null;
         string? macStopped = null;
-        string waiting = decks != null ? $"Start the bridge in rekordbox mode on {Target!.Name}." :
+        string waiting = decks?.Second != null ? "Start the bridge in rekordbox mode on both library computers." :
+            decks != null ? $"Start the bridge in rekordbox mode on {Target!.Name}." :
             Target == null ? "Connect from the computer wired to the decks." : MacRequest.Requesting;
         void Receive(Update u)
         {
@@ -112,7 +117,8 @@ sealed class Controller(IWorker worker)
             {
                 Show(connected
                     ? new(Phase.Reconnecting, "Reconnecting…", macStopped ?? $"Check Tailscale and {Target?.Name ?? "the decks computer"}.", u.Address)
-                    : new(Phase.Waiting, $"Waiting for {Target?.Name ?? "the decks computer"}", waiting, u.Address), u);
+                    : new(Phase.Waiting, decks?.Second != null ? "Waiting for the libraries" :
+                        $"Waiting for {Target?.Name ?? "the decks computer"}", waiting, u.Address), u);
                 return;
             }
             connected = true;
@@ -127,6 +133,8 @@ sealed class Controller(IWorker worker)
                 { Length: > 0 } p => char.ToUpperInvariant(p[0]) + p[1..],
                 _ => linked ? "Check LINK in rekordbox and browse from the decks." : "Waiting for device announcements."
             };
+            if (u.Links?.FirstOrDefault(l => !l.Up) is { } missing)
+                hint = $"Still waiting for {missing.Address}. The other library is connected.";
             Show(new(linked ? Phase.Linked : Phase.Connected, linked ? "Linked" : "Connected", hint,
                 $"{(decks == null ? "Decks" : "rekordbox")} {u.Peer}" + (devices.Length > 0 ? $" · {devices}" : "")), u);
         }
@@ -139,6 +147,7 @@ sealed class Controller(IWorker worker)
         catch (Exception ex) { failure ??= ex.Message; }
         finally
         {
+            ActiveDecks = null;
             session = null;
             owner.Dispose();
             if (failure == null) Target = null;
@@ -160,7 +169,11 @@ sealed class Demo : IWorker
         foreach (var update in sequence)
         {
             await Task.Delay(3000, stop);
-            report(decks == null ? update : update with {
+            var sample = update.Decks == null ? update : update with {
+                Players = [new(1, 17, 17, true, true, true, "After Hours", "Demo", 128, decks?.ReadAhead == true ? .74 : null)]
+            };
+            report(decks == null ? sample : sample with {
+                Links = decks.Second == null ? null : [new(peer, sample.Peer != null, 23), new(decks.Second, sample.Peer != null, 37)],
                 Ethernet = "Ethernet", Serving = decks.AutoDhcp, Delay = update.Peer == null ? null : 23
             });
             if (decks == null && target != null && update == sequence[0]) report(new(Invitation: MacRequest.Accepted));

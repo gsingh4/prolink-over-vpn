@@ -1,6 +1,6 @@
 # ProLink Bridge for Windows 11
 
-In General, set **This PC** to **Is wired to the decks** or **Runs rekordbox**. The decks computer starts the bridge connection to the library computer. Both can be a Mac or Windows PC. Use one library at a time. Disconnect before changing roles.
+In General, set **This PC** to **Is wired to the decks** or **Runs rekordbox**. The decks computer starts the bridge connection to the library computer. Both can be a Mac or Windows PC. The decks PC can connect to one or two libraries. Disconnect before changing roles.
 
 Preview the Windows demo in [light](../docs/windows-light.png) or [dark](../docs/windows-dark.png) mode, or view [Activity](../docs/windows-activity.png).
 
@@ -28,7 +28,29 @@ Right-click the two records in the notification area, possibly under hidden icon
 4. Leave DHCP off on a network with a router. Only on a dedicated switch without a router, select the specific port and check **Provide DHCP if no router answers**. This option resets after the session and when changing roles or ports. The app saves the role, library Tailscale IP and port ID locally.
 5. Choose **Connect** and approve the launcher prompt. The worker probes for a router before connecting. If it starts providing addresses, power-cycle the decks. Check Activity for details. Open rekordbox in EXPORT mode on the library computer. Confirm LINK, browse and load a track before relying on the setup. See the [hardware checks](../docs/windows-decks.md).
 
-This direction needs no Mac invitation support. The second simultaneous library, read-ahead and history features of the Mac app are outside this build.
+This direction needs no Mac invitation support.
+
+## Two libraries
+
+Start the bridge in **Runs rekordbox** on each library computer. Use two different computer names and addresses. On the Windows PC wired to the decks, select both **rekordbox computer** and **Second computer**. Choose **Connect**, then click **LINK** in each copy of rekordbox. Check the connection status for each library in General. If one goes offline, the bridge continues serving the other and retries the missing one.
+
+The tray’s **Tailscale computers** menu can start the pair or either library individually. The individual shortcuts leave the saved pair intact. Choose **None** under **Second computer** to return to a single library by default.
+
+## Load tracks ahead
+
+On the decks PC, turn on **Load tracks ahead** before connecting. The bridge uses the deck’s file requests and rekordbox metadata to fetch additional blocks into memory. The Set tab shows progress when a player can be matched to a file. General shows how many reads the bridge answered. The in-memory cache holds up to 512 MiB of track data per session and is discarded when the worker exits. Disconnect and turn the option off if playback or loading suffers.
+
+Both options are experimental, off by default, and tested with synthetic traffic. Verify with [idle decks](../docs/windows-decks.md) before a set. The equivalent command from an elevated terminal is
+
+```powershell
+py -3 -I prolink_bridge.py decks --to studio-mac --also library-pc --read-ahead --interface "Ethernet"
+```
+
+## Set history
+
+In either role, open [**Set**](../docs/windows-set.png) for live players, tempo, and tracklists. The tray keeps listening with the panel closed. After 30 seconds of audible playback it records the track at its original start time. When no mixer has reported an on-air player in the past hour it uses playback instead. USB tracks and tracks whose metadata hasn't arrived may have placeholder names.
+
+Select a set to **Copy**, **Export** a timestamped UTF-8 text file, or **Delete** it after confirmation. A gap longer than an hour starts another set. The latest 5,000 entries stay in `%LOCALAPPDATA%\ProLinkTray\history.json` under the signed-in user. Demo uses sample entries in memory. Playlist preparation on disk and the Mac’s dropout simulation are separate features.
 
 ## Online on Tailscale
 
@@ -54,7 +76,7 @@ Only the approved Windows node's current Tailscale IPv4 address is accepted. Win
 
 Left-click the tray icon for **General**. Right-click for quick actions. Closing the window returns to the tray. Use **Copy PC address** to share the Windows Tailscale address with the decks computer. General lists devices while their announcements are current. Speed combines incoming and outgoing frame bytes between samples. Transfer totals cover the lifetime of the worker, including reconnects.
 
-Use **Appearance** to cycle through System, Light and Dark. Appearance and notification changes save immediately. Demo keeps both in memory. **Ctrl+Tab** switches between General and Activity. **Ctrl+F** filters Activity. **Copy All** copies all retained entries, including local addresses and device names, regardless of the filter. Only the latest 300 entries are kept in memory.
+Use **Appearance** to cycle through System, Light and Dark. Appearance and notification changes save immediately. Demo keeps both in memory. **Ctrl+Tab** cycles through General, Set and Activity. **Ctrl+F** filters Activity. **Copy All** copies all retained entries, including local addresses and device names, regardless of the filter. Only the latest 300 entries are kept in memory.
 
 ## How it works
 

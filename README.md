@@ -62,7 +62,7 @@ It works with a computer that runs the bridge from a terminal. For Windows, see 
 described in [docs/design-system.md](docs/design-system.md).
 
 The app contains the bridge as a command, which takes the same options as
-`prolink_bridge.py`, and `--read-ahead`:
+`prolink_bridge.py` for `--also` and `--read-ahead`.
 
 ```bash
 sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" --help
@@ -186,8 +186,9 @@ playback on Windows still need live testing.
 ## Two rekordbox computers
 
 **Experimental.** Two people can share one set of decks, each with rekordbox on their
-own computer. Run the rekordbox side of the bridge on both. On the Mac wired to the
-decks, pick the other one as **Second rekordbox computer** in Settings, or add
+own computer. Run the rekordbox side of the bridge on both. On the computer wired to the
+decks, pick the other one as **Second rekordbox computer** on Mac or
+**Second computer** in [Windows General](windows/README.md#two-libraries), or add
 `--also NAME` in a terminal. In rekordbox, both click **LINK**. The menu then lists the two
 together, and each on its own. Connecting to just one leaves the two saved in Settings.
 
@@ -195,7 +196,7 @@ together, and each on its own. Connecting to just one leaves the two saved in Se
 - The two computers only see that the other's rekordbox is there. They can't reach
   each other's files through the bridge.
 - They need different names in System Settings > General > Sharing.
-- The Mac wired to the decks needs this version of the bridge. The others can connect
+- The computer wired to the decks needs this version of the bridge. The others can connect
   with an older one, but it takes the other computer for a deck. That shows in its app,
   and the other computer stays visible for a minute if the link drops.
 - To prepare a playlist from both, load a track from each on a deck first. A track only
@@ -234,8 +235,9 @@ new set.
 - It only sees what happens while it's connected. A track that plays on through a
   dropout stays one entry.
 - It keeps the last 5000 tracks.
-- The history stays on this Mac, in
+- The history stays local. The Mac app uses
   `~/Library/Application Support/com.gsingh4.prolink-bridge/history.json`.
+  The [Windows tray](windows/README.md#set-history) uses `%LOCALAPPDATA%\ProLinkTray\history.json`.
 
 ## Track loading speed
 
@@ -263,7 +265,7 @@ track while the deck is still asking for its artwork and waveform. For the
 first load after connecting, the bridge can only start once the deck opens the first
 folder, so that one gains less. It has not been tried with real decks yet.
 
-Turn on **Load tracks ahead** in Settings on the Mac wired to the decks. The Set tab
+Turn on **Load tracks ahead** in Settings on the Mac or Windows PC wired to the decks. The Set tab
 then shows how much of each loaded track has arrived. If it stops showing that for a
 track, the deck gets the rest from rekordbox, as it does without this. If tracks fail
 to load, turn it off and reconnect. In a terminal, use `--read-ahead`:
@@ -274,7 +276,10 @@ sudo "app/dist/ProLink Bridge.app/Contents/MacOS/prolink-bridge" decks --to NAME
 ```
 
 Every 30 seconds the log says how many reads it answered, and how many tracks it
-found before the decks opened them. Only the Swift bridge has this.
+found before the decks opened them. The measurements above are for Swift.
+The Windows implementation has been tested with simulated traffic only. It
+keeps up to 512 MiB of track data in memory during a connection. Playlist
+preparation on disk remains Mac-only.
 
 ## Prepare a playlist
 

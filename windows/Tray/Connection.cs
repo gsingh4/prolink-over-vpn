@@ -3,7 +3,8 @@ using System.Text.Json;
 
 namespace ProLink;
 
-record Connection(bool Decks = false, string? Library = null, Guid? Port = null)
+record Connection(bool Decks = false, string? Library = null, Guid? Port = null,
+                  string? Second = null, bool ReadAhead = false)
 {
     public Computer? Target(HostList hosts) => hosts.Computers.FirstOrDefault(c => c.Address == Library);
 
@@ -14,6 +15,9 @@ record Connection(bool Decks = false, string? Library = null, Guid? Port = null)
         if (Target(hosts) == null)
             return Library == null ? "Choose the computer running rekordbox." :
                 $"Saved computer {Library} is offline. Choose another or refresh.";
+        if (Second != null && Second == Library) return "Choose two different computers.";
+        if (Second != null && !hosts.Computers.Any(c => c.Address == Second))
+            return $"Second computer {Second} is offline. Choose None to connect to one.";
         if (ports.Message != null) return ports.Message;
         if (Port is Guid id)
             return ports.Ports.Any(p => p.Id == id && p.Active) ? null :

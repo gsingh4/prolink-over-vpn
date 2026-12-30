@@ -70,15 +70,18 @@ sealed class Preferences(bool demo)
 partial class Dashboard : Window
 {
     readonly Preferences preferences;
+    readonly SetHistory history;
+    int revision = -1;
     readonly Action toggle;
     readonly Queue<string> lines;
     readonly string title;
     string? address;
     Phase phase;
 
-    internal Dashboard(Preferences preferences, Action toggle, Queue<string> lines, string prefix)
+    internal Dashboard(Preferences preferences, Action toggle, Queue<string> lines, string prefix, SetHistory history)
     {
         this.preferences = preferences;
+        this.history = history;
         this.toggle = toggle;
         this.lines = lines;
         title = prefix + "ProLink Bridge";
@@ -90,8 +93,20 @@ partial class Dashboard : Window
         };
         LibraryPicker.SelectionChanged += (_, _) => {
             if (!syncing && LibraryPicker.SelectedItem is Choice<string?> library)
-                Configured?.Invoke(preferences.Connection with { Library = library.Value });
+                Configured?.Invoke(preferences.Connection with {
+                    Library = library.Value, Second = library.Value == preferences.Connection.Second ? null : preferences.Connection.Second
+                });
         };
+        SecondPicker.SelectionChanged += (_, _) => {
+            if (!syncing && SecondPicker.SelectedItem is Choice<string?> library)
+                Configured?.Invoke(preferences.Connection with { Second = library.Value });
+        };
+        void SaveReadAhead(object sender, RoutedEventArgs e)
+        {
+            if (!syncing) Configured?.Invoke(preferences.Connection with { ReadAhead = ReadAhead.IsChecked == true });
+        }
+        ReadAhead.Checked += SaveReadAhead;
+        ReadAhead.Unchecked += SaveReadAhead;
         PortPicker.SelectionChanged += (_, _) => {
             if (!syncing && PortPicker.SelectedItem is Choice<Guid?> port)
                 Configured?.Invoke(preferences.Connection with { Port = port.Value });
@@ -167,6 +182,7 @@ partial class Dashboard : Window
     internal event Action<Connection>? Configured;
     PortList ports = PortList.Loading;
     bool syncing;
+    Connection? activeSelection;
 
     internal void ShowPorts(PortList list)
     {
@@ -181,7 +197,7 @@ partial class Dashboard : Window
 
     void SyncChoices()
     {
-        var selection = preferences.Connection;
+        var selection = activeSelection ?? preferences.Connection;
         bool editable = phase is Phase.Idle or Phase.Failed;
         RoleGroup.IsEnabled = editable;
         ComputerGroup.Visibility = editable && !selection.Decks ? Visibility.Visible : Visibility.Collapsed;
@@ -200,6 +216,15 @@ partial class Dashboard : Window
                 libraries.Add(new(selection.Library, selection.Library));
             LibraryPicker.ItemsSource = libraries;
             LibraryPicker.SelectedItem = libraries.First(c => c.Value == selection.Library);
+
+            var others = libraries.Where(c => c.Value != null && c.Value != selection.Library).ToList();
+            others.Insert(0, new("None", null));
+            if (selection.Second != null && !others.Any(c => c.Value == selection.Second))
+                others.Add(new(selection.Second, selection.Second));
+            SecondPicker.ItemsSource = others;
+            SecondPicker.SelectedItem = others.First(c => c.Value == selection.Second);
+            SecondPicker.IsEnabled = selection.Library != null || selection.Second != null;
+            ReadAhead.IsChecked = selection.ReadAhead;
 
             var adapters = ports.Ports.Select(p => new Choice<Guid?>(
                 p.Active ? p.Name : $"{p.Name} (unplugged)", p.Id)).ToList();
@@ -234,8 +259,9 @@ partial class Dashboard : Window
     {
         if (sender is FrameworkElement { DataContext: Computer { IsMac: true } computer }) Chosen?.Invoke(computer);
     }
-    internal void StatusChanged(Status status)
+    internal void StatusChanged(Status status, Connection? active = null)
     {
+        activeSelection = active;
         phase = status.Phase;
         SyncChoices();
         if (phase == Phase.Starting) General.ScrollToTop();
@@ -258,29 +284,93 @@ partial class Dashboard : Window
     internal void Sample(Update? update)
     {
         lastSample = update;
+        if (SetPage.Visibility == Visibility.Visible) RefreshSet();
         address = update?.Address;
         CopyAddress.Visibility = address == null ? Visibility.Collapsed : Visibility.Visible;
         var rows = new List<Fact>();
+        if (update?.Links != null)
+        {
+            foreach (var link in update.Links)
+            {
+                var library = hosts.Computers.FirstOrDefault(c => c.Address == link.Address)?.Name ?? link.Address;
+                rows.Add(new(library, !link.Up ? "Waiting…" : link.Delay == null ? "Connected" : $"Connected · {link.Delay} ms"));
+            }
+        }
         if (update?.Peer is string peer)
         {
             foreach (var d in update.Decks ?? []) rows.Add(new(d.Name, d.Address, "\uE958  "));
             foreach (var d in update.Local ?? []) rows.Add(new(d.Name, d.Address, "\uE7F8  "));
             var name = hosts.Computers.FirstOrDefault(c => c.Address == peer)?.Name;
             string role = preferences.Connection.Decks ? "rekordbox" : "Decks";
-            rows.Add(new(name == null ? role : $"{role} · {name}", peer));
+            if (update.Links == null) rows.Add(new(name == null ? role : $"{role} · {name}", peer));
             if (update.Delay is long delay) rows.Add(new("Round trip", $"{delay} ms"));
             if (update.Speed is long speed) rows.Add(new("Speed", Bytes(speed) + "/s"));
             if (update.Sent is long sent && update.Received is long received)
                 rows.Add(new("Transferred", $"{Bytes(sent)} sent  ·  {Bytes(received)} received"));
         }
+        if (update?.Reads is long reads) rows.Add(new("Read-ahead", $"{update.Hits} of {reads} reads answered"));
         if (update?.Ethernet is string port)
             rows.Add(new("Ethernet", update.Serving == true ? $"{port} · DHCP running" : port));
         if (address != null) rows.Add(new("This PC on Tailscale", address));
         if (Facts.ItemsSource is not List<Fact> prior || !prior.SequenceEqual(rows)) Facts.ItemsSource = rows;
     }
 
+    internal void SelectSet()
+    {
+        Title = $"{title} — Set";
+        GeneralTab.Tag = ActivityTab.Tag = "";
+        SetTab.Tag = "active";
+        General.Visibility = Activity.Visibility = Visibility.Collapsed;
+        SetPage.Visibility = Visibility.Visible;
+        RefreshSet();
+    }
+
+    void RefreshSet()
+    {
+        var players = lastSample?.Players ?? [];
+        if (Players.ItemsSource is not Player[] prior || !prior.SequenceEqual(players)) Players.ItemsSource = players;
+        HistoryNotice.Text = history.Problem ?? "";
+        if (revision == history.Revision) return;
+        revision = history.Revision;
+        var selected = (SetPicker.SelectedItem as DjSet)?.First.Id;
+        var sets = history.Sets();
+        SetPicker.ItemsSource = sets;
+        SetPicker.SelectedItem = sets.FirstOrDefault(s => s.First.Id == selected) ?? sets.FirstOrDefault();
+        SetPicker.Visibility = SetActions.Visibility = sets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyHistory.Visibility = sets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void ChooseSet(object sender, System.Windows.Controls.SelectionChangedEventArgs e) =>
+        Tracklist.Text = (SetPicker.SelectedItem as DjSet)?.Tracklist ?? "";
+
+    void DeleteSet(object sender, RoutedEventArgs e)
+    {
+        if (SetPicker.SelectedItem is DjSet set && MessageBox.Show(this,
+            $"Delete the tracklist for {set}? This cannot be undone.", "Delete tracklist",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+        {
+            history.Remove(set);
+            RefreshSet();
+        }
+    }
+
+    void CopySet(object sender, RoutedEventArgs e) => Copy(Tracklist.Text);
+
+    void ExportSet(object sender, RoutedEventArgs e)
+    {
+        if (SetPicker.SelectedItem is not DjSet set) return;
+        var dialog = new Microsoft.Win32.SaveFileDialog {
+            FileName = $"Set {set.First.Started.ToLocalTime():yyyy-MM-dd}.txt", Filter = "Text file|*.txt"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        try { File.WriteAllText(dialog.FileName, set.Tracklist); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not export tracklist"); }
+    }
+
     internal void SelectPage(bool activity)
     {
+        SetTab.Tag = "";
+        SetPage.Visibility = Visibility.Collapsed;
         Title = $"{title} — {(activity ? "Activity" : "General")}";
         GeneralTab.Tag = activity ? "" : "active";
         ActivityTab.Tag = activity ? "active" : "";
@@ -316,12 +406,14 @@ partial class Dashboard : Window
         }
         if (e.Key == Key.Tab)
         {
-            SelectPage(Activity.Visibility != Visibility.Visible);
+            if (General.Visibility == Visibility.Visible) SelectSet();
+            else SelectPage(SetPage.Visibility == Visibility.Visible);
             e.Handled = true;
         }
     }
 
     void OpenGeneral(object sender, RoutedEventArgs e) => SelectPage(false);
+    void OpenSet(object sender, RoutedEventArgs e) => SelectSet();
     void OpenActivity(object sender, RoutedEventArgs e) => SelectPage(true);
     void PerformAction(object sender, RoutedEventArgs e) => toggle();
     void Filter(object sender, RoutedEventArgs e) => RefreshLog();
