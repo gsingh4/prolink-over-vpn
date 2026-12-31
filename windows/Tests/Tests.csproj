@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Tray/Tray.csproj" /></ItemGroup>
+  <ItemGroup><None Update="offline.py" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><Using Include="System.IO" /></ItemGroup>
+</Project>

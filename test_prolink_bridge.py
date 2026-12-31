@@ -299,6 +299,46 @@ class DhcpClientTests(unittest.TestCase):
             dhcp_reply(LAPTOP, b"\x35\x01\x05")))
 
 
+class LinkMeterTests(unittest.TestCase):
+    def test_loss_requires_enough_complete_frames_and_credits_late_ones(self):
+        meter = pb.LinkMeter()
+        for i in range(98):
+            meter.received(i, 100, 0)
+        self.assertIsNone(meter.sample(1)[1])
+        meter.received(99, 100, 1)
+        self.assertIsNone(meter.sample(1)[1])
+        self.assertEqual(meter.sample(2)[1], .01)
+        meter.received(99, 100, 2)
+        self.assertEqual(meter.sample(3)[1], .01)
+        meter.received(98, 100, 3)
+        self.assertEqual(meter.sample(4), (2000, 0))
+        self.assertEqual(meter.sample(120), (0, 0))
+        self.assertEqual(meter.sample(121), (0, None))
+
+    def test_speed_uses_busy_direction_and_last_five_complete_seconds(self):
+        meter = pb.LinkMeter()
+        meter.sent(800, 1)
+        meter.received(1, 500, 1)
+        meter.received(2, 1000, 2)
+        self.assertEqual(meter.sample(2)[0], 160)
+        self.assertEqual(meter.sample(6)[0], 360)
+        self.assertEqual(meter.sample(7)[0], 200)
+        self.assertEqual(meter.sample(8)[0], 0)
+
+    def test_wrap_restart_and_short_window(self):
+        meter = pb.LinkMeter()
+        for i in range(100):
+            meter.received((i - 50) & 0xffffffff, 5, 1)
+        self.assertEqual(meter.sample(2)[1], 0)
+        meter.received(100, 5, 2)
+        self.assertGreater(meter.sample(3)[1], .3)
+        for i in range(101, 201):
+            meter.received(i, 5, 35)
+        self.assertEqual(meter.sample(36)[1], 0)
+        meter.received(12345678, 5, 37)
+        self.assertIsNone(meter.sample(38)[1])
+
+
 class TunnelTests(unittest.TestCase):
     def setUp(self):
         self.tailnet, pb.TAILNET = (pb.TAILNET,
@@ -320,6 +360,10 @@ class TunnelTests(unittest.TestCase):
         self.assertTrue(self.remote.up and self.decks.up)
         self.assertLess(self.decks.rtt, 1000)
         self.assertEqual(self.decks.peer_version, pb.VERSION)
+        self.remote.hello()
+        self.decks.poll()
+        self.remote.poll()
+        self.assertLess(self.remote.rtt, 1000)
 
     def test_old_copy_on_the_other_computer_is_reported(self):
         side = pb.DecksSide("unused")
@@ -468,6 +512,110 @@ en7: flags=8822<BROADCAST> mtu 1500
         self.assertEqual(pb.find_peer("mac.a.ts.net", peers), peers[1])
         with self.assertRaises(pb.BridgeError):
             pb.find_peer("nope", peers)
+
+
+class TrayTests(unittest.TestCase):
+    def test_named_computer_and_legacy_option_restrict_the_listener(self):
+        from unittest.mock import patch
+        for option in ("--from-computer", "--from-mac"):
+            with patch.object(pb, "WINDOWS", True), patch.object(pb, "is_admin", return_value=True), \
+                    patch.object(pb, "stay_awake"), patch.object(pb.signal, "signal"), \
+                    patch.object(pb.sys, "argv", ["bridge", "rekordbox", option, "100.64.0.2"]), \
+                    patch.object(pb, "RekordboxSide") as listener:
+                pb.main()
+                listener.assert_called_once_with("100.64.0.2")
+
+    def test_selected_computer_only_across_reconnects(self):
+        from unittest.mock import patch
+        with patch.object(socket, "socket"):
+            tunnel = pb.Tunnel(("100.64.0.1", pb.PORT), lambda frame: None,
+                               allowed_ip="100.64.0.2")
+        hello = tunnel.HEADER.pack(tunnel.MAGIC, tunnel.HELLO, 0, 1)
+        other = ("100.64.0.3", 4000)
+        for port in (5000, 5001):
+            tunnel.sock.recvfrom.return_value = hello, other
+            tunnel.poll()
+            self.assertFalse(tunnel.up)
+            chosen = ("100.64.0.2", port)
+            tunnel.sock.recvfrom.return_value = hello, chosen
+            tunnel.poll()
+            self.assertTrue(tunnel.up)
+            self.assertEqual(tunnel.peer, chosen)
+            tunnel.last_heard -= pb.LINK_TIMEOUT + 1
+
+    def test_new_session_drops_old_decks_before_first_snapshot(self):
+        from unittest.mock import Mock, patch
+        bridge = pb.RekordboxSide()
+        bind = ("100.64.0.1", pb.PORT)
+        with patch.object(socket, "socket"):
+            tunnel = bridge.tunnel = pb.Tunnel(
+                bind, bridge.from_tunnel, on_session=bridge.reset_decks)
+        tunnel.sock.getsockname.return_value = bind
+        hello = tunnel.HEADER.pack(tunnel.MAGIC, tunnel.HELLO, 0, 1)
+        tunnel.sock.recvfrom.return_value = hello, ("100.64.0.2", 1)
+        tunnel.poll()
+        seen = time.monotonic() - pb.LINK_TIMEOUT - 0.1
+        bridge.devices = {
+            DECK: pb.Device("old player", "deck-ip", "deck", seen),
+            REMOTE: pb.Device("local", "rb-ip", "rekordbox", seen)}
+        tunnel.poll()  # Routine HELLO from the active peer must keep the deck.
+        self.assertTrue(bridge.present("deck"))
+        tunnel.last_heard = seen
+        tunnel.sock.recvfrom.return_value = hello, ("100.64.0.3", 2)
+        tunnel.poll()
+        channel = pb.TrayChannel(None)
+        channel.send = Mock()
+        channel.poll(bridge, time.monotonic())
+        snapshot = channel.send.call_args.kwargs
+        self.assertEqual(snapshot["Peer"], "100.64.0.3")
+        self.assertEqual(snapshot["Decks"], [])
+        self.assertEqual(snapshot["Local"], [{"Name": "local", "Address": "rb-ip"}])
+
+    def test_snapshot_expires_devices_and_drops_disconnected_peer(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        bridge = pb.RekordboxSide()
+        sock = Mock()
+        sock.getsockname.return_value = ("100.64.0.1", pb.PORT)
+        bridge.tunnel = SimpleNamespace(sock=sock, up=True, peer=("100.64.0.2", 1),
+                                        sent=300, received=100, meter=pb.LinkMeter(), rtt=None)
+        channel = pb.TrayChannel(None)
+        channel.send = Mock()
+        now = time.monotonic()
+        bridge.devices = {
+            DECK: pb.Device("player", "deck-ip", "deck", now),
+            REMOTE: pb.Device("local", "rb-ip", "rekordbox", now)}
+        channel.poll(bridge, now)
+        channel.send.assert_called_once_with(Address="100.64.0.1", Peer="100.64.0.2",
+                                             Decks=[{"Name": "player", "Address": "deck-ip"}],
+                                             Local=[{"Name": "local", "Address": "rb-ip"}],
+                                             Sent=300, Received=100, Problem=None, LinkSpeed=0, Loss=None)
+        bridge.tunnel.received += 512
+        bridge.devices[DECK] = bridge.devices[DECK]._replace(seen=now - pb.DEVICE_TIMEOUT - 1)
+        channel.poll(bridge, now + 1)
+        self.assertEqual(channel.send.call_args.kwargs["Decks"], [])
+        self.assertEqual(channel.send.call_args.kwargs["Speed"], 512)
+        self.assertIn("no decks", channel.send.call_args.kwargs["Problem"])
+        bridge.tunnel.up = False
+        channel.poll(bridge, now + 2)
+        channel.send.assert_called_with(Address="100.64.0.1")
+        bridge.tunnel.up = True
+        channel.poll(bridge, now + 3)
+        self.assertNotIn("Speed", channel.send.call_args.kwargs)
+
+    def test_lost_ui_stops_listener_and_closes_adapter(self):
+        from unittest.mock import patch
+        with (patch.object(pb, "tray", pb.TrayChannel(123)),
+              patch.object(pb, "own_tailscale_ip", return_value="100.64.0.1"),
+              patch.object(pb, "WINDOWS", True),
+              patch.object(pb, "WindowsVirtualNic") as adapter,
+              patch.object(pb, "Tunnel") as tunnel,
+              patch.object(pb.os, "write", side_effect=BrokenPipeError)):
+            tunnel.return_value.up = False
+            tunnel.return_value.sock.getsockname.return_value = ("100.64.0.1", pb.PORT)
+            pb.RekordboxSide().run()
+            adapter.return_value.close.assert_called_once()
+            adapter.return_value.connect.assert_not_called()
 
 
 if __name__ == "__main__":
