@@ -1,4 +1,6 @@
 using System.Drawing.Drawing2D;
+using System.Net;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 
 namespace ProLink;
@@ -24,6 +26,9 @@ sealed class Tray : ApplicationContext
     readonly ToolStripMenuItem heading = new(), hint = new(), details = new(), action = new();
     readonly Queue<string> lines = new();
     readonly Controller controller;
+    readonly RequestListener requests;
+    readonly bool elevated;
+    string? remoteNotice;
     readonly string prefix;
     internal Dashboard? Window { get; private set; }
     readonly Preferences preferences;
@@ -42,8 +47,11 @@ sealed class Tray : ApplicationContext
     public Tray(bool demo)
     {
         this.demo = demo;
+        using var identity = WindowsIdentity.GetCurrent();
+        elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        requests = new RequestListener(AcceptStart, message => { Log(message); ShowRemoteStatus(message); });
         prefix = demo ? "Demo · " : "";
-        controller = new(demo ? new Demo() : new PythonWorker());
+        controller = new(demo ? new Demo() : new PythonWorker(elevated));
         preferences = new(demo);
         history = demo ? SetHistory.Demo() : new(Path.Combine(Environment.GetFolderPath(
             Environment.SpecialFolder.LocalApplicationData), "ProLinkTray", "history.json"));
@@ -61,7 +69,7 @@ sealed class Tray : ApplicationContext
         Menu.Opening += (_, _) => RefreshComputers();
         refresh.Tick += (_, _) =>
         {
-            if (Window != null || Menu.Visible) RefreshComputers();
+            if (Window != null || Menu.Visible || preferences.Connection.AllowedNode != null) RefreshComputers();
         };
         refresh.Start();
         action.Click += (_, _) => Toggle();
@@ -75,6 +83,7 @@ sealed class Tray : ApplicationContext
         {
             if (quitting) return;
             quitting = true;
+            requests.Dispose();
             if (await controller.StopForQuit() is string error)
                 MessageBox.Show(error, "ProLink Bridge shutdown failed",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -111,7 +120,7 @@ sealed class Tray : ApplicationContext
         Log(demo ? "Simulation only. No network access." : "Ready to connect.");
         RefreshStatus();
         UpdateComputers();
-        if (demo || preferences.Connection.Decks || preferences.Connection.DeckComputer != null) RefreshComputers();
+        RefreshComputers();
         if (preferences.Connection.Decks) RefreshPorts();
         icon.Visible = true;
     }
@@ -124,7 +133,8 @@ sealed class Tray : ApplicationContext
         {
             var next = demo ? HostList.Demo : await Task.Run(Tailscale.Discover);
             if (quitting || Menu.IsDisposed) return;
-            if (hosts.Message != next.Message || !hosts.Computers.SequenceEqual(next.Computers))
+            UpdateListener(next);
+            if (hosts.LocalAddress != next.LocalAddress || hosts.Message != next.Message || !hosts.Computers.SequenceEqual(next.Computers))
             {
                 hosts = next;
                 UpdateComputers();
@@ -133,6 +143,41 @@ sealed class Tray : ApplicationContext
             }
         }
         finally { discovering = false; }
+    }
+
+    void ShowRemoteStatus(string message)
+    {
+        remoteNotice = message;
+        if (Window != null) Window.StartHint.Text = message;
+    }
+
+    void UpdateListener(HostList inventory)
+    {
+        var chosen = preferences.Connection;
+        var peer = chosen.Approved(inventory);
+        bool enabled = !demo && elevated && inventory.LocalAddress != null && peer != null;
+        ShowRemoteStatus(chosen.AllowedNode == null ? "Only this computer can start the bridge." :
+            demo ? "Simulation only. Remote start is off." :
+            !elevated ? "Quit and reopen the tray with Run as administrator to accept starts without a prompt." :
+            !enabled ? "Waiting for the approved computer on Tailscale." :
+            $"{peer!.Name} can start this role while the tray is open.");
+        requests.Bind(enabled ? IPAddress.Parse(inventory.LocalAddress!) : null,
+            enabled ? IPAddress.Parse(peer!.Address) : null);
+    }
+
+    async Task<StartResult> AcceptStart(IPAddress address, bool wired)
+    {
+        if (!elevated || quitting || demo) return new('N');
+        if (controller.State.Phase is not (Phase.Idle or Phase.Failed)) return new('B');
+        var chosen = preferences.Connection;
+        if (chosen.Decks != wired) return new('R');
+        var current = await Task.Run(Tailscale.Discover);
+        var peer = chosen.Approved(current);
+        if (quitting || chosen != preferences.Connection || current.LocalAddress != hosts.LocalAddress ||
+            peer == null || peer.Address != address.ToString()) return new('N');
+        // Never fan out a remote request to a second library or accept adapter
+        // settings from the network. The worker revalidates the wired port.
+        return controller.Accept(peer, wired ? new(chosen.Port, preferences.AutoDhcp, null, chosen.ReadAhead) : null);
     }
 
     async void RefreshPorts()
@@ -156,6 +201,7 @@ sealed class Tray : ApplicationContext
         try { preferences.SetConnection(connection); }
         catch (Exception ex) { Log($"Could not save connection settings. {ex.Message}"); }
         controller.ResetSelection();
+        UpdateListener(hosts);
         if (connection.Decks || switched) UpdateComputers();
         if (switched) RefreshPorts();
         RefreshStatus();
@@ -228,9 +274,12 @@ sealed class Tray : ApplicationContext
         return (text.Length > 82 ? text[..79] + "…" : text).Replace("&", "&&");
     }
 
-    Connection? ActiveSelection => preferences.Connection.Decks && controller.Target is { } target &&
+    Connection? ActiveSelection => controller.Target is { } target &&
         controller.State.Phase is not (Phase.Idle or Phase.Failed)
-        ? preferences.Connection with { Library = target.Address, Second = controller.ActiveDecks?.Second } : null;
+        ? preferences.Connection.Decks
+            ? preferences.Connection with { Library = target.Address, Second = controller.ActiveDecks?.Second }
+            : preferences.Connection with { DeckComputer = target.Address }
+        : null;
 
     Status CurrentStatus
     {
@@ -275,6 +324,7 @@ sealed class Tray : ApplicationContext
             Window.RefreshRequested += RefreshComputers;
             Window.RefreshRequested += RefreshPorts;
             Window.Configured += Configure;
+            Window.StartHint.Text = remoteNotice ?? "Checking Tailscale…";
             Window.ShowPorts(ports);
             Window.ShowComputers(hosts);
             Window.Closed += (_, _) => Window = null;
@@ -331,6 +381,7 @@ sealed class Tray : ApplicationContext
         if (disposing)
         {
             history.Save();
+            requests.Dispose();
             refresh.Dispose();
             icon.Visible = false;
             icon.Icon?.Dispose();

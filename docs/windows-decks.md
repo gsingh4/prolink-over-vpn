@@ -62,3 +62,11 @@ adapter and switch pass frames addressed to the remote rekordbox MAC.
 Try a different dedicated USB Ethernet adapter. If both locations use a
 router, check that their subnets do not overlap. Do not commit traffic
 recordings, library data or real network details.
+
+## Starting from either computer
+
+Follow the [setup](../windows/README.md#connect-from-either-computer).
+Start from the library, verify Linked, then disconnect from the library.
+Repeat from the decks. Swap roles, recheck approvals and repeat both tests.
+Check that Off, a different node, a busy bridge and a mismatched role each
+prevent a remote start. Verify a lost control socket leaves playback running.

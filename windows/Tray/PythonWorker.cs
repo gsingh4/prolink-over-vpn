@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace ProLink;
 
-sealed class PythonWorker : IWorker
+sealed class PythonWorker(bool elevated) : IWorker
 {
     const int NoReader = 125; // TrayChannel.NO_READER, before adapter setup
 
@@ -48,7 +48,7 @@ sealed class PythonWorker : IWorker
         yield return session;
     }
 
-    static Process Start(string session, Computer? target, DeckOptions? decks)
+    Process Start(string session, Computer? target, DeckOptions? decks)
     {
         string launcher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "pyw.exe");
         string script = Path.Combine(AppContext.BaseDirectory, "prolink_bridge.py");
@@ -57,40 +57,42 @@ sealed class PythonWorker : IWorker
         var info = new ProcessStartInfo(launcher)
         {
             WorkingDirectory = AppContext.BaseDirectory,
-            UseShellExecute = true, Verb = "runas",
+            UseShellExecute = !elevated, Verb = elevated ? "" : "runas", CreateNoWindow = elevated,
             ArgumentList = { "-3", "-I", script }
         };
         foreach (string argument in Arguments(session, target, decks)) info.ArgumentList.Add(argument);
         return Process.Start(info) ?? throw new IOException("Could not start Python.");
     }
 
-    public Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks) =>
-        decks == null
-            ? RunWithRequest(id => Start(id, target, null), report, stop, target)
-            : RunSession(id => Start(id, target, decks), report, stop, wired: true);
-
-    internal static async Task RunWithRequest(Func<string, Process> launch, Action<Update> report,
-        CancellationToken stop, Computer? target)
+    public async Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks,
+        bool incoming = false)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        Task? request = null;
+        List<Task> requests = [];
+        bool ready = false;
         try
         {
-            await RunSession(launch, update =>
+            await RunSession(id => Start(id, target, decks), update =>
             {
                 report(update);
-                if (target is not { CanRequestStart: true } || update.Address == null || request != null || lifetime.IsCancellationRequested) return;
-                // A computer already talking to us owns its session independently.
-                request = update.Peer != null ? Task.CompletedTask :
-                    MacRequest.Run(IPAddress.Parse(update.Address),
-                        new IPEndPoint(IPAddress.Parse(target.Address), MacRequest.Port),
-                        message => report(new(Invitation: message)), lifetime.Token);
-            }, stop);
+                if (incoming || target == null || update.Address == null || ready || lifetime.IsCancellationRequested) return;
+                ready = true;
+                // Invite only missing peers, once, after our local worker is ready.
+                foreach (string? address in new[] { target.Address, decks?.Second })
+                {
+                    if (address == null || address == update.Peer ||
+                        update.Links?.Any(l => l.Address == address && l.Up) == true) continue;
+                    requests.Add(PeerRequest.Run(IPAddress.Parse(update.Address),
+                        new IPEndPoint(IPAddress.Parse(address), PeerRequest.Port),
+                        message => report(new(Invitation: decks?.Second == null ? message : $"{address} · {message}")),
+                        lifetime.Token, startLibrary: decks != null));
+                }
+            }, stop, wired: decks != null);
         }
         finally
         {
             lifetime.Cancel();
-            if (request != null) await request;
+            await Task.WhenAll(requests);
         }
     }
 

@@ -14,12 +14,10 @@ traffic. Decks and rekordbox find each other with LAN broadcasts, which
 Tailscale doesn't carry, and the decks can't run Tailscale. This app carries the
 Ethernet frames itself, inside Tailscale's encrypted connection.
 
-Both computers need Tailscale. If the rekordbox computer belongs to someone
-else, they share it with you in Tailscale; you don't need to share yours back.
-
-The [Windows tray](windows/README.md) can run either role. Only the optional
-[request to start a decks Mac from a Windows library](windows/README.md#one-time-mac-setup)
-needs the companion Mac update and access to TCP 47801.
+Both computers need Tailscale. The [Windows tray](windows/README.md) can run either role.
+To [connect from either computer](windows/README.md#connect-from-either-computer),
+use matching builds and allow TCP 47801 in both directions. For manual starts,
+the library computer can share its device with the decks computer one way.
 
 ## Use the Mac app
 

@@ -89,7 +89,11 @@ partial class Dashboard : Window
         Height = Math.Min(Height, SystemParameters.WorkArea.Height - 20);
         RolePicker.SelectedIndex = preferences.Connection.Decks ? 0 : 1;
         RolePicker.SelectionChanged += (_, _) => {
-            if (!syncing) Configured?.Invoke(preferences.Connection with { Decks = RolePicker.SelectedIndex == 0 });
+            if (!syncing) Configured?.Invoke(preferences.Connection with { Decks = RolePicker.SelectedIndex == 0, AllowedNode = null });
+        };
+        AllowStart.SelectionChanged += (_, _) => {
+            if (!syncing && AllowStart.SelectedItem is Choice<string?> peer)
+                Configured?.Invoke(preferences.Connection with { AllowedNode = peer.Value });
         };
         Computers.SelectionChanged += (_, _) => {
             if (!syncing && !preferences.Connection.Decks)
@@ -212,6 +216,14 @@ partial class Dashboard : Window
         syncing = true;
         try
         {
+            AllowStart.IsEnabled = editable;
+            var approved = hosts.Computers.Where(c => c.NodeId != null)
+                .Select(c => new Choice<string?>($"{c.Name}  ·  {c.Address}", c.NodeId)).ToList();
+            approved.Insert(0, new("Off", null));
+            if (selection.AllowedNode != null && selection.Approved(hosts) == null)
+                approved.Add(new("Computer unavailable", selection.AllowedNode));
+            AllowStart.ItemsSource = approved;
+            AllowStart.SelectedItem = approved.First(c => c.Value == selection.AllowedNode);
             if (!selection.Decks)
             {
                 var choices = hosts.Computers.Select(c => new ComputerOption(c.Name, c.Address, c.Address)).ToList();

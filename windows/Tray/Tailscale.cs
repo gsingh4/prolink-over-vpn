@@ -4,20 +4,20 @@ using System.Text.Json;
 
 namespace ProLink;
 
-record Computer(string Name, string Address, bool CanRequestStart);
+record Computer(string Name, string Address, string? NodeId);
 
-record HostList(Computer[] Computers, string? Message = null)
+record HostList(Computer[] Computers, string? Message = null, string? LocalAddress = null)
 {
     public static readonly HostList Loading = new([], "Checking Tailscale…");
     public static readonly HostList Demo = new([
-        new("Booth", "100.64.0.2", true),
-        new("Studio", "100.64.0.3", false)]);
+        new("Booth", "100.64.0.2", "booth-id"),
+        new("Studio", "100.64.0.3", "studio-id")]);
 }
 
 static class Tailscale
 {
-    record Node(string? DNSName, string? HostName, string? OS, bool? Online, string[]? TailscaleIPs);
-    record Status(string? BackendState, Dictionary<string, Node>? Peer);
+    record Node(string? ID, string? DNSName, string? HostName, string? OS, bool? Online, string[]? TailscaleIPs);
+    record Status(string[]? TailscaleIPs, string? BackendState, Dictionary<string, Node>? Peer);
 
     static bool TailnetAddress(string address)
     {
@@ -40,10 +40,10 @@ static class Tailscale
             var name = node.DNSName?.Split('.')[0];
             if (string.IsNullOrWhiteSpace(name)) name = node.HostName;
             computers.Add(new(string.IsNullOrWhiteSpace(name) ? ip : name, ip,
-                node.OS == "macOS"));
+                string.IsNullOrWhiteSpace(node.ID) ? null : node.ID));
         }
         return new(computers.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Address).ToArray(),
-            computers.Count == 0 ? "No computers online." : null);
+            computers.Count == 0 ? "No computers online." : null, status.TailscaleIPs?.FirstOrDefault(TailnetAddress));
     }
 
     public static async Task<HostList> Discover()

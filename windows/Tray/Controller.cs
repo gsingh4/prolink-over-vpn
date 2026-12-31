@@ -27,7 +27,7 @@ record Status(Phase Phase, string Heading, string Hint, string Details = "")
 
 interface IWorker
 {
-    Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks);
+    Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks, bool incoming = false);
 }
 
 // Called on the UI thread, including reports from the worker.
@@ -60,15 +60,24 @@ sealed class Controller(IWorker worker)
         Show(Status.Idle);
     }
 
-    public void Connect(Computer? target = null, DeckOptions? decks = null)
+    public void Connect(Computer? target = null, DeckOptions? decks = null, bool incoming = false)
     {
         if (session != null) return;
         if (decks != null && (target == null || target.Address == decks.Second || decks is { Port: null, AutoDhcp: true })) return;
         ActiveDecks = decks;
         Target = target;
         session = new();
-        Show(new(Phase.Starting, "Starting…", "Approve the administrator prompt."));
-        Completion = Listen(session, decks);
+        Show(new(Phase.Starting, "Starting…", incoming ? $"Requested by {target?.Name}." : "Starting the bridge. Approve any administrator prompt."));
+        Completion = Listen(session, decks, incoming);
+    }
+
+    public StartResult Accept(Computer computer, DeckOptions? decks)
+    {
+        if (session != null) return new('B');
+        Connect(computer, decks, incoming: true);
+        var owned = session;
+        if (owned == null) return new('N');
+        return new('A', new(Completion, () => { if (session == owned) _ = Stop(); }));
     }
 
     public Task Stop()
@@ -88,15 +97,15 @@ sealed class Controller(IWorker worker)
         return stopping && State.Phase == Phase.Failed ? State.Hint : null;
     }
 
-    async Task Listen(CancellationTokenSource owner, DeckOptions? decks)
+    async Task Listen(CancellationTokenSource owner, DeckOptions? decks, bool incoming)
     {
         bool connected = false;
         string? failure = null;
         string? remoteStopped = null;
-        string waiting = decks?.Second != null ? "Start the bridge in rekordbox mode on both library computers." :
-            decks != null ? $"Start the bridge in rekordbox mode on {Target!.Name}." :
+        string waiting = incoming ? $"Waiting for {Target?.Name} to respond." :
             Target == null ? "Connect from the computer wired to the decks." :
-            Target.CanRequestStart ? MacRequest.Requesting : $"On {Target.Name}, select this computer and click Connect.";
+            decks?.Second != null ? "Asking both libraries to connect…" :
+            decks != null ? $"Asking {Target.Name} to share its rekordbox library…" : PeerRequest.Requesting;
         void Receive(Update u)
         {
             if (session != owner || owner.IsCancellationRequested) return;
@@ -105,7 +114,7 @@ sealed class Controller(IWorker worker)
             if (u.Invitation != null)
             {
                 waiting = u.Invitation;
-                if (waiting == MacRequest.Stopped) remoteStopped = waiting;
+                if (waiting == PeerRequest.Stopped) remoteStopped = waiting;
                 if (State.Phase is Phase.Waiting or Phase.Reconnecting)
                     Show(State with { Hint = waiting }, Snapshot);
                 else Logged?.Invoke(waiting);
@@ -140,7 +149,7 @@ sealed class Controller(IWorker worker)
         }
         try
         {
-            await worker.Run(Receive, owner.Token, Target, decks);
+            await worker.Run(Receive, owner.Token, Target, decks, incoming);
             if (!owner.IsCancellationRequested) failure ??= "The bridge exited unexpectedly. Check Activity.";
         }
         catch (OperationCanceledException) { } // Includes a declined UAC prompt.
@@ -158,7 +167,7 @@ sealed class Controller(IWorker worker)
 
 sealed class Demo : IWorker
 {
-    public async Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks)
+    public async Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks, bool incoming = false)
     {
         const string ip = "100.64.0.1";
         string peer = target?.Address ?? "100.64.0.2";
@@ -176,7 +185,7 @@ sealed class Demo : IWorker
                 Links = decks.Second == null ? null : [new(peer, sample.Peer != null, 23), new(decks.Second, sample.Peer != null, 37)],
                 Ethernet = "Ethernet", Serving = decks.AutoDhcp, Delay = update.Peer == null ? null : 23
             });
-            if (decks == null && target is { CanRequestStart: true } && update == sequence[0]) report(new(Invitation: MacRequest.Accepted));
+            if (!incoming && target != null && update == sequence[0]) report(new(Invitation: PeerRequest.Accepted));
         }
         await Task.Delay(3000, stop);
         throw new IOException("Simulated adapter failure.");

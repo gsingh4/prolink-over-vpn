@@ -4,12 +4,15 @@ using System.Text.Json;
 namespace ProLink;
 
 record Connection(bool Decks = false, string? Library = null, Guid? Port = null,
-                  string? Second = null, bool ReadAhead = false, string? DeckComputer = null)
+                  string? Second = null, bool ReadAhead = false, string? DeckComputer = null, string? AllowedNode = null)
 {
     // Missing or offline selections must never broaden access to the whole tailnet.
     public const string AnyComputer = "*";
     public Computer? Target(HostList hosts) =>
         hosts.Computers.FirstOrDefault(c => c.Address == (Decks ? Library : DeckComputer));
+
+    public Computer? Approved(HostList hosts) => string.IsNullOrEmpty(AllowedNode) ? null :
+        hosts.Computers.FirstOrDefault(c => c.NodeId == AllowedNode);
 
     public string? Problem(HostList hosts, PortList ports)
     {

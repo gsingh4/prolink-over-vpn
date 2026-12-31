@@ -216,6 +216,15 @@
        </Grid>
       </StackPanel>
      </Border>
+     <Border Style="{StaticResource Group}" Margin="0,0,0,12">
+      <StackPanel Margin="0,9">
+       <DockPanel>
+        <TextBlock Width="155" Text="Allow starts from" VerticalAlignment="Center"/>
+        <ComboBox x:Name="AllowStart" AutomationProperties.Name="Allow starts from"/>
+       </DockPanel>
+       <TextBlock x:Name="StartHint" Style="{StaticResource Detail}" Margin="0,6,0,0"/>
+      </StackPanel>
+     </Border>
      <Border x:Name="ComputerGroup" Style="{StaticResource Group}" Margin="0,0,0,12">
       <StackPanel>
        <DockPanel Margin="0,10,0,6">

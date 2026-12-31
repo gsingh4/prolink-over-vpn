@@ -54,19 +54,20 @@ Select a set to **Copy**, **Export** a timestamped UTF-8 text file, or **Delete*
 
 ## Online on Tailscale
 
-Open General or right-click the tray icon and choose **Computers**. The app reads local `tailscale status --json` on opening, on Refresh and every 15 seconds while the window or menu is open. Online computers are listed by name and Tailscale IPv4 address. Online means Tailscale can see the computer. It does not confirm the bridge is running.
+Open General or right-click the tray icon and choose **Computers**. The app reads local `tailscale status --json` on opening, on Refresh and every 15 seconds while the window or menu is open or remote starts are enabled. Online computers are listed by name and Tailscale IPv4 address. Online means Tailscale can see the computer. It does not confirm the bridge is running.
 
 In **Runs rekordbox**, select the computer wired to the decks under **Computers**, then click **Connect**. Only the selected address can join, including after a dropout. The tray requests a remote start where supported. Otherwise, click **Connect** on the decks computer too. The tray menu also offers a one-click connection to each computer.
 
 **Any computer** accepts an incoming connection from any computer that can reach the bridge over Tailscale. Use this when you want to start from the decks and don’t have a specific computer selected. An offline selection never switches to this option automatically. Demo uses [sample computers](../docs/windows-hosts.png) without contacting Tailscale.
 
-### One-time Mac setup
+### Connect from either computer
 
-1. Use the Mac source from `feature/mac-windows-requests` (or the matching Mac source archive). The Windows branch alone contains the original Mac app. On the decks Mac with Xcode installed, from the Mac source root run `swift test --package-path app`, then `bash app/build.sh`. Quit the previous Mac app when idle, replace it with `app/dist/ProLink Bridge.app` in Applications and open it.
-2. In General choose **This Mac → Is wired to the decks** and the Ethernet port. Enable **Connect without a password** or update the helper if prompted. Then set **Allow connections from** to the Windows PC. This permission is off by default. Choose Off to revoke it.
-3. Keep the Mac menu bar app open. **Open at login** is optional. The PC needs Tailscale access to TCP 47801 on the Mac. The Mac still needs UDP 47800 to the PC. One-way device sharing may allow only the original Mac-initiated workflow.
+1. Use the matching builds from `feature/windows-parity` and `feature/mac-connect`. On macOS, run `swift test --package-path app` and `bash app/build.sh` with Xcode installed. Replace the old app with `app/dist/ProLink Bridge.app` and enable **Connect without a password** or update the helper. On Windows, quit the tray and use **Run as administrator** so it can start the bridge unattended.
+2. In General, choose **Is wired to the decks** on the computer with Ethernet to the decks and **Runs rekordbox** on the other. Select the other computer by name on each side. **Any computer** has no destination to invite.
+3. On each computer, set **Allow starts from** to the other computer. This is off by default. Check it again after changing roles. Leave both apps open. Tailscale must allow TCP 47801 both ways and UDP 47800 from decks to library. One-way sharing may require starting both manually.
+4. Click **Connect** on either computer. The other app checks the approved Tailscale node and its current address, uses its own settings and connects only to the requester. A busy app keeps its current session.
 
-Only the approved Windows node's current Tailscale IPv4 address is accepted. Windows sends a fixed start request after its listener is ready. The Mac uses its own port and read-ahead settings, connects only to the requester and keeps saved computer choices intact. A busy Mac keeps its existing session. Disconnect sends a release on the same control connection. If that connection is lost the Mac keeps its bridge running to avoid interrupting playback, so disconnect it locally when idle. The original UDP protocol is unchanged.
+**Disconnect** on the initiating computer releases the session it started. Losing the control connection leaves playback running. Disconnect locally when idle if necessary. Choose **Off** to prevent future remote starts.
 
 ## Windows running rekordbox
 

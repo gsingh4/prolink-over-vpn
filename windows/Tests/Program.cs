@@ -7,14 +7,14 @@ static void Check(bool condition, [System.Runtime.CompilerServices.CallerArgumen
     if (!condition) throw new Exception($"Check failed: {expression}");
 }
 
-static async Task CheckMacRequest(string response, string expected)
+static async Task CheckPeerRequest(string response, string expected)
 {
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
     using var stop = new CancellationTokenSource();
     using var server = new TcpListener(IPAddress.Loopback, 0);
     server.Start();
     var observed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-    var client = MacRequest.Run(IPAddress.Loopback, (IPEndPoint)server.LocalEndpoint,
+    var client = PeerRequest.Run(IPAddress.Loopback, (IPEndPoint)server.LocalEndpoint,
         message => observed.TrySetResult(message), stop.Token);
     using var peer = await server.AcceptTcpClientAsync(deadline.Token);
     var stream = peer.GetStream();
@@ -33,20 +33,86 @@ static async Task CheckMacRequest(string response, string expected)
     if (response == "A" || response == "") Check(count == 1 && release[0] == 'D');
     else Check(count == 0);
 }
-await CheckMacRequest("A", MacRequest.Accepted);
-await CheckMacRequest("B", "busy");
-await CheckMacRequest("N", "password");
-await CheckMacRequest("", "");
-Console.WriteLine("Mac invitation, refusal, cancellation and release passed on loopback.");
+static async Task ExerciseStarts(bool library)
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+    using var stop = new CancellationTokenSource();
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var status = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var client = PeerRequest.Run(IPAddress.Loopback, (IPEndPoint)listener.LocalEndpoint,
+        message => status.TrySetResult(message), stop.Token, startLibrary: library);
+    using var server = await listener.AcceptTcpClientAsync(deadline.Token);
+    var fake = new Fake();
+    var controller = new Controller(fake);
+    RemoteSession? owned = null;
+    var serve = RequestListener.Serve(server.GetStream(), wired =>
+    {
+        Check(wired == !library);
+        var response = controller.Accept(HostList.Demo.Computers[0], wired ? new(null) : null);
+        owned = response.Session;
+        return Task.FromResult(response);
+    });
+    Check(await status.Task.WaitAsync(deadline.Token) == PeerRequest.Accepted);
+    Check(fake.Incoming && fake.Starts == 1 && (fake.Options == null) == library);
+    Check(controller.Accept(HostList.Demo.Computers[1], null).Reply == 'B');
+    stop.Cancel();
+    await Task.WhenAll(client, serve).WaitAsync(deadline.Token);
+    Check(fake.Stop.IsCancellationRequested);
+    fake.Exit.SetResult();
+    await controller.Completion;
+    controller.Connect(HostList.Demo.Computers[1]);
+    owned!.Release();
+    Check(!fake.Stop.IsCancellationRequested && !fake.Incoming);
+    var done = controller.Stop();
+    fake.Exit.SetResult();
+    await done;
+}
+static async Task CheckControlLoss()
+{
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+    using var server = new TcpListener(IPAddress.Loopback, 0);
+    server.Start();
+    using var client = new TcpClient();
+    await client.ConnectAsync((IPEndPoint)server.LocalEndpoint, limit.Token);
+    using var peer = await server.AcceptTcpClientAsync(limit.Token);
+    bool released = false;
+    var session = new RemoteSession(Task.Delay(Timeout.Infinite, limit.Token), () => released = true);
+    var listen = RequestListener.Serve(peer.GetStream(), _ => Task.FromResult(new StartResult('A', session)));
+    var stream = client.GetStream();
+    await stream.WriteAsync("PLB-START-1\n"u8.ToArray(), limit.Token);
+    byte[] reply = new byte[1];
+    await stream.ReadExactlyAsync(reply, limit.Token);
+    Check(reply[0] == 'A');
+    client.Close();
+    await listen.WaitAsync(limit.Token);
+    Check(!released);
+    limit.Cancel();
+}
+
+await CheckControlLoss();
+await ExerciseStarts(false);
+await ExerciseStarts(true);
+await CheckPeerRequest("R", "same role");
+await CheckPeerRequest("A", PeerRequest.Accepted);
+await CheckPeerRequest("B", "busy");
+await CheckPeerRequest("N", "permissions");
+await CheckPeerRequest("", "");
+Console.WriteLine("Peer invitation, refusal, cancellation and release passed on loopback.");
 var discovery = Tailscale.Parse("""
-    {"BackendState":"Running","Peer":{
-      "pc":{"HostName":"pc","Online":true,"OS":"windows","TailscaleIPs":["100.64.1.2"]},
+    {"BackendState":"Running","TailscaleIPs":["fd7a::1","100.64.1.10"],"Peer":{
+      "pc":{"ID":"pc-id","HostName":"pc","Online":true,"OS":"windows","TailscaleIPs":["100.64.1.2"]},
       "mac":{"DNSName":"deck.example.","Online":true,"OS":"macOS","TailscaleIPs":["::1","100.64.1.3"]},
       "off":{"OS":"macOS","Online":false,"TailscaleIPs":["100.64.1.4"]},
       "phone":{"OS":"iOS","Online":true,"TailscaleIPs":["100.64.1.5"]},
       "invalid":{"OS":"macOS","Online":true,"TailscaleIPs":["192.168.1.1"]}}}
     """);
-Check(discovery.Computers is [{Name: "deck", Address: "100.64.1.3", CanRequestStart: true}, {Name: "pc", CanRequestStart: false}]);
+Check(discovery.LocalAddress == "100.64.1.10");
+var permit = new Connection(AllowedNode: "pc-id");
+Check(permit.Approved(discovery) == discovery.Computers[1]);
+Check(permit.Approved(new([discovery.Computers[1] with { NodeId = "new-id" }])) == null);
+Check(new Connection().Approved(discovery) == null);
+Check(discovery.Computers is [{Name: "deck", Address: "100.64.1.3", NodeId: null}, {Name: "pc", NodeId: "pc-id"}]);
 Check(Tailscale.Parse("""{"BackendState":"Stopped"}""").Computers.Length == 0);
 Check(Tailscale.Parse("""{"BackendState":"Running"}""").Message != null);
 if (args.Contains("--tailscale"))
@@ -68,7 +134,7 @@ var receiver = new Controller(incoming);
 receiver.Connect(discovery.Computers[1]);
 Check(incoming.Target == discovery.Computers[1]);
 incoming.Send(new(Address: "local"));
-Check(receiver.State.Hint.Contains("pc") && !receiver.State.Hint.Contains("Mac"));
+Check(receiver.State.Hint == PeerRequest.Requesting);
 var done = receiver.Stop();
 incoming.Exit.SetResult();
 await done;
@@ -382,12 +448,16 @@ if (args.Contains("--ui"))
                 if (args.Contains("--render")) Render(panel, "hosts");
                 var submenu = (ToolStripMenuItem)items[5];
                 Check(submenu.DropDownItems[0].Enabled && submenu.DropDownItems[1].Enabled);
+                Check(panel.AllowStart.Items.Count == 3 && panel.AllowStart.SelectedIndex == 0);
+                panel.AllowStart.SelectedIndex = 2;
+                Check(panel.StartHint.Text.Contains("Simulation"));
                 Check(panel.RolePicker.SelectedIndex == 1);
                 panel.RolePicker.IsDropDownOpen = true;
                 panel.UpdateLayout();
                 Check(panel.RolePicker.IsDropDownOpen);
                 panel.RolePicker.SelectedIndex = 0;
                 panel.RolePicker.IsDropDownOpen = false;
+                Check(panel.AllowStart.SelectedIndex == 0);
                 Check(panel.DeckSettings.IsVisible && !panel.Primary.IsEnabled && !panel.ComputerGroup.IsVisible);
                 Check(submenu.DropDownItems[1].Enabled && panel.LibraryPicker.Items.Count == 3);
                 panel.LibraryPicker.SelectedIndex = 2;
@@ -493,12 +563,14 @@ sealed class Fake : IWorker
 {
     public Computer? Target;
     public DeckOptions? Options;
+    public bool Incoming;
     public int Starts;
     public TaskCompletionSource Exit = null!;
     public CancellationToken Stop;
     public Action<Update> Send = null!;
-    public Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks)
+    public Task Run(Action<Update> report, CancellationToken stop, Computer? target, DeckOptions? decks, bool incoming = false)
     {
+        Incoming = incoming;
         Target = target;
         Options = decks;
         Starts++;
