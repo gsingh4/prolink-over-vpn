@@ -123,6 +123,10 @@
      <StackPanel><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="22" HorizontalAlignment="Center" Text="&#xE8D6;"/>
       <AccessText Text="_Set" Margin="0,3,0,0" HorizontalAlignment="Center"/></StackPanel>
     </Button>
+    <Button x:Name="PrepareTab" Style="{StaticResource Tab}" Click="OpenPrepare" AutomationProperties.Name="Prepare">
+     <StackPanel><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="22" HorizontalAlignment="Center" Text="&#xE896;"/>
+      <AccessText Text="_Prepare" Margin="0,3,0,0" HorizontalAlignment="Center"/></StackPanel>
+    </Button>
     <Button x:Name="ActivityTab" Style="{StaticResource Tab}" Click="OpenActivity" AutomationProperties.Name="Activity">
      <StackPanel><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="22" HorizontalAlignment="Center" Text="&#xE8FD;"/>
       <AccessText Text="_Activity" Margin="0,3,0,0"/></StackPanel>
@@ -307,6 +311,39 @@
                 ToolTip="Cycle between system, light and dark" AutomationProperties.Name="Change appearance"/>
         <TextBlock Text="Appearance" VerticalAlignment="Center"/>
        </DockPanel>
+      </StackPanel>
+     </Border>
+    </StackPanel>
+   </ScrollViewer>
+   <ScrollViewer x:Name="PreparePage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="20">
+     <Border Style="{StaticResource Group}" Padding="16">
+      <StackPanel>
+       <TextBlock x:Name="PlaylistName" Style="{StaticResource Detail}" Margin="0,0,0,6"/>
+       <TextBlock x:Name="PrepareHeading" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <ProgressBar x:Name="PrepareProgress" Height="6" Margin="0,14,0,4" Foreground="{DynamicResource Blue}"
+                    Background="{DynamicResource Edge}" BorderThickness="0" AutomationProperties.Name="Playlist progress"/>
+       <TextBlock x:Name="PrepareHint" Style="{StaticResource Detail}" Margin="0,8,0,0"/>
+       <WrapPanel x:Name="PlaylistActions" HorizontalAlignment="Right" Margin="0,16,0,0">
+        <Button x:Name="ClosePlaylist" Content="Close Playlist" Click="CloseList" Margin="0,0,8,0"/>
+        <Button Content="Choose Playlist…" Click="ChooseList"/>
+       </WrapPanel>
+      </StackPanel>
+     </Border>
+     <Border x:Name="MissingGroup" Style="{StaticResource Group}" Padding="16" Margin="0,12,0,0">
+      <StackPanel>
+       <TextBlock Text="Not found" FontWeight="SemiBold" Margin="0,0,0,8"/>
+       <ListBox x:Name="MissingTracks" Background="Transparent" BorderThickness="0" MaxHeight="210"
+                Foreground="{DynamicResource Ink}" AutomationProperties.Name="Missing tracks"/>
+      </StackPanel>
+     </Border>
+     <Border x:Name="Storage" Style="{StaticResource Group}" Padding="16" Margin="0,12,0,0">
+      <StackPanel>
+       <TextBlock Text="Prepared tracks" FontWeight="SemiBold"/>
+       <TextBlock Text="This computer keeps up to 20 GB for future sets. Older tracks are removed first. Originals stay in rekordbox."
+                  Style="{StaticResource Detail}" Margin="0,6,0,12"/>
+       <Button x:Name="RemoveTracks" HorizontalAlignment="Right" Content="Remove Tracks…" Click="ClearCache"/>
+       <TextBlock x:Name="RemovalHint" Style="{StaticResource Detail}" Margin="0,8,0,0"/>
       </StackPanel>
      </Border>
     </StackPanel>

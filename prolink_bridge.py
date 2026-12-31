@@ -11,6 +11,10 @@ Windows decks require Npcap. No Python packages needed. See README.md.
 """
 
 import argparse
+import errno
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import collections
 import ctypes
 import hashlib
@@ -47,13 +51,13 @@ class BridgeError(Exception):
 
 
 class TrayChannel:
-    """Write-only session. A closed tray pipe means stop, including UI loss."""
+    """Session pipe. Only the deck worker accepts playlist commands. A closed tray pipe means stop, including UI loss."""
 
     NO_READER = 125  # PythonWorker treats this as benign only on cancellation.
 
     @classmethod
     def open(cls, session):
-        # The unelevated server only receives data. Explicitly request
+        # Restrict impersonation by the tray. Explicitly request
         # SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS on the elevated client.
         import msvcrt
         from ctypes import wintypes as w
@@ -62,11 +66,11 @@ class TrayChannel:
         create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD,
                            w.DWORD, w.HANDLE)
         create.restype = w.HANDLE
-        handle = create(r"\\.\pipe\ProLink-" + session, 0x40000000, 0, None,
+        handle = create(r"\\.\pipe\ProLink-" + session, 0xc0000000, 0, None,
                         3, 0x100000, None)
         if handle == ctypes.c_void_p(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
-        return cls(msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY))
+        return cls(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY))
 
     def __init__(self, pipe):
         self.pipe = pipe
@@ -74,6 +78,36 @@ class TrayChannel:
         self.stopped = False
         self.next_update = 0
         self.sample = None
+        self.buffer = bytearray()
+
+    def commands(self, plan):
+        # Synchronous Windows pipe. Never block the bridge waiting for the UI.
+        import msvcrt
+        available = ctypes.c_ulong()
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(self.pipe))
+        if not ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+            self.stopped = True
+            return
+        if not available.value:
+            return
+        try:
+            self.buffer.extend(os.read(self.pipe, min(available.value, 65536)))
+            if len(self.buffer) > 10 << 20:
+                raise ValueError()
+            while b"\n" in self.buffer:
+                line, _, self.buffer = self.buffer.partition(b"\n")
+                cmd = json.loads(line)
+                if not isinstance(cmd, dict):
+                    raise ValueError()
+                paths, ident = cmd.get("Paths"), cmd.get("Id")
+                if (not isinstance(paths, list) or len(paths) > 10000 or type(ident) is not int
+                        or not 0 <= ident <= 2147483647 or not all(isinstance(p, str) for p in paths)):
+                    raise ValueError()
+                for path in paths:
+                    path.encode("utf-8")
+                plan.start(paths, ident, not paths and cmd.get("Remove") is True)
+        except (ValueError, OSError, RecursionError):
+            self.stopped = True
 
     def send(self, **fields):
         data = (json.dumps(fields) + "\n").encode("ascii")
@@ -86,6 +120,8 @@ class TrayChannel:
                     self.stopped = True
 
     def poll(self, bridge, now):
+        if isinstance(bridge, DecksSide) and bridge.ahead and bridge.ahead.plan:
+            self.commands(bridge.ahead.plan)
         # Heartbeat even when nothing changes, to notice a lost reader.
         if now >= self.next_update:
             self.next_update = now + 0.5
@@ -102,6 +138,8 @@ class TrayChannel:
                     status["Delay"] = tunnel.rtt
                 if bridge.ahead:
                     status.update(Reads=bridge.ahead.reads, Hits=bridge.ahead.hits)
+                    if bridge.ahead.plan:
+                        status["Preparation"] = bridge.ahead.plan.status()
             if live:
                 players = bridge.watch.current(now, bridge.ahead, len(links) > 1)
                 if players:
@@ -1479,7 +1517,244 @@ def identity(attrs):
     return attrs[20:24], attrs[40:44], attrs[52:60]
 
 
+def remote_names(path):
+    """Only NFS names. A playlist must never open a path on the decks computer."""
+    if re.match(r"^/?[A-Za-z]:[/\\]", path):
+        path = path.lstrip("/").replace("\\", "/")
+        path = "/" + path[0].upper() + path[1:]
+    names = tuple(name for name in path.split("/") if name)
+    if (path.startswith("/") and 1 <= len(names) <= 64 and
+            all(n not in (".", "..") and "\\" not in n and "\0" not in n
+                and len(n.encode("utf-16-le", "replace")) <= 510 for n in names)):
+        return names
+    return ()
+
+
+class TrackStore:
+    """One background writer. Only complete files are published."""
+    limit = 20 * 1024**3
+    reserve = 512 << 20
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="PreparedTracks")
+
+    def files(self):
+        if not self.folder.exists():
+            return []
+        if getattr(self.folder.lstat(), "st_file_attributes", 0) & 0x400:
+            raise OSError("Unsafe cache directory")
+        return [p for p in self.folder.iterdir()
+                if re.fullmatch(r"[a-f0-9]{64}\.track", p.name)
+                and not p.is_symlink() and p.is_file() and p.stat().st_nlink == 1]
+
+    def clear(self):
+        for path in self.files():
+            path.unlink()
+        for path in self.folder.glob("prepare-*.partial"):
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+
+    def load(self, key, size):
+        path = self.folder / key
+        if not path.exists() or getattr(self.folder.lstat(), "st_file_attributes", 0) & 0x400:
+            return
+        if path.is_symlink() or path.stat().st_nlink != 1 or path.stat().st_size != size:
+            return
+        os.utime(path, None)
+        return path
+
+    def reserve_space(self, size, started):
+        self.folder.mkdir(mode=0o700, exist_ok=True)
+        files = sorted(self.files(), key=lambda p: p.stat().st_mtime)
+        used = sum(p.stat().st_size for p in files)
+        while used + size > self.limit or shutil.disk_usage(self.folder).free < self.reserve + size:
+            if not files or files[0].stat().st_mtime >= started:
+                raise OSError(errno.ENOSPC, "No space for this playlist")
+            oldest = files.pop(0)
+            used -= oldest.stat().st_size
+            oldest.unlink()
+
+
+class Staging:
+    """Serialize writes and publication on the store queue. Never publish a partial track."""
+    def __init__(self, store, file, started):
+        self.store, self.size = store, file.size
+        self.path = store.folder / file.disk_key
+        self.present = set()
+        self.writes = collections.deque()
+        self.temp = None
+        self.writes.append(store.worker.submit(self.open, started, file.blocks.copy()))
+        self.present.update(file.blocks)
+
+    def open(self, started, blocks):
+        self.store.reserve_space(self.size, started)
+        self.temp = tempfile.NamedTemporaryFile(dir=self.store.folder, prefix="prepare-", suffix=".partial", delete=False)
+        for index, data in blocks.items():
+            self.write(index, data)
+
+    def write(self, index, data):
+        if self.temp:
+            self.temp.seek(index * 8192)
+            if self.temp.write(data) != len(data):
+                raise OSError("Short write")
+
+    def add(self, index, data):
+        if index not in self.present:
+            self.present.add(index)
+            self.writes.append(self.store.worker.submit(self.write, index, data))
+
+    def flushed(self):
+        while self.writes and self.writes[0].done():
+            self.writes.popleft().result()
+        return not self.writes
+
+    def publish(self):
+        self.temp.close()
+        if os.stat(self.temp.name).st_size != self.size:
+            raise OSError("Incomplete track")
+        os.replace(self.temp.name, self.path)
+        return self.path
+
+    def discard(self):
+        if self.temp:
+            self.temp.close()
+            Path(self.temp.name).unlink(missing_ok=True)
+
+
+class Preparation:
+    """One playlist search at a time. Reads use the existing read-ahead window."""
+    def __init__(self, store, computer, count):
+        self.store, self.computer, self.count = store, computer, count
+        self.current = None
+        self.clearing = None
+        self.start([], 0)
+
+    def cancel_stage(self):
+        if self.current and self.current.stage:
+            self.store.worker.submit(self.current.stage.discard)
+            self.current.stage = None
+
+    def start(self, paths, ident, remove=False):
+        self.cancel_stage()
+        self.ident, self.started = ident, time.time()
+        self.pending = collections.deque(enumerate(paths))
+        self.missing, self.ready, self.problem = [], 0, None
+        self.search = self.current = self.saving = None
+        self.state = "waiting"
+        self.tried = {}
+        self.blocked = self.offline_since = None
+        if remove:
+            self.clearing = self.store.worker.submit(self.store.clear)
+
+    def status(self):
+        return dict(Id=self.ident, Ready=self.ready, Missing=self.missing,
+                    State=self.problem or self.state)
+
+    def failed(self, token):
+        if self.search is token:
+            self.search = None
+            self.tried.setdefault(token.index, set()).add(token.server)
+
+    def found(self, token, file):
+        if self.search is token:
+            self.current = file
+            file.background = not file.blocks and not file.pending
+
+    def tick(self, ahead, now):
+        try:
+            if self.clearing:
+                self.state = "removing"
+                if not self.clearing.done():
+                    return
+                done, self.clearing = self.clearing, None
+                done.result()
+                self.state = "removed"
+            if not self.pending or self.problem:
+                return
+            # Wait out brief dropouts. With two libraries let the other one
+            # take a turn after 30 seconds, without calling the file missing.
+            roots = {pair[0]: root for pair, root in ahead.roots.items() if ahead.reachable(root[0])}
+            if self.search and not self.saving and self.search.server not in roots:
+                self.state = "offline"
+                if self.offline_since is None:
+                    self.offline_since = now
+                if not roots or now - self.offline_since < 30:
+                    return
+                self.cancel_stage()
+                self.search = self.current = None
+                self.pending.rotate(-1)
+            self.offline_since = None
+            if self.saving:
+                if not self.saving.done():
+                    return
+                self.current.source = self.saving.result()
+                self.current.stage = None
+                self.complete()
+            elif self.current:
+                file = self.current
+                if file not in ahead.files.values():
+                    self.cancel_stage()
+                    self.failed(self.search)
+                    self.current = None
+                elif file.loading:
+                    return
+                elif file.source:
+                    self.complete()
+                elif not file.stage:
+                    file.stage = Staging(self.store, file, self.started)
+                elif file.stage.flushed() and len(file.stage.present) == (file.size + 8191) // 8192:
+                    self.state = "saving"
+                    self.saving = self.store.worker.submit(file.stage.publish)
+                else:
+                    self.state = "fetching" if ahead.reachable(file.route) else "offline"
+                return
+            if self.search and not any(r[0] is None and r[3][1] is self.search for r in ahead.requests.values()):
+                self.search = None
+            if self.search or not self.pending:
+                return
+            if self.blocked == roots.keys():
+                return
+            self.blocked = None
+            for _ in range(len(self.pending)):
+                index, path = self.pending[0]
+                names = remote_names(path)
+                tried = self.tried.get(index, set())
+                if len(tried) >= self.count or not names:
+                    self.missing.append(index)
+                    self.pending.popleft()
+                    if not self.pending:
+                        self.state = "done"
+                    return
+                for server, (route, header, parent) in roots.items():
+                    if server in tried:
+                        continue
+                    token = Search(index, server, names)
+                    if ahead.lookup(route, header, parent, ahead.components(route, names), token, now):
+                        self.search = token
+                        self.state = "fetching"
+                    return
+                self.pending.rotate(-1)
+            self.blocked = set(roots)
+            self.state = "waiting" if len(roots) < self.count else "offline"
+        except OSError as exc:
+            self.cancel_stage()
+            self.problem = "full" if exc.errno == errno.ENOSPC else "error"
+
+    def complete(self):
+        self.pending.popleft()
+        self.ready += 1
+        self.current = self.saving = self.search = None
+        self.state = "fetching" if self.pending else "done"
+
+
+Search = collections.namedtuple("Search", "index server names")
+
+
 class ReadFile:
+    background = False
+    disk_key = loading = source = stage = None
+
     def __init__(self, route, header, attrs, now):
         self.route, self.header, self.attrs = route, header, attrs
         self.size = uint(attrs, 20)
@@ -1493,6 +1768,17 @@ class ReadFile:
         end = min(self.size, offset + count)
         if offset >= end:
             return
+        if self.source:
+            try:
+                with self.source.open("rb") as source:
+                    source.seek(offset)
+                    data = source.read(end - offset)
+                    if len(data) == end - offset:
+                        return data
+            except OSError:
+                pass
+            self.source = None  # Evicted or removed. Fall through to normal reads.
+            self.disk_key = None
         chunks = []
         while offset < end:
             index, start = divmod(offset, 8192)
@@ -1520,10 +1806,33 @@ class ReadAhead:
         self.serial = int.from_bytes(os.urandom(4), "big")
         self.reads = self.hits = self.cached = self.early = 0
         self.next_tick = 0
+        self.plan = None
+        self.drives = {}
+
+    def components(self, route, names):
+        drive, first = self.drives.get((route[3], route[2]), (None, None))
+        if drive == names[0] and first != drive and len(names) > 1:
+            return (first,) + names[1:] if first == drive[:1] else names[1:]
+        return names
+
+    def restore(self, file, names, recheck=False):
+        if not self.plan or not names:
+            return
+        computer = self.plan.computer(file.route)
+        if not computer:
+            return
+        key = hashlib.sha256(computer.encode() + b"\0" + "/".join(names).encode()
+                             + b"\0" + b"".join(identity(file.attrs))).hexdigest() + ".track"
+        if file.stage or (file.disk_key == key and (file.loading or (file.source and not recheck))):
+            return
+        file.source = None
+        file.disk_key = key
+        file.loading = self.plan.store.worker.submit(self.plan.store.load, key, file.size)
 
     def progress(self, track):
         file = self.files.get(self.tracks.get(track))
-        return file.cached / file.size if file else None
+        if file:
+            return 1.0 if file.source else file.cached / file.size
 
     def forget(self, key):
         file = self.files.pop(key, None)
@@ -1542,7 +1851,7 @@ class ReadAhead:
         for key in list(self.files):
             if key[0] == server:
                 self.forget(key)
-        for table in (self.roots, self.paths, self.ways, self.forwarded, self.tracks):
+        for table in (self.roots, self.paths, self.ways, self.forwarded, self.tracks, self.drives):
             for key in list(table):
                 if key[0] == server:
                     del table[key]
@@ -1550,27 +1859,27 @@ class ReadAhead:
 
     def location(self, frame, track, path):
         # Database paths are only NFS names. Never interpret them as local paths.
-        names = tuple(name for name in path.split("/") if name)
-        if (not path.startswith("/") or not 1 <= len(names) <= 64 or
-                any(n in (".", "..") or len(n.encode("utf-16-le")) > 510 for n in names)):
+        names = remote_names(path)
+        if not names:
             return
         pair = track[0], socket.inet_ntoa(frame[30:34])
         if len(self.paths) >= 128 and pair not in self.paths:
             del self.paths[next(iter(self.paths))]
         recent = self.paths.setdefault(pair, {})
-        if recent.get(names) == track:
+        if recent.get(names) == track and (track in self.tracks or any(
+                r[0] is None and r[3][1] == track for r in self.requests.values())):
             return
         recent[names] = track
         if len(recent) > 8:
             del recent[next(iter(recent))]
         if pair in self.roots:
             route, header, root = self.roots[pair]
-            self.lookup(route, header, root, names, track, time.monotonic())
+            self.lookup(route, header, root, self.components(route, names), track, time.monotonic())
 
     def lookup(self, route, header, parent, names, track, now):
         name = names[0].encode("utf-16-le")
         args = parent + struct.pack(">I", len(name)) + name + bytes(-len(name) % 4)
-        self.ask(None, route, header + args, (names[1:], track, header), now)
+        return self.ask(None, route, header + args, (names[1:], track, header), now)
 
     def ask(self, file, route, data, detail, now):
         if len(self.requests) >= 64 or not self.reachable(route):
@@ -1614,17 +1923,22 @@ class ReadAhead:
         if op == "lookup":
             pair = server, deck
             paths = self.paths.get(pair, {})
-            if any(names[0] == args for names in paths) and pair not in self.roots:
-                self.roots[pair] = route, header, handle
-                for names, track in paths.items():
-                    if names[0] == args:
-                        self.lookup(route, header, handle, names, track, now)
+            if pair not in self.roots:
+                for names, track in reversed(paths.items()):
+                    if re.fullmatch("[A-Za-z]:", names[0]) and len(names) > 1 and args in (names[0], names[0][:1], names[1]):
+                        self.drives[pair] = names[0], args
+                    elif names[0] != args:
+                        continue
+                    self.roots[pair] = route, header, handle
+                    self.lookup(route, header, handle, self.components(route, names), track, now)
+                    break
             args = self.ways.get(key, ()) + (args,)
         else:
             self.reads += 1
             offset, count = args
             if file and file.route[1] == route[1] and file.header == header:
                 file.last = now
+                file.background = False
                 file.route = route
                 block = offset // 8192
                 if block not in file.blocks and block < (file.size + 8191) // 8192:
@@ -1636,7 +1950,7 @@ class ReadAhead:
                 # Avoid uploading the same block twice. A retransmission or
                 # delayed prefetch always gives the original call a way through.
                 last = (min(offset + count, file.size) - 1) // 8192
-                if (not retry and len(self.waiting) < 128 and offset < file.size and
+                if (not retry and not file.stage and len(self.waiting) < 128 and offset < file.size and
                         all(i in file.pending or i in file.blocks for i in range(block, last + 1))):
                     self.waiting[caller] = file, route, frame, args, now
                     return
@@ -1660,16 +1974,29 @@ class ReadAhead:
             file, _, _, detail, sent, attempt = self.requests.pop(xid)
             if file is None:
                 names, track, header = detail
-                if not result or len(result) != 100:
+                planned = isinstance(track, Search)
+                if planned and self.plan.search is not track:
                     return
-                if names:
-                    self.lookup(route, header, result[:32], names, track, now)
-                elif uint(result, 32) == 1:
-                    key = server, result[:32]
-                    read = header[:16] + struct.pack(">I", 6) + header[20:]
-                    if self.open_file(key, route, read, result[32:], now):
-                        self.tracks[track] = key
-                        self.early += 1
+                if result and len(result) == 100:
+                    if names:
+                        self.lookup(route, header, result[:32], names, track, now)
+                        return
+                    if uint(result, 32) == 1:
+                        key = server, result[:32]
+                        read = header[:16] + struct.pack(">I", 6) + header[20:]
+                        file = self.open_file(key, route, read, result[32:], now)
+                        if file:
+                            if planned:
+                                self.restore(file, track.names, recheck=True)
+                                self.plan.found(track, file)
+                            else:
+                                self.tracks[track] = key
+                                self.early += 1
+                                paths = self.paths.get((server, deck), {})
+                                self.restore(file, next((n for n, t in paths.items() if t == track), None))
+                            return
+                if planned:
+                    self.plan.failed(track)
                 return
             key, block = detail
             file.pending.discard(block)
@@ -1721,7 +2048,7 @@ class ReadAhead:
                      or file.header != header):
             self.forget(key)
             file = None
-        if not 0 < uint(attrs, 20) <= self.CAPACITY:
+        if not uint(attrs, 20) or (uint(attrs, 20) > self.CAPACITY and not self.plan):
             return
         if file is None:
             if len(self.files) >= 128:
@@ -1738,6 +2065,13 @@ class ReadAhead:
                 or len(result) < 72 + length):
             return False
         block = offset // 8192
+        if file.stage:
+            file.stage.add(block, result[72:72 + length])
+            # A deck may start playing this track while it is being saved.
+            if file.background or file.size > self.CAPACITY:
+                return True
+        if file.size > self.CAPACITY:
+            return False
         if block not in file.blocks:
             while self.cached + length > self.CAPACITY:
                 others = [k for k, f in self.files.items() if f is not file]
@@ -1754,6 +2088,16 @@ class ReadAhead:
             return
         self.next_tick = now + 0.005
         self.fragments.expire(now)
+        if self.plan:
+            for file in list(self.files.values()):
+                if not file.loading or not file.loading.done():
+                    continue
+                done, file.loading = file.loading, None
+                try:
+                    file.source = done.result()
+                except OSError:
+                    continue  # Normal network reads remain available.
+            self.plan.tick(self, now)
         for caller, (file, route, frame, args, since) in list(self.waiting.items()):
             if self.answer(route, caller, file, args):
                 del self.waiting[caller]
@@ -1769,6 +2113,8 @@ class ReadAhead:
                 del self.requests[xid]
                 if file:
                     self.forget(detail[0])
+                elif isinstance(detail[1], Search):
+                    self.plan.failed(detail[1])
             else:
                 self.requests[xid] = file, route, frame, detail, now, attempt + 1
                 self.send(frame)
@@ -1781,17 +2127,23 @@ class ReadAhead:
                   for seen, p in players.players.values()
                   if now - seen <= DEVICE_TIMEOUT and p["Rekordbox"]}
         busy = collections.Counter(r[1][3] for r in self.requests.values())
-        wanted = [(k, f) for k, f in self.files.items() if f.cached < f.size
-                  and (now - f.last < 10 or k in loaded) and self.reachable(f.route)]
+        wanted = [(k, f) for k, f in self.files.items() if f.cached < f.size and not f.loading
+                  and not f.source and not f.stage and f.size <= self.CAPACITY
+                  and (k in loaded or (not f.background and now - f.last < 10)) and self.reachable(f.route)]
+        if self.plan and self.plan.current:
+            wanted.extend((k, f) for k, f in self.files.items() if f is self.plan.current
+                          and f.stage and len(f.stage.writes) < 64 and self.reachable(f.route)
+                          and (not wanted or k in loaded or not f.background))
         # Give each open file a turn before filling the rest of the window.
         while wanted:
             more = []
             for key, file in wanted:
                 server, handle = key
                 count = (file.size + 8191) // 8192
-                if busy[server] >= self.window.get(server, 4) or len(file.blocks) + len(file.pending) >= count:
+                have = file.stage.present if file.stage else file.blocks
+                if busy[server] >= self.window.get(server, 4) or len(have) + len(file.pending) >= count:
                     continue
-                while file.cursor in file.blocks or file.cursor in file.pending:
+                while file.cursor in have or file.cursor in file.pending:
                     file.cursor = (file.cursor + 1) % count
                 block = file.cursor
                 data = file.header + handle + struct.pack(">III", block * 8192, 8192, 0)
@@ -2058,6 +2410,9 @@ class DecksSide(Bridge):
             if self.record_to:
                 self.recorder = Recorder(self.record_to)
                 log(f"Recording deck traffic to {self.record_to}")
+            if self.ahead and tray and WINDOWS and tray.pipe is not None:
+                store = TrackStore(Path(os.environ["LOCALAPPDATA"]) / "ProLinkPreparedTracks")
+                self.ahead.plan = Preparation(store, lambda route: self.owners[route[1]][0].peer[0], len(self.links))
             reader = self.start_reader()
             self.check_dhcp()
             if self.stopping.is_set():
@@ -2073,6 +2428,9 @@ class DecksSide(Bridge):
                     reader.join()
             for link in self.links:
                 link.sock.close()
+            if self.ahead and self.ahead.plan:
+                self.ahead.plan.cancel_stage()
+                self.ahead.plan.store.worker.shutdown(wait=True)
             if self.recorder:
                 self.recorder.close()
 

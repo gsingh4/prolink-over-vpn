@@ -46,11 +46,19 @@ Both options are experimental, off by default, and tested with synthetic traffic
 py -3 -I prolink_bridge.py decks --to Booth --also Studio --read-ahead --interface "Ethernet"
 ```
 
+## Prepare
+
+![Windows Prepare tab](../docs/windows-prepare.png)
+
+[Prepare a playlist](../README.md#prepare-a-playlist) on the computer wired to the decks. This works with one or two libraries. M3U8 and M3U files can include drive paths, absolute Unix paths and file URLs. Split lists larger than 10,000 unique tracks or 9 MiB of encoded path data. Choose another playlist to retry missing tracks after correcting paths in rekordbox.
+
+The 20 GB cache is separate from the session's 512 MiB read-ahead buffer. The worker streams tracks to temporary files, keeps 512 MiB free on disk and publishes a file only once all blocks are written. Cache keys include the library's Tailscale address, path and NFS file metadata. Demo never copies or deletes audio.
+
 ## Set history
 
 In either role, open [**Set**](../docs/windows-set.png) for live players, tempo, and tracklists. The tray keeps listening with the panel closed. After 30 seconds of audible playback it records the track at its original start time. When no mixer has reported an on-air player in the past hour it uses playback instead. USB tracks and tracks whose metadata hasn't arrived may have placeholder names.
 
-Select a set to **Copy**, **Export** a timestamped UTF-8 text file, or **Delete** it after confirmation. A gap longer than an hour starts another set. The latest 5,000 entries stay in `%LOCALAPPDATA%\ProLinkTray\history.json` under the signed-in user. Demo uses sample entries in memory. Playlist preparation on disk and the Mac’s dropout simulation are separate features.
+Select a set to **Copy**, **Export** a timestamped UTF-8 text file, or **Delete** it after confirmation. A gap longer than an hour starts another set. The latest 5,000 entries stay in `%LOCALAPPDATA%\ProLinkTray\history.json` under the signed-in user. Demo uses sample entries in memory. The Mac’s dropout simulation remains a separate feature.
 
 ## Online on Tailscale
 
@@ -62,7 +70,7 @@ In **Runs rekordbox**, select the computer wired to the decks under **Computers*
 
 ### Connect from either computer
 
-1. Use the matching builds from `feature/windows-parity` and `feature/mac-connect`. On macOS, run `swift test --package-path app` and `bash app/build.sh` with Xcode installed. Replace the old app with `app/dist/ProLink Bridge.app` and enable **Connect without a password** or update the helper. On Windows, quit the tray and use **Run as administrator** so it can start the bridge unattended.
+1. Use the matching builds from `feature/windows-prepare` and `feature/mac-prepare`. On macOS, run `swift test --package-path app` and `bash app/build.sh` with Xcode installed. Replace the old app with `app/dist/ProLink Bridge.app` and enable **Connect without a password** or update the helper. On Windows, quit the tray and use **Run as administrator** so it can start the bridge unattended.
 2. In General, choose **Is wired to the decks** on the computer with Ethernet to the decks and **Runs rekordbox** on the other. Select the other computer by name on each side. **Any computer** has no destination to invite.
 3. On each computer, set **Allow starts from** to the other computer. This is off by default. Check it again after changing roles. Leave both apps open. Tailscale must allow TCP 47801 both ways and UDP 47800 from decks to library. One-way sharing may require starting both manually.
 4. Click **Connect** on either computer. The other app checks the approved Tailscale node and its current address, uses its own settings and connects only to the requester. A busy app keeps its current session.
@@ -79,13 +87,13 @@ In **Runs rekordbox**, select the computer wired to the decks under **Computers*
 
 Left-click the tray icon for **General**. Right-click for quick actions. Closing the window returns to the tray. Use **Copy address** to share this computer’s Tailscale address with the decks computer. General lists devices while their announcements are current. Speed combines incoming and outgoing frame bytes between samples. Transfer totals cover the lifetime of the worker, including reconnects.
 
-Use **Appearance** to cycle through System, Light and Dark. Appearance and notification changes save immediately. Demo keeps both in memory. **Ctrl+Tab** cycles through General, Set and Activity. **Ctrl+F** filters Activity. **Copy All** copies all retained entries, including local addresses and device names, regardless of the filter. Only the latest 300 entries are kept in memory.
+Use **Appearance** to cycle through System, Light and Dark. Appearance and notification changes save immediately. Demo keeps both in memory. **Ctrl+Tab** cycles through General, Set, Prepare and Activity. **Ctrl+F** filters Activity. **Copy All** copies all retained entries, including local addresses and device names, regardless of the filter. Only the latest 300 entries are kept in memory.
 
 ## How it works
 
 The .NET 10 WinForms tray and WPF settings window run as the signed-in user. A single session owns an elevated `pyw -3 -I prolink_bridge.py` launcher. The tray passes `rekordbox` (with `--from-computer <address>` for a named computer) or `decks --to <address>` with the selected port and optional `--dhcp auto`, followed by `--tray <session>`. Port discovery uses a separate unelevated `decks --ports-json` query. The build copies the Python file beside the executable, so rebuild after changing the bridge. Only run a trusted checkout and build. Before redistribution, install the worker and interpreter in administrator-protected paths and sign the distribution.
 
-The UI creates a current-user-only named pipe with a fresh random name. Python opens it for writing only and sends newline-delimited JSON logs, errors and snapshots. The pipe accepts no commands. Closing the reader signals cancellation or UI loss. The next heartbeat detects it, the polling loop returns and the adapter closes in finally. Startup operations and cleanup can take longer than a heartbeat. The UI waits for the launcher to exit before allowing another connection. A frozen external command can delay shutdown. There is no force-kill fallback.
+The UI creates a current-user-only named pipe with a fresh random name. Python sends newline-delimited JSON logs, errors and snapshots. Only the decks worker with read-ahead enabled processes playlist selection, close and cache removal commands from the tray. Imported paths are remote NFS names. They never select local files to open or remove. Closing the reader signals cancellation or UI loss. The next heartbeat detects it, the polling loop returns and the adapter closes in finally. Startup operations and cleanup can take longer than a heartbeat. The UI waits for the launcher to exit before allowing another connection. A frozen external command can delay shutdown. There is no force-kill fallback.
 
 ## Offline tests
 

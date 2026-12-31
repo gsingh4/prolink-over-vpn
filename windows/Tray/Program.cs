@@ -26,6 +26,7 @@ sealed class Tray : ApplicationContext
     readonly ToolStripMenuItem heading = new(), hint = new(), details = new(), action = new();
     readonly Queue<string> lines = new();
     readonly Controller controller;
+    readonly Preparation preparation = new();
     readonly RequestListener requests;
     readonly bool elevated;
     string? remoteNotice;
@@ -51,7 +52,7 @@ sealed class Tray : ApplicationContext
         elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         requests = new RequestListener(AcceptStart, message => { Log(message); ShowRemoteStatus(message); });
         prefix = demo ? "Demo · " : "";
-        controller = new(demo ? new Demo() : new PythonWorker(elevated));
+        controller = new(demo ? new Demo() : new PythonWorker(elevated, preparation));
         preferences = new(demo);
         history = demo ? SetHistory.Demo() : new(Path.Combine(Environment.GetFolderPath(
             Environment.SpecialFolder.LocalApplicationData), "ProLinkTray", "history.json"));
@@ -320,7 +321,7 @@ sealed class Tray : ApplicationContext
         if (quitting) return;
         if (Window == null)
         {
-            Window = new Dashboard(preferences, Toggle, lines, prefix, history);
+            Window = new Dashboard(preferences, Toggle, lines, prefix, history, preparation);
             Window.RefreshRequested += RefreshComputers;
             Window.RefreshRequested += RefreshPorts;
             Window.Configured += Configure;

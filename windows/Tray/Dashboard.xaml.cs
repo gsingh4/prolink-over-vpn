@@ -17,6 +17,7 @@ sealed class Preferences(bool demo)
 {
     readonly string? folder = demo ? null : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProLinkTray");
+    public bool IsDemo => demo;
     public bool Notify { get; private set; }
     public AppearanceMode Mode { get; private set; }
 
@@ -71,6 +72,7 @@ partial class Dashboard : Window
 {
     readonly Preferences preferences;
     readonly SetHistory history;
+    readonly Preparation preparation;
     int revision = -1;
     readonly Action toggle;
     readonly Queue<string> lines;
@@ -78,10 +80,11 @@ partial class Dashboard : Window
     string? address;
     Phase phase;
 
-    internal Dashboard(Preferences preferences, Action toggle, Queue<string> lines, string prefix, SetHistory history)
+    internal Dashboard(Preferences preferences, Action toggle, Queue<string> lines, string prefix, SetHistory history, Preparation preparation)
     {
         this.preferences = preferences;
         this.history = history;
+        this.preparation = preparation;
         this.toggle = toggle;
         this.lines = lines;
         title = prefix + "ProLink Bridge";
@@ -284,7 +287,7 @@ partial class Dashboard : Window
         Heading.Text = status.Heading;
         Hint.Text = status.Hint;
         Primary.Content = status.Action.Replace('&', '_');
-        Primary.IsDefault = phase is Phase.Idle or Phase.Failed;
+        Primary.IsDefault = General.IsVisible && phase is Phase.Idle or Phase.Failed;
         DrawSymbol();
     }
 
@@ -300,6 +303,7 @@ partial class Dashboard : Window
     internal void Sample(Update? update)
     {
         lastSample = update;
+        if (PreparePage.Visibility == Visibility.Visible) RefreshPreparation();
         if (SetPage.Visibility == Visibility.Visible) RefreshSet();
         address = update?.Address;
         CopyAddress.Visibility = address == null ? Visibility.Collapsed : Visibility.Visible;
@@ -333,8 +337,10 @@ partial class Dashboard : Window
 
     internal void SelectSet()
     {
+        Primary.IsDefault = false;
         Title = $"{title} — Set";
-        GeneralTab.Tag = ActivityTab.Tag = "";
+        GeneralTab.Tag = ActivityTab.Tag = PrepareTab.Tag = "";
+        PreparePage.Visibility = Visibility.Collapsed;
         SetTab.Tag = "active";
         General.Visibility = Activity.Visibility = Visibility.Collapsed;
         SetPage.Visibility = Visibility.Visible;
@@ -385,13 +391,14 @@ partial class Dashboard : Window
 
     internal void SelectPage(bool activity)
     {
-        SetTab.Tag = "";
-        SetPage.Visibility = Visibility.Collapsed;
+        PrepareTab.Tag = SetTab.Tag = "";
+        PreparePage.Visibility = SetPage.Visibility = Visibility.Collapsed;
         Title = $"{title} — {(activity ? "Activity" : "General")}";
         GeneralTab.Tag = activity ? "" : "active";
         ActivityTab.Tag = activity ? "active" : "";
         General.Visibility = activity ? Visibility.Collapsed : Visibility.Visible;
         Activity.Visibility = activity ? Visibility.Visible : Visibility.Collapsed;
+        Primary.IsDefault = !activity && phase is Phase.Idle or Phase.Failed;
         if (activity) RefreshLog();
     }
 
@@ -423,11 +430,100 @@ partial class Dashboard : Window
         if (e.Key == Key.Tab)
         {
             if (General.Visibility == Visibility.Visible) SelectSet();
-            else SelectPage(SetPage.Visibility == Visibility.Visible);
+            else if (SetPage.Visibility == Visibility.Visible) SelectPrepare();
+            else SelectPage(PreparePage.Visibility == Visibility.Visible);
             e.Handled = true;
         }
     }
 
+    void SelectPrepare()
+    {
+        Primary.IsDefault = false;
+        Title = $"{title} — Prepare";
+        GeneralTab.Tag = ActivityTab.Tag = SetTab.Tag = "";
+        PrepareTab.Tag = "active";
+        General.Visibility = Activity.Visibility = SetPage.Visibility = Visibility.Collapsed;
+        PreparePage.Visibility = Visibility.Visible;
+        RefreshPreparation();
+    }
+
+    void RefreshPreparation()
+    {
+        var choice = preferences.Connection;
+        var list = preparation.List;
+        var status = lastSample?.Preparation;
+        var current = status?.Id == preparation.Id ? status : null;
+        var count = list?.Tracks.Length ?? 0;
+        var missing = current?.Missing ?? [];
+        var ready = current?.Ready ?? 0;
+        bool selected = choice.Decks && list != null;
+        PlaylistActions.Visibility = Storage.Visibility = choice.Decks ? Visibility.Visible : Visibility.Collapsed;
+        PlaylistName.Visibility = ClosePlaylist.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        PlaylistName.Text = list?.Name ?? "";
+        PrepareHeading.Text = !selected ? "Prepare a playlist" : $"{ready} of {count} {(count == 1 ? "track" : "tracks")} ready";
+        PrepareHint.Text = !choice.Decks ? "Choose a playlist on the computer wired to the decks." :
+            !selected ? "Copy tracks here before a set so they load faster and can keep playing if the link drops. Export an M3U8 playlist from rekordbox and bring it to this computer." :
+            preferences.IsDemo && current == null ? "Demo only. Connect to a library outside Demo to copy tracks." :
+            !choice.ReadAhead ? "Turn on Load tracks ahead in General, then connect." :
+            lastSample?.Address == null ? "Connect to start." :
+            current?.State switch
+            {
+                "full" => "There isn’t enough space. Free up space and choose the playlist again.",
+                "error" => "Couldn’t save the tracks. Check storage and choose the playlist again.",
+                "done" => missing.Length > 0 ? "rekordbox couldn’t open the tracks listed below." : "All tracks are ready to load from this computer.",
+                "saving" => "Saving a track on this computer…",
+                "offline" => "Waiting for the library to reconnect.",
+                _ when lastSample.Peer == null => "Waiting for the other computer.",
+                "waiting" => lastSample.Links?.Length > 1 ? "Load a track from each library on a deck to search both." : "Load any track from rekordbox on a deck to start.",
+                "fetching" => "Stay connected. Tracks on the decks go first.",
+                _ => "Sending playlist…"
+            };
+        PrepareProgress.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        PrepareProgress.Maximum = Math.Max(count, 1);
+        PrepareProgress.Value = ready + missing.Length;
+        MissingGroup.Visibility = selected && missing.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (selected && missing.Length > 0)
+        {
+            var titles = missing.Where(i => i >= 0 && i < count).Select(i => list!.Tracks[i].Title).ToArray();
+            if (MissingTracks.ItemsSource is not string[] old || !old.SequenceEqual(titles)) MissingTracks.ItemsSource = titles;
+        }
+        RemoveTracks.IsEnabled = status != null && current?.State != "removing";
+        RemovalHint.Text = current?.State switch
+        {
+            "removing" => "Removing tracks…",
+            "removed" => "Prepared tracks removed.",
+            "error" when !selected => "Couldn’t remove all tracks. Try again.",
+            _ => status == null ? "Connect with Load tracks ahead on to remove tracks." : ""
+        };
+        RemovalHint.Visibility = RemovalHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    void ChooseList(object sender, RoutedEventArgs e)
+    {
+        var picker = new Microsoft.Win32.OpenFileDialog { Filter = "rekordbox playlist|*.m3u8;*.m3u" };
+        if (picker.ShowDialog(this) == true) ChangeList(picker.FileName);
+    }
+
+    void CloseList(object sender, RoutedEventArgs e) => ChangeList(null);
+
+    void ClearCache(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "Remove all prepared tracks from this computer? Originals stay on the rekordbox computer.",
+            "Remove prepared tracks", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+            ChangeList(null, true);
+    }
+
+    internal void ChangeList(string? path, bool remove = false)
+    {
+        try
+        {
+            preparation.Choose(path == null ? null : Playlist.Read(path), remove);
+            RefreshPreparation();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Prepare playlist"); }
+    }
+
+    void OpenPrepare(object sender, RoutedEventArgs e) => SelectPrepare();
     void OpenGeneral(object sender, RoutedEventArgs e) => SelectPage(false);
     void OpenSet(object sender, RoutedEventArgs e) => SelectSet();
     void OpenActivity(object sender, RoutedEventArgs e) => SelectPage(true);

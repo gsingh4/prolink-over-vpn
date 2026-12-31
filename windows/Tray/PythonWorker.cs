@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace ProLink;
 
-sealed class PythonWorker(bool elevated) : IWorker
+sealed class PythonWorker(bool elevated, Preparation preparation) : IWorker
 {
     const int NoReader = 125; // TrayChannel.NO_READER, before adapter setup
 
@@ -87,7 +87,7 @@ sealed class PythonWorker(bool elevated) : IWorker
                         message => report(new(Invitation: decks?.Second == null ? message : $"{address} · {message}")),
                         lifetime.Token, startLibrary: decks != null));
                 }
-            }, stop, wired: decks != null);
+            }, stop, wired: decks != null, plan: decks?.ReadAhead == true ? preparation : null);
         }
         finally
         {
@@ -96,10 +96,10 @@ sealed class PythonWorker(bool elevated) : IWorker
         }
     }
 
-    internal static async Task RunSession(Func<string, Process> launch, Action<Update> report, CancellationToken stop, bool wired = false)
+    internal static async Task RunSession(Func<string, Process> launch, Action<Update> report, CancellationToken stop, bool wired = false, Preparation? plan = null)
     {
         string session = Guid.NewGuid().ToString("N");
-        using var pipe = new NamedPipeServerStream("ProLink-" + session, PipeDirection.In, 1,
+        using var pipe = new NamedPipeServerStream("ProLink-" + session, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         // Cancel can race ShellExecute. Close the endpoint immediately but always
         // collect the launcher, even if the user accepts after clicking Cancel.
@@ -110,6 +110,8 @@ sealed class PythonWorker(bool elevated) : IWorker
         using (process)
         {
             Task exited = process.WaitForExitAsync();
+            using var writer = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            Task sending = Task.CompletedTask;
             try
             {
                 stop.ThrowIfCancellationRequested();
@@ -117,6 +119,7 @@ sealed class PythonWorker(bool elevated) : IWorker
                 if (await Task.WhenAny(opened, exited) == exited && !opened.IsCompleted)
                     throw new IOException("Python exited before startup. Check py -3 and the Python launcher.");
                 await opened;
+                if (plan != null) sending = plan.Send(pipe, writer.Token);
                 using var reader = new StreamReader(pipe);
                 while (await reader.ReadLineAsync(stop) is { } line)
                 {
@@ -128,7 +131,9 @@ sealed class PythonWorker(bool elevated) : IWorker
                 ex is IOException or OperationCanceledException or ObjectDisposedException) { }
             finally
             {
+                writer.Cancel();
                 pipe.Dispose();
+                await sending;
                 await exited;
             }
             if (stop.IsCancellationRequested && process.ExitCode is not (0 or NoReader))

@@ -77,9 +77,9 @@ Turning Tailscale off also stops anything else this Mac uses it for.
 
 ## 5. Prepare a playlist
 
-Skip this if rekordbox isn't on a Mac.
+Repeat with each computer as decks and as library. Include a Windows drive path, a macOS path and a non-ASCII filename.
 
-- [ ] Export a playlist of 5 to 10 tracks from rekordbox as M3U8, and send it to this Mac.
+- [ ] Export a playlist of 5 to 10 tracks from rekordbox as M3U8, and send it to the decks computer.
 - [ ] In the Prepare tab, click **Choose Playlist…** and pick it. Then load any track from
       rekordbox on a deck. The count goes up.
 - [ ] Play something meanwhile. It doesn't stutter.
@@ -114,8 +114,8 @@ Skip this if there's no second one.
 - [ ] The decks list both. Load a track from each, and play both.
 - [ ] The Set tab names both tracks correctly. Give it a few seconds: until it knows which
       computer a track is from, it says **Unknown track**.
-- [ ] If both are Macs, export a playlist from the second one as in part 5, and send it to
-      this Mac. Then move one of its tracks to another folder on the second computer.
+- [ ] Export a playlist from the second one as in part 5, and send it to
+      the decks computer. Then move one of its tracks to another folder on the second computer.
 - [ ] In the Prepare tab, click **Choose Playlist…** and pick it. It starts by itself,
       because you've loaded a track from each computer. If it asks for that anyway, do it
       again.
@@ -144,7 +144,7 @@ perl -e '$f = 220; $n = 44100 * 120; print "RIFF", pack("V", 36 + $n * 4), "WAVE
 ```
 
 - [ ] Add the file to rekordbox on both. On the first one, export a playlist with only
-      this track, and send it to this Mac.
+      this track, and send it to the decks computer.
 - [ ] Disconnect, and quit the bridge on the second computer. Connect with only the first
       one. In the Prepare tab, click **Choose Playlist…** and pick that playlist, then load
       any track from rekordbox on a deck. Wait until it says **1 of 1 track ready**.

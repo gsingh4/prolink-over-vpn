@@ -318,6 +318,10 @@ foreach (bool duringSetup in new[] { true, false })
 }
 Console.WriteLine("Decks setup cancellation, status and cleanup passed.");
 
+var playlist = Playlist.Parse("Night", "\uFEFF#EXTM3U\r\n#EXTINF:100,Title\r\nc:\\Music\\A.wav\r\nfile:///C:/Music/A.wav\n/Volumes/Music/B.mp3\nrelative.mp3");
+Check(playlist.Tracks is [{ Path: "/C:/Music/A.wav", Title: "Title" }, { Path: "/Volumes/Music/B.mp3", Title: "B" }, { Title: "relative" }]);
+var preparation = new Preparation();
+preparation.Choose(playlist);
 using (var dualStop = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
 {
     bool received = false;
@@ -326,12 +330,25 @@ using (var dualStop = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         if (update.Peer == null) return;
         Check(update.Links is [{ Up: true, Delay: 27 }, { Up: true }] && update.Links[1].Address == pair.Second);
         Check(update.Players is [{ Playing: true, Track: 33, Source: 17 }] && update.Reads == 0);
+        if (update.Preparation?.Id != preparation.Id) return;
+        Check(update.Preparation.State == "waiting");
+        if (preparation.Id == 1)
+        {
+            preparation.Choose(new("Large", Enumerable.Range(0, 4000).Select(i =>
+                new TrackEntry($"/Music/Track number {i}.wav", $"Track {i}")).ToArray()));
+            return;
+        }
+        if (preparation.Id == 2)
+        {
+            preparation.Choose(null);
+            return;
+        }
         received = true;
         dualStop.Cancel();
-    }, dualStop.Token, wired: true);
+    }, dualStop.Token, wired: true, plan: preparation);
     Check(received && File.Exists(marker));
     File.Delete(marker);
-    Console.WriteLine("Two-library Python snapshot, player and read-ahead counters passed.");
+    Console.WriteLine("Two-library snapshot, read-ahead, live playlist replacement and close passed.");
 }
 
 using var delayed = new CancellationTokenSource();
@@ -497,6 +514,28 @@ if (args.Contains("--ui"))
                 Console.WriteLine("Decks demo reached Linked with two libraries and a player.");
                 Check(panel.Tracklist.Text.Contains("04:47 Demo – Northbound"));
                 Check(panel.SetPicker.Items.Count == 1 && panel.SetActions.IsVisible);
+                Click(panel.PrepareTab);
+                panel.UpdateLayout();
+                Check(panel.PreparePage.IsVisible);
+                Check(panel.PlaylistActions.IsVisible);
+                Check(!panel.SetPage.IsVisible);
+                if (args.Contains("--render")) Render(panel, "prepare");
+                var listFile = Path.GetTempFileName();
+                try
+                {
+                    File.WriteAllText(listFile, "/Music/One.wav\n/Music/Two.wav\n/Music/Missing.wav");
+                    panel.ChangeList(listFile);
+                    panel.Sample(new Update(Address: "100.64.0.1", Peer: "100.64.0.2",
+                        Preparation: new(1, 1, [2], "fetching")));
+                    Check(panel.PrepareProgress.Value == 2 && panel.PrepareProgress.Maximum == 3);
+                    Check(panel.MissingTracks.Items.Count == 1 && (string)panel.MissingTracks.Items[0] == "Missing");
+                    Check(panel.RemoveTracks.IsEnabled);
+                    Click(panel.ClosePlaylist);
+                    Check(!panel.MissingGroup.IsVisible && !panel.PrepareProgress.IsVisible);
+                }
+                finally { File.Delete(listFile); }
+                Click(panel.GeneralTab);
+                Check(!panel.PreparePage.IsVisible);
                 items[11].PerformClick();
                 timer.Stop();
             }

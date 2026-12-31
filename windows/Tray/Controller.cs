@@ -9,7 +9,7 @@ record Update(string? Log = null, string? Error = null, string? Address = null,
     string? Peer = null, Device[]? Decks = null, Device[]? Local = null, string? Problem = null,
     long? Sent = null, long? Received = null, long? Speed = null, string? Invitation = null,
     string? Stage = null, string? Ethernet = null, bool? Serving = null, long? Delay = null,
-    LibraryLink[]? Links = null, Player[]? Players = null, long? Reads = null, long? Hits = null);
+    LibraryLink[]? Links = null, Player[]? Players = null, long? Reads = null, long? Hits = null, PreparationStatus? Preparation = null);
 
 record Status(Phase Phase, string Heading, string Hint, string Details = "")
 {
