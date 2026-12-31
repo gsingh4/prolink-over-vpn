@@ -34,6 +34,7 @@ sealed class Tray : ApplicationContext
     internal Dashboard? Window { get; private set; }
     readonly Preferences preferences;
     readonly SetHistory history;
+    readonly LinkHistory links = new();
     readonly ToolStripMenuItem playing = new("Now playing");
     readonly ToolStripMenuItem computers = new("&Computers");
     readonly System.Windows.Forms.Timer refresh = new() { Interval = 15000 };
@@ -95,7 +96,10 @@ sealed class Tray : ApplicationContext
         controller.Sampled += () =>
         {
             var sample = controller.Snapshot;
-            history.Update(sample, preferences.Connection.Decks, DateTimeOffset.UtcNow);
+            var now = DateTimeOffset.UtcNow;
+            if (demo && sample?.Peer != null && !links.Computers.Contains(sample.Peer)) links.SeedDemo(sample.Peer, now);
+            links.Update(sample, now);
+            history.Update(sample, preferences.Connection.Decks, now);
             var players = sample?.Players?.Select(p => p.Display).ToArray() ?? [];
             playing.Visible = players.Length > 0;
             if (!players.SequenceEqual(lastPlayers))
@@ -321,7 +325,7 @@ sealed class Tray : ApplicationContext
         if (quitting) return;
         if (Window == null)
         {
-            Window = new Dashboard(preferences, Toggle, lines, prefix, history, preparation);
+            Window = new Dashboard(preferences, Toggle, lines, prefix, history, preparation, links);
             Window.RefreshRequested += RefreshComputers;
             Window.RefreshRequested += RefreshPorts;
             Window.Configured += Configure;

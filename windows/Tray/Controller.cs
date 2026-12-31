@@ -3,13 +3,13 @@ namespace ProLink;
 enum Phase { Idle, Starting, Waiting, Connected, Linked, Reconnecting, Stopping, Failed }
 
 record DeckOptions(Guid? Port, bool AutoDhcp = false, string? Second = null, bool ReadAhead = false);
-record LibraryLink(string Address, bool Up, long? Delay = null, long Sent = 0, long Received = 0);
+record LibraryLink(string Address, bool Up, long? Delay = null, long Sent = 0, long Received = 0, long? Speed = null, double? Loss = null);
 record Device(string Name, string Address);
 record Update(string? Log = null, string? Error = null, string? Address = null,
     string? Peer = null, Device[]? Decks = null, Device[]? Local = null, string? Problem = null,
     long? Sent = null, long? Received = null, long? Speed = null, string? Invitation = null,
     string? Stage = null, string? Ethernet = null, bool? Serving = null, long? Delay = null,
-    LibraryLink[]? Links = null, Player[]? Players = null, long? Reads = null, long? Hits = null, PreparationStatus? Preparation = null);
+    LibraryLink[]? Links = null, Player[]? Players = null, long? Reads = null, long? Hits = null, PreparationStatus? Preparation = null, long? LinkSpeed = null, double? Loss = null);
 
 record Status(Phase Phase, string Heading, string Hint, string Details = "")
 {
@@ -173,7 +173,7 @@ sealed class Demo : IWorker
         string peer = target?.Address ?? "100.64.0.2";
         Update[] sequence = [new(Address: ip), new(Address: ip, Peer: peer, Problem: "Open rekordbox in EXPORT mode."),
             new(Address: ip, Peer: peer, Decks: [new("XDJ-XZ", "10.77.83.129")],
-                Local: [new("rekordbox", "10.77.83.183")], Speed: 166912, Sent: 3428352, Received: 1048576),
+                Local: [new("rekordbox", "10.77.83.183")], Speed: 166912, Loss: .002, Delay: 38, Sent: 3428352, Received: 1048576),
             new(Address: ip)];
         foreach (var update in sequence)
         {
@@ -182,7 +182,7 @@ sealed class Demo : IWorker
                 Players = [new(1, 17, 17, true, true, true, "After Hours", "Demo", 128, decks?.ReadAhead == true ? .74 : null)]
             };
             report(decks == null ? sample : sample with {
-                Links = decks.Second == null ? null : [new(peer, sample.Peer != null, 23), new(decks.Second, sample.Peer != null, 37)],
+                Links = decks.Second == null ? null : [new(peer, sample.Peer != null, 23, Speed: 145000, Loss: 0), new(decks.Second, sample.Peer != null, 37, Speed: 21912, Loss: .02)],
                 Ethernet = "Ethernet", Serving = decks.AutoDhcp, Delay = update.Peer == null ? null : 23
             });
             if (!incoming && target != null && update == sequence[0]) report(new(Invitation: PeerRequest.Accepted));

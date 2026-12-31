@@ -299,6 +299,46 @@ class DhcpClientTests(unittest.TestCase):
             dhcp_reply(LAPTOP, b"\x35\x01\x05")))
 
 
+class LinkMeterTests(unittest.TestCase):
+    def test_loss_requires_enough_complete_frames_and_credits_late_ones(self):
+        meter = pb.LinkMeter()
+        for i in range(98):
+            meter.received(i, 100, 0)
+        self.assertIsNone(meter.sample(1)[1])
+        meter.received(99, 100, 1)
+        self.assertIsNone(meter.sample(1)[1])
+        self.assertEqual(meter.sample(2)[1], .01)
+        meter.received(99, 100, 2)
+        self.assertEqual(meter.sample(3)[1], .01)
+        meter.received(98, 100, 3)
+        self.assertEqual(meter.sample(4), (2000, 0))
+        self.assertEqual(meter.sample(120), (0, 0))
+        self.assertEqual(meter.sample(121), (0, None))
+
+    def test_speed_uses_busy_direction_and_last_five_complete_seconds(self):
+        meter = pb.LinkMeter()
+        meter.sent(800, 1)
+        meter.received(1, 500, 1)
+        meter.received(2, 1000, 2)
+        self.assertEqual(meter.sample(2)[0], 160)
+        self.assertEqual(meter.sample(6)[0], 360)
+        self.assertEqual(meter.sample(7)[0], 200)
+        self.assertEqual(meter.sample(8)[0], 0)
+
+    def test_wrap_restart_and_short_window(self):
+        meter = pb.LinkMeter()
+        for i in range(100):
+            meter.received((i - 50) & 0xffffffff, 5, 1)
+        self.assertEqual(meter.sample(2)[1], 0)
+        meter.received(100, 5, 2)
+        self.assertGreater(meter.sample(3)[1], .3)
+        for i in range(101, 201):
+            meter.received(i, 5, 35)
+        self.assertEqual(meter.sample(36)[1], 0)
+        meter.received(12345678, 5, 37)
+        self.assertIsNone(meter.sample(38)[1])
+
+
 class TunnelTests(unittest.TestCase):
     def setUp(self):
         self.tailnet, pb.TAILNET = (pb.TAILNET,
@@ -320,6 +360,10 @@ class TunnelTests(unittest.TestCase):
         self.assertTrue(self.remote.up and self.decks.up)
         self.assertLess(self.decks.rtt, 1000)
         self.assertEqual(self.decks.peer_version, pb.VERSION)
+        self.remote.hello()
+        self.decks.poll()
+        self.remote.poll()
+        self.assertLess(self.remote.rtt, 1000)
 
     def test_old_copy_on_the_other_computer_is_reported(self):
         side = pb.DecksSide("unused")
@@ -534,7 +578,7 @@ class TrayTests(unittest.TestCase):
         sock = Mock()
         sock.getsockname.return_value = ("100.64.0.1", pb.PORT)
         bridge.tunnel = SimpleNamespace(sock=sock, up=True, peer=("100.64.0.2", 1),
-                                        sent=300, received=100)
+                                        sent=300, received=100, meter=pb.LinkMeter(), rtt=None)
         channel = pb.TrayChannel(None)
         channel.send = Mock()
         now = time.monotonic()
@@ -545,7 +589,7 @@ class TrayTests(unittest.TestCase):
         channel.send.assert_called_once_with(Address="100.64.0.1", Peer="100.64.0.2",
                                              Decks=[{"Name": "player", "Address": "deck-ip"}],
                                              Local=[{"Name": "local", "Address": "rb-ip"}],
-                                             Sent=300, Received=100, Problem=None)
+                                             Sent=300, Received=100, Problem=None, LinkSpeed=0, Loss=None)
         bridge.tunnel.received += 512
         bridge.devices[DECK] = bridge.devices[DECK]._replace(seen=now - pb.DEVICE_TIMEOUT - 1)
         channel.poll(bridge, now + 1)

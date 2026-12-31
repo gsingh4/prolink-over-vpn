@@ -18,6 +18,19 @@ sealed class Preferences(bool demo)
     readonly string? folder = demo ? null : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProLinkTray");
     public bool IsDemo => demo;
+    public bool ChartHidden { get; private set; }
+    public void SetChartHidden(bool hidden)
+    {
+        if (folder != null)
+        {
+            Directory.CreateDirectory(folder);
+            string path = Path.Combine(folder, "hide-networking");
+            if (hidden) File.WriteAllText(path, "");
+            else File.Delete(path);
+        }
+        ChartHidden = hidden;
+    }
+
     public bool Notify { get; private set; }
     public AppearanceMode Mode { get; private set; }
 
@@ -37,6 +50,7 @@ sealed class Preferences(bool demo)
     public void Load()
     {
         if (folder == null) return;
+        ChartHidden = File.Exists(Path.Combine(folder, "hide-networking"));
         Notify = File.Exists(Path.Combine(folder, "notify"));
         var path = Path.Combine(folder, "appearance");
         if (File.Exists(path) && Enum.TryParse<AppearanceMode>(File.ReadAllText(path), out var value)
@@ -73,6 +87,9 @@ partial class Dashboard : Window
     readonly Preferences preferences;
     readonly SetHistory history;
     readonly Preparation preparation;
+    readonly LinkHistory links;
+    string? chosenLink;
+    bool choosingLink;
     int revision = -1;
     readonly Action toggle;
     readonly Queue<string> lines;
@@ -80,11 +97,12 @@ partial class Dashboard : Window
     string? address;
     Phase phase;
 
-    internal Dashboard(Preferences preferences, Action toggle, Queue<string> lines, string prefix, SetHistory history, Preparation preparation)
+    internal Dashboard(Preferences preferences, Action toggle, Queue<string> lines, string prefix, SetHistory history, Preparation preparation, LinkHistory links)
     {
         this.preferences = preferences;
         this.history = history;
         this.preparation = preparation;
+        this.links = links;
         this.toggle = toggle;
         this.lines = lines;
         title = prefix + "ProLink Bridge";
@@ -170,6 +188,11 @@ partial class Dashboard : Window
         Paint("TrackFill", "#96969B", "#67676C");
         Paint("Blue", "#0075E8", "#1688FC");
         Paint("Green", "#29BD54", "#33D25F");
+        Paint("ChartGood", "#37816A", "#5FA088");
+        Paint("ChartFair", "#B98B3A", "#D3B16C");
+        Paint("ChartPoor", "#C64F4B", "#F47D77");
+        Paint("ChartDelay", "#377EB7", "#8FC1E3");
+        Chart.InvalidateVisual();
         Paint("Orange", "#E87B00", "#FF9F0A");
         Appearance.Content = preferences.Mode.ToString();
         DrawSymbol();
@@ -303,6 +326,7 @@ partial class Dashboard : Window
     internal void Sample(Update? update)
     {
         lastSample = update;
+        RefreshChart();
         if (PreparePage.Visibility == Visibility.Visible) RefreshPreparation();
         if (SetPage.Visibility == Visibility.Visible) RefreshSet();
         address = update?.Address;
@@ -313,7 +337,9 @@ partial class Dashboard : Window
             foreach (var link in update.Links)
             {
                 var library = hosts.Computers.FirstOrDefault(c => c.Address == link.Address)?.Name ?? link.Address;
-                rows.Add(new(library, !link.Up ? "Waiting…" : link.Delay == null ? "Connected" : $"Connected · {link.Delay} ms"));
+                string detail = link.Delay == null ? "Connected" : $"{link.Delay} ms";
+                if (link.Loss is double share) detail += $" · {LinkStep.Lost(share)}";
+                rows.Add(new(library, !link.Up ? "Waiting…" : detail));
             }
         }
         if (update?.Peer is string peer)
@@ -323,8 +349,13 @@ partial class Dashboard : Window
             var name = hosts.Computers.FirstOrDefault(c => c.Address == peer)?.Name;
             string role = preferences.Connection.Decks ? "rekordbox" : "Decks";
             if (update.Links == null) rows.Add(new(name == null ? role : $"{role} · {name}", peer));
-            if (update.Delay is long delay) rows.Add(new("Round trip", $"{delay} ms"));
-            if (update.Speed is long speed) rows.Add(new("Speed", Bytes(speed) + "/s"));
+            if (update.Links == null)
+            {
+                if (update.Delay is long delay) rows.Add(new("Delay", $"{delay} ms"));
+                rows.Add(new("Loss", update.Loss is double loss ? LinkStep.Lost(loss) : "Measuring…"));
+            }
+            if (update.LinkSpeed is long rate) rows.Add(new("Speed", LinkStep.Rate(rate)));
+            else if (update.Speed is long speed) rows.Add(new("Speed", Bytes(speed) + "/s"));
             if (update.Sent is long sent && update.Received is long received)
                 rows.Add(new("Transferred", $"{Bytes(sent)} sent  ·  {Bytes(received)} received"));
         }
@@ -333,6 +364,44 @@ partial class Dashboard : Window
             rows.Add(new("Ethernet", update.Serving == true ? $"{port} · DHCP running" : port));
         if (address != null) rows.Add(new("This computer on Tailscale", address));
         if (Facts.ItemsSource is not List<Fact> prior || !prior.SequenceEqual(rows)) Facts.ItemsSource = rows;
+    }
+
+    void ToggleChart(object sender, RoutedEventArgs e)
+    {
+        try { preferences.SetChartHidden(!preferences.ChartHidden); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not save chart preference"); }
+        RefreshChart();
+    }
+
+    void PickLink(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (choosingLink || LinkPicker.SelectedItem is not Choice<string> item) return;
+        chosenLink = item.Value;
+        RefreshChart();
+    }
+
+    void RefreshChart()
+    {
+        var computers = links.Computers;
+        Networking.Visibility = computers.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (computers.Length == 0) return;
+        bool open = !preferences.ChartHidden;
+        Chevron.Text = open ? "\uE70D" : "\uE76C";
+        Chart.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        LinkPicker.Visibility = open && computers.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (!open) return;
+        var ip = chosenLink != null && computers.Contains(chosenLink) ? chosenLink : computers[0];
+        if (computers.Length > 1)
+        {
+            var choices = computers.Select(address => new Choice<string>(
+                hosts.Computers.FirstOrDefault(c => c.Address == address)?.Name ?? address, address)).ToArray();
+            choosingLink = true;
+            if (LinkPicker.ItemsSource is not Choice<string>[] prior || !prior.SequenceEqual(choices))
+                LinkPicker.ItemsSource = choices;
+            LinkPicker.SelectedIndex = Array.IndexOf(computers, ip);
+            choosingLink = false;
+        }
+        Chart.Show(links.Steps(ip), links.LiveTime == null ? null : links.Latest(ip));
     }
 
     internal void SelectSet()

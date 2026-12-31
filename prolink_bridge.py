@@ -129,13 +129,19 @@ class TrayChannel:
             live = [link for link in links if link.up]
             tunnel = live[0] if live else links[0]
             status = {"Address": tunnel.sock.getsockname()[0]}
+            if len(links) == 1 and live:
+                status["LinkSpeed"], status["Loss"] = tunnel.meter.sample(now)
+                if tunnel.rtt is not None:
+                    status["Delay"] = tunnel.rtt
             if isinstance(bridge, DecksSide):
                 status.update(Ethernet=bridge.port_name, Serving=bridge.dhcp is not None)
                 if len(links) > 1:
-                    status["Links"] = [dict(Address=l.peer[0], Up=l.up, Delay=l.rtt if l.up else None,
-                                            Sent=l.sent, Received=l.received) for l in links]
-                elif live:
-                    status["Delay"] = tunnel.rtt
+                    status["Links"] = []
+                    for link in links:
+                        up = link.up
+                        speed, loss = link.meter.sample(now) if up else (None, None)
+                        status["Links"].append(dict(Address=link.peer[0], Up=up, Delay=link.rtt if up else None,
+                                                    Speed=speed, Loss=loss, Sent=link.sent, Received=link.received))
                 if bridge.ahead:
                     status.update(Reads=bridge.ahead.reads, Hits=bridge.ahead.hits)
                     if bridge.ahead.plan:
@@ -491,6 +497,83 @@ class DeckFilter:
 # Tunnel
 # --------------------------------------------------------------------------
 
+class LinkMeter:
+    """Matching the Mac meter, count complete incoming frames, not UDP fragments."""
+    def __init__(self):
+        # Second -> [sent bytes, received bytes, expected, arrived, highest id]
+        self.seconds = {}
+        self.highest = self.first = None
+        self.seen, self.old = set(), set()
+        self.lock = threading.Lock()
+
+    def _second(self, now):
+        second = int(now)
+        if second not in self.seconds:
+            while self.seconds and next(iter(self.seconds)) < second - 120:
+                del self.seconds[next(iter(self.seconds))]
+            self.seconds[second] = [0] * 5
+        return self.seconds[second]
+
+    @staticmethod
+    def distance(start, end):
+        return ((end - start + 0x80000000) & 0xffffffff) - 0x80000000
+
+    def sent(self, size, now):
+        with self.lock:
+            self._second(now)[0] += size
+
+    def received(self, number, size, now):
+        with self.lock:
+            row = self._second(now)
+            step = 1 if self.highest is None else self.distance(self.highest, number)
+            restart = abs(step) >= 1_000_000
+            if not restart and step <= 0:
+                if step <= -1000 or self.distance(self.first, number) < 0 or number in self.seen:
+                    self.old.add(number)
+                    if len(self.old) < 30:
+                        return
+                    restart = True
+            if restart:
+                for previous in self.seconds.values():
+                    previous[2] = previous[3] = 0
+                self.first = None
+                self.seen.clear()
+                step = 1
+            if step > 0:
+                if self.first is None:
+                    self.first = number
+                self.highest = number
+                self.old.clear()
+                row[2] += step
+                row[3] += 1
+                row[4] = number
+            else:
+                # Credit a late frame to the second in which its gap appeared.
+                for previous in reversed(self.seconds.values()):
+                    if 0 <= self.distance(number, previous[4]) < previous[2]:
+                        previous[3] += 1
+                        break
+            row[1] += size
+            self.seen.add(number)
+            if len(self.seen) > 2000:
+                self.seen = {n for n in self.seen if self.distance(n, self.highest) < 1000}
+
+    def sample(self, now):
+        with self.lock:
+            expected = arrived = speed = 0
+            for second, (sent, received, count, actual, _) in reversed(self.seconds.items()):
+                age = int(now) - second
+                if age <= 0:
+                    continue
+                if age <= 5:
+                    speed += max(sent, received)
+                if age > 120 or (age > 30 and expected >= 100):
+                    break
+                expected += count
+                arrived += actual
+            return speed // 5, (expected - arrived) / expected if expected >= 100 else None
+
+
 class Tunnel:
     """Ethernet frames in UDP datagrams between two Tailscale addresses.
 
@@ -521,6 +604,7 @@ class Tunnel:
         self.rtt = None
         self.peer_version = None
         self.sent = self.received = 0
+        self.meter = LinkMeter()
         self.partial = {}
         # Starts anywhere, so that the other side notices when this one starts
         # again.
@@ -552,6 +636,7 @@ class Tunnel:
         for index, chunk in enumerate(chunks):
             self._send(self.FRAME, index << 4 | len(chunks), number, chunk)
         self.sent += len(frame)
+        self.meter.sent(len(frame), time.monotonic())
 
     def hello(self):
         now = int(time.monotonic() * 1000) & 0xFFFFFFFF
@@ -568,6 +653,9 @@ class Tunnel:
         magic, kind, fragment, number = self.HEADER.unpack_from(data)
         if magic != self.MAGIC or not self._accept(sender, kind):
             return
+        if not self.up:
+            self.meter = LinkMeter()
+            self.rtt = None
         self.last_heard = time.monotonic()
         if kind == self.HELLO:
             self._send(self.HELLO_REPLY, 0, number, VERSION.encode())
@@ -580,6 +668,7 @@ class Tunnel:
             frame = self._reassemble(fragment, number, data[self.HEADER.size:])
             if frame:
                 self.received += len(frame)
+                self.meter.received(number, len(frame), self.last_heard)
                 self.on_frame(frame)
 
     def _accept(self, sender, kind):
@@ -2231,7 +2320,9 @@ class Bridge:
                 raise BridgeError(f"The network adapter stopped working: {self.failure}")
             if now >= next_hello:
                 for link in links:
-                    if link.caller:
+                    # Once a peer is admitted, the tray on the library side
+                    # can measure its own RTT with the same hello exchange.
+                    if link.caller or (tray and link.up):
                         link.hello()
                 next_hello = now + 1
             if len(links) == 1 and not self.ahead:

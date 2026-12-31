@@ -45,7 +45,7 @@ bridge.DecksSide.router_answers = lambda self: time.sleep(0.1) or True
 bridge.Tunnel = lambda bind, callback, peer=None, **kwargs: SimpleNamespace(
     sock=SimpleNamespace(getsockname=lambda: bind, close=lambda: None),
     up=bool(peer), peer=peer, peer_version=None, rtt=27, sent=20, received=42,
-    caller=bool(peer), hello=lambda: None, poll=lambda: time.sleep(0.05))
+    meter=bridge.LinkMeter(), caller=bool(peer), hello=lambda: None, poll=lambda: time.sleep(0.05))
 if "--also" in sys.argv:
     bridge.select = SimpleNamespace(select=lambda *args: ([], [], []))
     def simulate_player(self):

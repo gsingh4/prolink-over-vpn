@@ -36,6 +36,18 @@ Start the bridge in **Runs rekordbox** on each library computer. Use two differe
 
 The tray’s **Computers** menu can start the pair or either library individually. The individual shortcuts leave the saved pair intact. Choose **None** under **Second computer** to return to a single library by default.
 
+## Networking
+
+Once a computer connects, **General → Networking** shows its last five minutes. Click the arrow to collapse the chart. The tray remembers this choice and keeps collecting samples while the window is closed. Disconnect freezes the chart. Quit clears the history.
+
+![Networking with two libraries in the Windows demo](../docs/windows-networking.png)
+
+Choose a computer when both libraries have connected. Hover over a three-second interval to see its time, peak speed, highest round-trip delay and worst incoming frame loss. The solid line shows speed and the dashed blue line shows delay. A shaded gap means the connection dropped. Empty space before a connection or between sessions is left blank.
+
+The strip below the lines shows the worse of delay and loss. Green means up to 100 ms and 1% loss. Yellow means up to 200 ms and 3% loss. Red means higher values or a dropout. Low speed is normal when idle. These thresholds are estimates.
+
+Speed on the chart uses the busier direction each second, averaged over five complete seconds. Loss estimates use incoming frame numbers over 30 seconds, extending to two minutes when needed to see at least 100 frames. Until then the loss reading shows **Measuring…**.
+
 ## Load tracks ahead
 
 On the decks PC, turn on **Load tracks ahead** before connecting. The bridge uses the deck’s file requests and rekordbox metadata to fetch additional blocks into memory. The Set tab shows progress when a player can be matched to a file. General shows how many reads the bridge answered. The in-memory cache holds up to 512 MiB of track data per session and is discarded when the worker exits. Disconnect and turn the option off if playback or loading suffers.
@@ -85,7 +97,7 @@ In **Runs rekordbox**, select the computer wired to the decks under **Computers*
 4. **Linked** means the bridge recently heard both a deck and local rekordbox. Verify the decks can browse the library. If missing, check Activity, rekordbox firewall permissions and whether Windows has reserved UDP 50111 with `netsh int ipv4 show excludedportrange protocol=udp`.
 5. Choose **Disconnect** and wait for Disconnected. Check that the owned Python process exited and the temporary rule is gone with `Get-NetFirewallRule -DisplayName 'ProLink Bridge' -ErrorAction SilentlyContinue`. Reconnect to verify TAP can reopen. Quit while connected and repeat the cleanup checks. Relaunch and test declining UAC. Compare with [the batch launcher](../start-rekordbox-side.bat) sequentially.
 
-Left-click the tray icon for **General**. Right-click for quick actions. Closing the window returns to the tray. Use **Copy address** to share this computer’s Tailscale address with the decks computer. General lists devices while their announcements are current. Speed combines incoming and outgoing frame bytes between samples. Transfer totals cover the lifetime of the worker, including reconnects.
+Left-click the tray icon for **General**. Right-click for quick actions. Closing the window returns to the tray. Use **Copy address** to share this computer’s Tailscale address with the decks computer. General lists devices while their announcements are current. For two libraries the Speed row combines incoming and outgoing frame bytes across both connections. Use Networking for each computer’s speed. Transfer totals cover the lifetime of the worker, including reconnects.
 
 Use **Appearance** to cycle through System, Light and Dark. Appearance and notification changes save immediately. Demo keeps both in memory. **Ctrl+Tab** cycles through General, Set, Prepare and Activity. **Ctrl+F** filters Activity. **Copy All** copies all retained entries, including local addresses and device names, regardless of the filter. Only the latest 300 entries are kept in memory.
 

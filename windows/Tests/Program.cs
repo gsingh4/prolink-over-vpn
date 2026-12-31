@@ -240,6 +240,43 @@ Check(PythonWorker.Arguments("id", pc, new(null, false, pair.Second, true)).Sequ
     ["decks", "--to", pc.Address, "--also", "100.64.0.2", "--read-ahead", "--tray", "id"]));
 Console.WriteLine("Controller checks passed.");
 
+static void CheckLinkHistory()
+{
+    var history = new LinkHistory();
+    var start = DateTimeOffset.FromUnixTimeSeconds(3000);
+    Update One(long delay = 100, double loss = .01) => new(Address: "local", Peer: "one", Delay: delay, Loss: loss, LinkSpeed: 1000);
+    var down = new Update(Address: "local");
+    history.Update(down, start);
+    Check(history.Computers.Length == 0);
+    history.Update(One(), start);
+    Check(history.Latest("one").Quality == Health.Good);
+    history.Update(One(200, .03), start.AddSeconds(1));
+    Check(history.Latest("one").Quality == Health.Fair);
+    history.Update(One(201), start.AddSeconds(2));
+    Check(history.Steps("one")[^1] is { Delay: 201, Loss: .03, Quality: Health.Poor });
+    history.Update(One(30, .031), start.AddSeconds(3));
+    Check(history.Latest("one").Quality == Health.Poor);
+    history.Update(down, start.AddSeconds(4));
+    history.Update(One(), start.AddSeconds(5));
+    Check(history.Steps("one")[^1] is { Dropped: true, Delay: null, Loss: null, Speed: null });
+    history.Update(One(), start.AddSeconds(6));
+    Check(history.Steps("one")[^2]!.Details == "Connection dropped");
+    history.Update(null, start.AddSeconds(20));
+    Check(history.Steps("one")[^1]!.Quality == Health.Good);
+    history.Update(down, start.AddSeconds(30));
+    Check(history.Steps("one")[^1] == null && history.Steps("one")[^9]!.Quality == Health.Good);
+    for (int i = 31; i <= 400; i++) history.Update(One(), start.AddSeconds(i));
+    var steps = history.Steps("one");
+    Check(steps.Length == 100 && steps.All(s => s?.Quality == Health.Good));
+    history.Update(new(Address: "local", Links: [new("one", false), new("two", true, 40, Speed: 1200000, Loss: 0)]), start.AddSeconds(401));
+    Check(history.Computers.SequenceEqual(["one", "two"]));
+    Check(history.Latest("one").Dropped && history.Latest("two").Quality == Health.Good);
+    Check(history.Latest("two").Details.Contains("40 ms, no loss"));
+    Console.WriteLine("Link history thresholds, gaps, freeze, expiry and independent libraries passed.");
+}
+
+CheckLinkHistory();
+
 var savedPath = Path.Combine(Path.GetTempPath(), $"prolink-history-{Guid.NewGuid():N}.json");
 try
 {
@@ -504,7 +541,11 @@ if (args.Contains("--ui"))
             {
                 var panel = tray.Window!;
                 Check(panel.SecondPicker.SelectedIndex == 1 && panel.ReadAhead.IsChecked == true);
-                Check(panel.Facts.Items.Count == 9);
+                Check(panel.Facts.Items.Count == 8);
+                Check(panel.LinkPicker.IsVisible && panel.LinkPicker.Items.Count == 2);
+                panel.LinkPicker.SelectedIndex = 1;
+                Check(panel.LinkPicker.SelectedIndex == 1);
+                panel.LinkPicker.SelectedIndex = 0;
                 Check(panel.AutomaticDhcp.IsChecked == true);
                 if (args.Contains("--render")) Render(panel, "wired-link");
                 Click(panel.SetTab);
@@ -542,7 +583,18 @@ if (args.Contains("--ui"))
             if (heading.EndsWith("Linked") && !rendered)
             {
                 var panel = tray.Window!;
-                Check(panel.Facts.Items.Count == 6);
+                Check(panel.Facts.Items.Count == 8);
+                panel.UpdateLayout();
+                Check(panel.Chart.IsVisible && !panel.LinkPicker.IsVisible);
+                Click(panel.ToggleNetworking);
+                Check(!panel.Chart.IsVisible);
+                panel.Close();
+                items[6].PerformClick();
+                panel = tray.Window!;
+                panel.UpdateLayout();
+                Check(panel.Networking.IsVisible && !panel.Chart.IsVisible);
+                Click(panel.ToggleNetworking);
+                Check(panel.Chart.IsVisible);
                 Check(panel.Heading.Text == "Linked");
                 rendered = true;
                 if (args.Contains("--render"))
