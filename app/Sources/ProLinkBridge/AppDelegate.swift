@@ -6,6 +6,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let model: AppModel
+    private let requests = ConnectionRequests()
     private let menu = NSMenu()
     private var statusItem: NSStatusItem!
     private var changes: AnyCancellable?
@@ -25,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.refresh()
         // Keeps the computers in the menu up to date, also while it's open.
         let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
-            if self?.model.offersComputers == true { self?.model.refresh(retries: 0) }
+            self?.model.refresh(retries: 0)
         }
         timer.tolerance = 3
         RunLoop.main.add(timer, forMode: .common)
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) { model.refresh() }
 
     private func update() {
+        requests.update(model)
         let summary = model.summary
         statusItem.button?.image = LinkGlyph.image(summary.tone)
         statusItem.button?.appearsDisabled = summary.tone == .idle
@@ -133,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let ids = item.representedObject as? [String] { model.connect(to: ids) }
     }
 
-    @objc private func disconnect() { model.disconnect() }
+    @objc private func disconnect() { model.disconnect(); requests.update(model) }
 
     @objc private func openSettings() { settingsWindow.show() }
 
@@ -150,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
 
-    func applicationWillTerminate(_ notification: Notification) { model.disconnect() }
+    func applicationWillTerminate(_ notification: Notification) { model.disconnect(); requests.update(model) }
 
     /// Never visible, but it gives the settings window its usual shortcuts.
     private static func mainMenu(quit: Selector) -> NSMenu {

@@ -47,6 +47,22 @@ final class TunnelTests: LoopbackTestCase {
         XCTAssertEqual(decks.poll(), frame)
     }
 
+    func testPinnedListenerRejectsOtherComputersEvenAfterTimeout() throws {
+        let tunnel = try Tunnel(bind: loopback)
+        let source = decks.socket.local
+        let other = Endpoint(ip: IPv4("127.0.0.2")!, port: source.port)
+        tunnel.allowedPeer = source.ip
+        let hello: Bytes = [0x50, 0x42, 1, 0, 0, 0, 0, 1]
+        _ = tunnel.handle(hello, from: other)
+        XCTAssertNil(tunnel.peer)
+        _ = tunnel.handle(hello, from: source)
+        XCTAssertTrue(tunnel.isUp)
+        tunnel.clock = { ProcessInfo.processInfo.systemUptime + Tunnel.timeout + 1 }
+        _ = tunnel.handle(hello, from: other)
+        XCTAssertFalse(tunnel.isUp)
+        XCTAssertEqual(tunnel.peer, source)
+    }
+
     func testDatagramsFitTailscale() {
         XCTAssertLessThanOrEqual(Tunnel.chunk + Tunnel.headerSize + 28, 1280)
     }

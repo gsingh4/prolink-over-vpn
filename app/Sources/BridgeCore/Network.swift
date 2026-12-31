@@ -13,14 +13,18 @@ public struct Peer: Equatable, Identifiable, Hashable {
     public let name: String
     public let ip: String
     public let online: Bool
+    /// Stable Tailscale identity for authorizing a remote start.
+    public let nodeID: String?
     /// How Tailscale reaches it, or nil if it hasn't lately.
     public let route: Route?
 
-    public init(id: String, name: String, ip: String, online: Bool, route: Route? = nil) {
+    public init(id: String, name: String, ip: String, online: Bool, route: Route? = nil,
+                nodeID: String? = nil) {
         self.id = id
         self.name = name
         self.ip = ip
         self.online = online
+        self.nodeID = nodeID
         self.route = route
     }
 }
@@ -31,9 +35,15 @@ public struct Tailscale: Equatable {
     public let isRunning: Bool
     /// Computers that could run the bridge, online ones first.
     public let peers: [Peer]
+    public var localIP: String? = nil
 
     static let programs = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale",
                            "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+
+    public static func isAddress(_ ip: String) -> Bool {
+        guard let address = IPv4(ip) else { return false }
+        return Tunnel.tailnet.contains(address)
+    }
 
     /// Nil if Tailscale isn't installed or doesn't answer.
     public static func current() -> Tailscale? {
@@ -51,6 +61,7 @@ public struct Tailscale: Equatable {
     static func parse(_ data: Data) -> Tailscale? {
         struct Status: Decodable {
             struct Node: Decodable {
+                let ID: String?
                 let DNSName: String?
                 let HostName: String?
                 let OS: String?
@@ -60,6 +71,7 @@ public struct Tailscale: Equatable {
                 let CurAddr: String?
             }
             let BackendState: String?
+            let TailscaleIPs: [String]?
             let Peer: [String: Node]?
         }
         guard let status = try? JSONDecoder().decode(Status.self, from: data) else { return nil }
@@ -67,12 +79,18 @@ public struct Tailscale: Equatable {
             guard ["macOS", "windows"].contains(node.OS ?? ""),
                   let ip = node.TailscaleIPs?.first(where: { !$0.contains(":") }) else { return nil }
             let id = node.DNSName.flatMap { $0.isEmpty ? nil : $0 } ?? node.HostName ?? ip
+            let nodeID = node.ID?.isEmpty == false ? node.ID : nil
             return Peer(id: id, name: id.split(separator: ".").first.map(String.init) ?? id,
                         ip: ip, online: node.Online ?? false,
-                        route: node.Active == true ? (node.CurAddr ?? "").isEmpty ? .relayed : .direct : nil)
+                        route: node.Active == true ? (node.CurAddr ?? "").isEmpty ? .relayed : .direct : nil,
+                        nodeID: nodeID)
         }
         .sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) }
-        return Tailscale(isRunning: status.BackendState == "Running", peers: peers)
+        let local = status.TailscaleIPs?.first { ip in
+            guard let address = IPv4(ip) else { return false }
+            return Tunnel.tailnet.contains(address)
+        }
+        return Tailscale(isRunning: status.BackendState == "Running", peers: peers, localIP: local)
     }
 
     /// How Tailscale reaches the computer with this address.

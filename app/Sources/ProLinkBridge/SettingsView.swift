@@ -22,10 +22,21 @@ struct GeneralSettings: View {
             }
 
             Section {
-                Picker("This Mac", selection: $model.role) {
+                Picker("This computer", selection: $model.role) {
                     if model.role == nil { Text("Choose…").tag(Role?.none) }
                     Text("Is wired to the decks").tag(Role?.some(.decks))
                     Text("Runs rekordbox").tag(Role?.some(.rekordbox))
+                }
+                if model.role == .rekordbox {
+                    Picker("Decks computer", selection: $model.deckID) {
+                        Text("Any computer").tag(String?.none)
+                        ForEach(model.peers.filter { $0.nodeID != nil && $0.online }) { peer in
+                            Text(peer.label).tag(peer.nodeID)
+                        }
+                        if model.deckID != nil && model.deck == nil {
+                            Text("Computer unavailable").tag(model.deckID)
+                        }
+                    }
                 }
                 if model.role == .decks {
                     Picker("rekordbox computer", selection: $model.peerID) {
@@ -55,11 +66,43 @@ struct GeneralSettings: View {
                     }
                 }
             } footer: {
+                if let notice = model.invitationNotice, model.phase.isActive, model.status?.up != true {
+                    Text(notice).foregroundStyle(.secondary)
+                }
                 if model.tailscaleIsOff {
                     Text("Tailscale is off. Open it and connect.").foregroundStyle(.secondary)
                 }
             }
 
+            if model.role != nil {
+                Section {
+                    Picker("Allow starts from", selection: $model.permittedNode) {
+                        Text("Off").tag(String?.none)
+                        ForEach(model.peers.filter { $0.nodeID != nil }) { pc in
+                            Text("\(pc.name) · \(pc.ip)").tag(pc.nodeID)
+                        }
+                        if let id = model.permittedNode, !model.peers.contains(where: { $0.nodeID == id }) {
+                            Text("Computer unavailable").tag(String?.some(id))
+                        }
+                    }
+                    .disabled(model.phase.isActive)
+                } footer: {
+                    if model.permittedNode != nil {
+                        if let error = model.requestError {
+                            Text(error)
+                        } else if model.helperState == .outdated {
+                            Button("Update helper for remote starts") { model.setHelper(installed: true) }
+                                .disabled(model.phase.isActive || model.isChangingHelper)
+                        } else if model.helperState == .missing {
+                            Text("Turn on Connect without a password to allow remote starts.")
+                        } else if model.requestingPC == nil || model.localIP == nil {
+                            Text("Waiting for both computers to be online on Tailscale.")
+                        } else {
+                            Text("The selected computer can start this role while the app is open.")
+                        }
+                    }
+                }
+            }
             if model.role == .decks {
                 Section {
                     Toggle(isOn: $model.readsAhead) {

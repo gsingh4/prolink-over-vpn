@@ -36,6 +36,27 @@ final class AppModel: ObservableObject {
     @Published private(set) var peers: [Peer] = []
     @Published private(set) var ports: [EthernetPort] = []
     @Published private(set) var tailscaleIsOff = false
+    @Published private(set) var localIP: String?
+    @Published var allowedPC: String? {
+        didSet { defaults.set(allowedPC, forKey: "allowedPC") }
+    }
+    @Published var allowedDeck: String? {
+        didSet { defaults.set(allowedDeck, forKey: "allowedDeck") }
+    }
+    @Published var deckID: String? {
+        didSet { defaults.set(deckID, forKey: "deckID") }
+    }
+    var deck: Peer? { deckID.flatMap { id in peers.first { $0.nodeID == id && $0.online } } }
+    var permittedNode: String? {
+        get { role == .decks ? allowedPC : allowedDeck }
+        set {
+            if role == .decks { allowedPC = newValue } else { allowedDeck = newValue }
+        }
+    }
+    @Published var requestError: String?
+    @Published var invitationNotice: String?
+    private(set) var sessionID = UUID()
+    private(set) var requestOwner: UUID?
     @Published private(set) var loginItemError: String?
 
     init(bridge: Bridge, defaults: UserDefaults = .standard, peers: [Peer] = [], ports: [EthernetPort] = [],
@@ -43,6 +64,9 @@ final class AppModel: ObservableObject {
         self.bridge = bridge
         self.history = history
         self.defaults = defaults
+        deckID = defaults.string(forKey: "deckID")
+        allowedDeck = defaults.string(forKey: "allowedDeck")
+        allowedPC = defaults.string(forKey: "allowedPC")
         readsAhead = defaults.bool(forKey: "readsAhead")
         hiddenPeerIDs = Set(defaults.stringArray(forKey: "hiddenPeerIDs") ?? [])
         self.peers = peers
@@ -63,6 +87,30 @@ final class AppModel: ObservableObject {
 
     var peer: Peer? { peers.first { $0.id == peerID } }
     var otherPeer: Peer? { peers.first { $0.id == otherPeerID } }
+
+    /// Resolve explicit permission against the current Tailscale inventory.
+    /// Never authorize by a saved display name or a remembered offline IP.
+    var requestingPC: Peer? {
+        guard role != nil, !tailscaleIsOff, let permittedNode, !permittedNode.isEmpty else { return nil }
+        return peers.first { $0.nodeID == permittedNode && $0.online }
+    }
+
+    func acceptRequest(from ip: String, owner: UUID) -> Bool {
+        guard let pc = requestingPC, pc.ip == ip, !phase.isActive, !isChangingHelper,
+              let role else { return false }
+        let requested = role == .decks ? settings(pc, nil) : BridgeSettings(role: .rekordbox, allowedPeerIP: ip)
+        guard let connection = requested else { return false }
+        findHelper()
+        guard helperState == .ready else { return false }
+        picked = pc
+        start(connection, owner: owner)
+        return phase.isActive
+    }
+
+    func stopRequest(_ owner: UUID) {
+        guard requestOwner == owner else { return }
+        disconnect()
+    }
 
     /// Whether the menu offers computers to connect to. Not during a connection, because switching would stop the music.
     var offersComputers: Bool { role == .decks && !phase.isActive }
@@ -99,7 +147,9 @@ final class AppModel: ObservableObject {
     private func settings(_ peer: Peer?, _ otherPeer: Peer?) -> BridgeSettings? {
         switch role {
         case .none: return nil
-        case .rekordbox: return BridgeSettings(role: .rekordbox)
+        case .rekordbox:
+            if deckID != nil && deck == nil { return nil }
+            return BridgeSettings(role: .rekordbox, allowedPeerIP: deck?.ip)
         case .decks:
             guard let peer else { return nil }
             let names = Dictionary([peer, otherPeer].compactMap { $0 }.map { ($0.ip, $0.name) }) { name, _ in name }
@@ -156,7 +206,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Whether the choices would start the bridge differently. A computer's new name doesn't.
-    var needsReconnect: Bool { bridge.settings.map { $0.arguments() != settingsWithPicked?.arguments() } ?? false }
+    var needsReconnect: Bool { requestOwner == nil && (bridge.settings.map { $0.arguments() != settingsWithPicked?.arguments() } ?? false) }
 
     /// Changes how the bridge starts. Nil in the gallery.
     var launcher: HelperInstaller? { didSet { findHelper() } }
@@ -216,12 +266,17 @@ final class AppModel: ObservableObject {
         connect()
     }
 
-    private func start(_ settings: BridgeSettings) {
+    private func start(_ settings: BridgeSettings, owner: UUID? = nil) {
+        sessionID = UUID()
+        invitationNotice = nil
+        requestOwner = owner
         history.start()
-        bridge.connect(settings)
+        bridge.connect(settings, requireHelper: owner != nil)
     }
 
     func disconnect() {
+        requestOwner = nil
+        invitationNotice = nil
         bridge.disconnect()
         history.save()
     }
@@ -242,6 +297,7 @@ final class AppModel: ObservableObject {
 
     func update(_ tailscale: Tailscale?, ports: [EthernetPort]) {
         tailscaleIsOff = tailscale?.isRunning != true
+        localIP = tailscale?.localIP
         self.ports = ports
         guard let tailscale, tailscale.isRunning || !tailscale.peers.isEmpty else { return }
         var found = tailscale.peers

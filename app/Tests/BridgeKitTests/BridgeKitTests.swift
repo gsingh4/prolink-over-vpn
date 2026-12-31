@@ -84,7 +84,9 @@ final class SummaryTests: XCTestCase {
             .init(path: "/Volumes/SSD/B.wav", name: "B"), .init(path: "/Music/C D.aiff", name: "C D"),
             .init(path: "E.mp3", name: "E"), // It'll show up as not found.
         ])
-        for text in ["", "#EXTM3U\n", "C:\\Music\\A.mp3"] { XCTAssertThrowsError(try Playlist.tracks(in: text)) }
+        XCTAssertEqual(try Playlist.tracks(in: "c:\\Music\\A.mp3\r\nfile:///C:/Music/A.mp3\nD:/Music/B.wav"),
+                       [.init(path: "/C:/Music/A.mp3", name: "A"), .init(path: "/D:/Music/B.wav", name: "B")])
+        for text in ["", "#EXTM3U\n", "relative.mp3"] { XCTAssertThrowsError(try Playlist.tracks(in: text)) }
     }
 
     func testPreparationInWords() {
@@ -103,10 +105,10 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(half.title, "1 of 4 tracks ready")
         XCTAssertEqual(half.progress, 0.5)
         XCTAssertNil(summary(.init(total: 4, ready: 1), up: false).progress)
-        XCTAssertEqual(summary(.init(total: 4, ready: 4)).detail, "They load from this Mac now.")
+        XCTAssertEqual(summary(.init(total: 4, ready: 4)).detail, "They load from this computer now.")
         XCTAssertEqual(summary(.init(total: 4, ready: 3, missing: ["/2"])).detail, "rekordbox couldn't open the rest.")
         XCTAssertTrue(summary(.init(total: 4, ready: 3, isFull: true)).detail.hasPrefix("There isn't room"))
-        XCTAssertTrue(summary(.init(total: 4, ready: 3, hasDiskError: true)).detail.hasPrefix("This Mac couldn't save"))
+        XCTAssertTrue(summary(.init(total: 4, ready: 3, hasDiskError: true)).detail.hasPrefix("This computer couldn't save"))
     }
 
     func testDropoutInWords() {
@@ -693,6 +695,21 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(try run(requirement.trimmingCharacters(in: .whitespacesAndNewlines)).contains("usage: prolink-bridge"))
         XCTAssertThrowsError(try run("cdhash H\"\(String(repeating: "0", count: 40))\""))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+    }
+
+    func testRemoteRequestNeverFallsBackToPassword() {
+        let bridge = Bridge { _, _ in XCTFail("A remote request opened a password prompt") }
+        bridge.connect(BridgeSettings(role: .decks, peerIP: "100.64.0.1"), requireHelper: true)
+        guard case .failed = bridge.phase else { return XCTFail("Missing helper was accepted") }
+        XCTAssertNil(bridge.settings)
+    }
+
+    func testRemoteRequestWithUnresponsiveHelper() {
+        let slow = SlowHelper(delay: nil)
+        let bridge = Bridge(helper: slow.connect, helperTimeout: 0.1) { _, _ in XCTFail("password prompt") }
+        bridge.connect(BridgeSettings(role: .decks, peerIP: "100.64.0.1"), requireHelper: true)
+        wait(bridge) { !$0.isActive }
+        guard case .failed = bridge.phase else { return XCTFail("Expected helper failure") }
     }
 
     func testAsksForAPasswordIfTheHelperIsGone() {

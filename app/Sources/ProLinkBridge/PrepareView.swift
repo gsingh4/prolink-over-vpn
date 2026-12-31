@@ -4,7 +4,7 @@ import BridgeKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Fetches a playlist to this Mac before a set.
+/// Fetches a playlist to this computer before a set.
 struct PrepareView: View {
     @ObservedObject var model: AppModel
     @State private var isRemoving = false
@@ -13,7 +13,7 @@ struct PrepareView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.medium) {
             if model.shownSettings?.role == .rekordbox {
-                note("Prepare a playlist on the Mac that's wired to the decks.")
+                note("Prepare a playlist on the computer that's wired to the decks.")
             } else if let playlist = model.bridge.playlist {
                 let summary = PreparationSummary(playlist, readsAhead: model.preparesTracks, status: model.status)
                 VStack(alignment: .leading, spacing: Space.tight) {
@@ -36,8 +36,8 @@ struct PrepareView: View {
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Space.small))
                 }
             } else {
-                note("Copy a playlist's tracks to this Mac before a set. They load faster, and can keep playing if the "
-                    + "connection drops.\n\nIn rekordbox, export the playlist as an M3U8 file and send it to this Mac.")
+                note("Copy a playlist's tracks to this computer before a set. They load faster, and can keep playing if the "
+                    + "connection drops.\n\nIn rekordbox, export the playlist as an M3U8 file and send it to this computer.")
             }
             if model.shownSettings?.role != .rekordbox {
                 HStack {
@@ -47,7 +47,7 @@ struct PrepareView: View {
                     if model.bridge.playlist != nil { Button("Close Playlist") { model.bridge.prepare(nil) } }
                     Button("Choose Playlist…", action: choose)
                 }
-                .confirmationDialog("Remove all prepared tracks from this Mac?", isPresented: $isRemoving) {
+                .confirmationDialog("Remove all prepared tracks from this computer?", isPresented: $isRemoving) {
                     Button("Remove", role: .destructive) { model.bridge.removePreparedTracks() }
                 } message: { Text("The originals stay on the rekordbox computer.") }
             }

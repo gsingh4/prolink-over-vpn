@@ -76,7 +76,7 @@ do {
         if case .decks(let decks) = options.action {
             side = DecksSide(decks, feed: feed)
         } else {
-            side = RekordboxSide(feed: feed)
+            side = RekordboxSide(feed: feed, allowedPeer: options.allowedPeer)
         }
         signals = stopCleanly(side.stop)
         Thread.detachNewThread {
