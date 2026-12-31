@@ -29,7 +29,7 @@ public final class LinkHistory: ObservableObject {
     /// Seconds in one step of the chart. The bridge reports about once a second, so shorter ones could be empty.
     static let step: TimeInterval = 3
 
-    /// The worst of a stretch of time, and its top speed.
+    /// The worst of a stretch of time, and its top speed. Only a dropout, if there was one.
     public struct Step: Equatable {
         public let time: Date
         public private(set) var isDropped: Bool
@@ -45,6 +45,7 @@ public final class LinkHistory: ObservableObject {
 
         mutating func add(_ other: Step) {
             isDropped = isDropped || other.isDropped
+            guard !isDropped else { return (speed, delay, loss) = (nil, nil, nil) }
             speed = [speed, other.speed].compactMap { $0 }.max()
             delay = [delay, other.delay].compactMap { $0 }.max()
             loss = [loss, other.loss].compactMap { $0 }.max()

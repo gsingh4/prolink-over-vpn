@@ -53,6 +53,20 @@ final class LinkHistoryTests: XCTestCase {
         XCTAssertEqual(history.latest(of: "1")?.isDropped, true)
     }
 
+    /// Or the lines would go on through the dropout.
+    func testStepWithADropoutHasNoValues() {
+        for links in [[up(), down], [down, up()]] {
+            report(up(), seconds: 3)
+            links.forEach { report($0) }
+            let step = steps().last!!
+            XCTAssertTrue(step.isDropped)
+            XCTAssertNil(step.speed)
+            XCTAssertNil(step.delay)
+            XCTAssertNil(step.loss)
+            now += 1
+        }
+    }
+
     /// Waiting for a new connection isn't a dropout, but what came before stays.
     func testReconnecting() {
         report(up(), seconds: 30)
