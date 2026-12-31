@@ -48,11 +48,12 @@ public struct Options: Equatable {
 
     public var action: Action
     public var statusSocket: String?
+    public private(set) var allowedPeer: IPv4?
 
     public static let usage = """
     Use rekordbox on a remote computer with your decks, over Tailscale.
 
-    usage: prolink-bridge rekordbox
+    usage: prolink-bridge rekordbox [--from-computer IP]
            prolink-bridge decks --to NAME [--also NAME] [--interface enN] [--dhcp [on|auto]]
                                 [--record FILE] [--read-ahead]
            prolink-bridge rehearse
@@ -88,6 +89,7 @@ public struct Options: Equatable {
         let command = rest.popFirst()
         let allowed: Set<String> = command == "decks"
             ? ["--to", "--also", "--interface", "--dhcp", "--record", "--read-ahead", "--status-socket"]
+            : command == "rekordbox" ? ["--from-computer", "--status-socket"]
             : ["serve", "install-helper"].contains(command) ? ["--user", "--app"] : ["--status-socket"]
         while let option = rest.popFirst() {
             if option == "--help" || option == "-h" {
@@ -113,6 +115,12 @@ public struct Options: Equatable {
         case "rehearse":
             action = .rehearse
         case "rekordbox":
+            if let text = values["--from-computer"] {
+                guard let ip = IPv4(text), Tunnel.tailnet.contains(ip) else {
+                    throw BridgeError("--from-computer needs a Tailscale IPv4 address.")
+                }
+                allowedPeer = ip
+            }
             action = .rekordbox
         case "decks":
             guard let peer = values["--to"] else { throw BridgeError("decks needs --to NAME.") }

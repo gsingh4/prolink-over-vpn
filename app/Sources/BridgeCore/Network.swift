@@ -13,18 +13,18 @@ public struct Peer: Equatable, Identifiable, Hashable {
     public let name: String
     public let ip: String
     public let online: Bool
-    /// Stable node identity, only for PCs that can initiate from the Windows tray.
-    public let windowsNodeID: String?
+    /// Stable Tailscale identity for authorizing a remote start.
+    public let nodeID: String?
     /// How Tailscale reaches it, or nil if it hasn't lately.
     public let route: Route?
 
     public init(id: String, name: String, ip: String, online: Bool, route: Route? = nil,
-                windowsNodeID: String? = nil) {
+                nodeID: String? = nil) {
         self.id = id
         self.name = name
         self.ip = ip
         self.online = online
-        self.windowsNodeID = windowsNodeID
+        self.nodeID = nodeID
         self.route = route
     }
 }
@@ -39,6 +39,11 @@ public struct Tailscale: Equatable {
 
     static let programs = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale",
                            "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+
+    public static func isAddress(_ ip: String) -> Bool {
+        guard let address = IPv4(ip) else { return false }
+        return Tunnel.tailnet.contains(address)
+    }
 
     /// Nil if Tailscale isn't installed or doesn't answer.
     public static func current() -> Tailscale? {
@@ -74,11 +79,11 @@ public struct Tailscale: Equatable {
             guard ["macOS", "windows"].contains(node.OS ?? ""),
                   let ip = node.TailscaleIPs?.first(where: { !$0.contains(":") }) else { return nil }
             let id = node.DNSName.flatMap { $0.isEmpty ? nil : $0 } ?? node.HostName ?? ip
-            let windowsID = node.OS == "windows" && node.ID?.isEmpty == false ? node.ID : nil
+            let nodeID = node.ID?.isEmpty == false ? node.ID : nil
             return Peer(id: id, name: id.split(separator: ".").first.map(String.init) ?? id,
                         ip: ip, online: node.Online ?? false,
                         route: node.Active == true ? (node.CurAddr ?? "").isEmpty ? .relayed : .direct : nil,
-                        windowsNodeID: windowsID)
+                        nodeID: nodeID)
         }
         .sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) }
         let local = status.TailscaleIPs?.first { ip in

@@ -47,6 +47,14 @@ final class HelperTests: XCTestCase {
         try Command.output("/usr/bin/plutil", ["-lint", helper.job.path])
     }
 
+    func testPinnedLibraryRequest() throws {
+        let args = ["rekordbox", "--from-computer"]
+        XCTAssertEqual(try Options(request: args + ["100.64.0.8"]).allowedPeer, IPv4("100.64.0.8"))
+        for ip in ["192.168.0.1", "invalid"] {
+            XCTAssertThrowsError(try Options(request: args + [ip]))
+        }
+    }
+
     func testOnlyBridgesCanBeRequested() throws {
         XCTAssertEqual(try Options(request: ["rekordbox"]).action, .rekordbox)
         XCTAssertNoThrow(try Options(request: ["decks", "--to", "100.64.0.1", "--dhcp", "auto", "--interface", "en7", "--read-ahead"]))

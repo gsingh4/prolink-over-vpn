@@ -96,6 +96,7 @@ final class Tunnel {
     let socket: UDPSocket
     let isCaller: Bool
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var allowedPeer: IPv4?
     private(set) var peer: Endpoint?
     private(set) var roundTrip: Int?
     private(set) var peerVersion: String?
@@ -165,6 +166,7 @@ final class Tunnel {
     }
 
     private func accepts(_ sender: Endpoint, isHello: Bool) -> Bool {
+        if let allowedPeer, sender.ip != allowedPeer { return false }
         if let peer, isCaller || isUp { return sender == peer }
         guard isHello, Self.tailnet.contains(sender.ip) else { return false }
         peer = sender

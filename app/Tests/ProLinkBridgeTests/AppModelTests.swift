@@ -244,9 +244,9 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(rows(model).first, ["ann", "ben"])
     }
 
-    func testWindowsRequestOnlyFromApprovedOnlinePC() {
+    func testRequestOnlyFromApprovedOnlineComputer() {
         let model = model { _, _ in XCTFail("Unexpected manual launch") }
-        let pc = Peer(id: "studio", name: "studio", ip: "100.64.0.8", online: true, windowsNodeID: "node1")
+        let pc = Peer(id: "studio", name: "studio", ip: "100.64.0.8", online: true, nodeID: "node1")
         model.update(Tailscale(isRunning: true, peers: [pc]), ports: [])
         XCTAssertNil(model.requestingPC)
         model.allowedPC = "node1"
@@ -258,7 +258,7 @@ final class AppModelTests: XCTestCase {
         model.role = .decks
         model.update(Tailscale(isRunning: false, peers: []), ports: [])
         XCTAssertNil(model.requestingPC)
-        let replacement = Peer(id: pc.id, name: pc.name, ip: pc.ip, online: true, windowsNodeID: "node2")
+        let replacement = Peer(id: pc.id, name: pc.name, ip: pc.ip, online: true, nodeID: "node2")
         model.update(Tailscale(isRunning: true, peers: [replacement]), ports: [])
         XCTAssertNil(model.requestingPC)
     }
@@ -272,7 +272,7 @@ final class AppModelTests: XCTestCase {
         let bridge = Bridge(helper: { NSXPCConnection(listenerEndpoint: listener.endpoint) }) { _, _ in
             XCTFail("A remote request should never ask for a password")
         }
-        let pc = Peer(id: "pc", name: "pc", ip: "100.64.0.8", online: true, windowsNodeID: "node")
+        let pc = Peer(id: "pc", name: "pc", ip: "100.64.0.8", online: true, nodeID: "node")
         let model = AppModel(bridge: bridge, defaults: defaults, peers: Self.peers("ann-mac") + [pc])
         model.role = .decks
         model.peerID = "ann"
@@ -291,11 +291,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(bridge.phase, .off)
         XCTAssertEqual(model.peerID, "ann")
         XCTAssertEqual(model.otherPeerID, "ben")
+        model.role = .rekordbox
+        XCTAssertNil(model.permittedNode)
+        model.permittedNode = "node"
+        let secondOwner = UUID()
+        XCTAssertTrue(model.acceptRequest(from: pc.ip, owner: secondOwner))
+        XCTAssertEqual(bridge.settings?.arguments(), ["rekordbox", "--from-computer", pc.ip])
+        model.stopRequest(secondOwner)
+        model.deckID = "node"
+        XCTAssertEqual(model.settings?.allowedPeerIP, pc.ip)
+        model.update(Tailscale(isRunning: true, peers: []), ports: [])
+        XCTAssertNil(model.settings)
         listener.invalidate()
     }
     func testRequestCannotInterruptManualConnection() {
         let model = linkedModel()
-        let pc = Peer(id: "pc", name: "pc", ip: "100.64.0.8", online: true, windowsNodeID: "node")
+        let pc = Peer(id: "pc", name: "pc", ip: "100.64.0.8", online: true, nodeID: "node")
         model.update(Tailscale(isRunning: true, peers: [pc]), ports: [])
         model.allowedPC = "node"
         let id = UUID()

@@ -348,7 +348,12 @@ public final class RekordboxSide: BridgeSide {
     var addressProblem: BridgeStatus.Problem?
     private var adapter: VirtualAdapter? { port as? VirtualAdapter }
 
-    public convenience init(feed: StatusFeed? = nil) { self.init(feed: feed, in: Surroundings()) }
+    private var allowedPeer: IPv4?
+
+    public convenience init(feed: StatusFeed? = nil, allowedPeer: IPv4? = nil) {
+        self.init(feed: feed, in: Surroundings())
+        self.allowedPeer = allowedPeer
+    }
 
     init(feed: StatusFeed? = nil, in surroundings: Surroundings) {
         super.init(feed: feed, in: surroundings)
@@ -358,6 +363,7 @@ public final class RekordboxSide: BridgeSide {
 
     override func start() throws {
         let ip = try whenReady(surroundings.ownAddress), tunnel = try surroundings.listen(ip)
+        tunnel.allowedPeer = allowedPeer
         use(try surroundings.makeAdapter(), [tunnel])
         Log.write("Ready. Waiting for the decks side to connect to \(ip)")
     }

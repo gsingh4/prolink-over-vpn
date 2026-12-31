@@ -53,9 +53,16 @@ sudo /Library/PrivilegedHelperTools/com.gsingh4.prolink-bridge.helper remove-hel
 The menu then says what to do next, until it says **Linked**. Disconnecting or
 quitting the app stops the bridge.
 
-It works with a computer that runs the bridge from a terminal. There's no
-Windows app, so Windows uses the steps below. How the app looks and speaks is
-described in [docs/design-system.md](docs/design-system.md).
+### Connect from either computer
+
+1. Use the matching builds from `feature/windows-parity` and `feature/mac-connect`. On macOS, run `swift test --package-path app` and `bash app/build.sh` with Xcode installed. Replace the old app with `app/dist/ProLink Bridge.app` and enable **Connect without a password** or update the helper. On Windows, quit the tray and use **Run as administrator** so it can start the bridge unattended.
+2. In General, choose **Is wired to the decks** on the computer with Ethernet to the decks and **Runs rekordbox** on the other. Select the other computer by name on each side. **Any computer** has no destination to invite.
+3. On each computer, set **Allow starts from** to the other computer. This is off by default. Check it again after changing roles. Leave both apps open. Tailscale must allow TCP 47801 both ways and UDP 47800 from decks to library. One-way sharing may require starting both manually.
+4. Click **Connect** on either computer. The other app checks the approved Tailscale node and its current address, uses its own settings and connects only to the requester. A busy app keeps its current session.
+
+**Disconnect** on the initiating computer releases the session it started. Losing the control connection leaves playback running. Disconnect locally when idle if necessary. Choose **Off** to prevent future remote starts.
+
+Manual connections still work with a computer running the bridge from a terminal.
 
 The app contains the bridge as a command, which takes the same options as
 `prolink_bridge.py`, and `--read-ahead`:

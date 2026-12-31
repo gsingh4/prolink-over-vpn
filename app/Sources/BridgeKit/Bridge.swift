@@ -12,11 +12,14 @@ public struct BridgeSettings: Equatable {
     public var names: [String: String]
     /// The Ethernet port the decks are on, or nil for whichever is connected.
     public var port: String?
+    /// Restrict the library to this decks computer, including after reconnects.
+    public var allowedPeerIP: String?
     /// Whether to fetch tracks before the decks ask for them.
     public var readsAhead: Bool
 
     public init(role: Role, peerIP: String? = nil, otherIP: String? = nil, names: [String: String] = [:], port: String? = nil,
-                readsAhead: Bool = false) {
+                readsAhead: Bool = false, allowedPeerIP: String? = nil) {
+        self.allowedPeerIP = allowedPeerIP
         self.role = role
         self.peerIP = peerIP
         self.otherIP = otherIP
@@ -28,6 +31,7 @@ public struct BridgeSettings: Equatable {
     /// `socket` is where the bridge reports back, unless the helper starts it.
     public func arguments(socket: String? = nil) -> [String] {
         var arguments = [role.rawValue]
+        if role == .rekordbox, let allowedPeerIP { arguments += ["--from-computer", allowedPeerIP] }
         if role == .decks {
             arguments = DecksOptions(to: peerIP ?? "", also: otherIP, interface: port, dhcp: .auto, record: nil,
                                      readAhead: readsAhead).arguments
