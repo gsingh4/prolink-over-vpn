@@ -127,12 +127,13 @@ final class SummaryTests: XCTestCase {
 
     func testLinkQualityInWords() {
         func rows(_ loss: Double?, _ speed: Int, _ route: Route?) -> [String] {
-            LinkQuality([.init(ip: "1", up: true, rtt: 36, loss: loss, speed: speed)], names: [:], routes: route.map { ["1": $0] } ?? [:]).rows.map(\.value)
+            LinkQuality([.init(ip: "1", up: true, rtt: 36, loss: loss, speed: speed)], names: [:], routes: route.map { ["1": $0] } ?? [:])
+                .rows.map { "\($0.title): \($0.value)" }
         }
-        XCTAssertEqual(rows(nil, 900, nil), ["36 ms", "Measuring…", "Idle"])
-        XCTAssertEqual(rows(0, 163_000, .direct), ["36 ms", "None", "163 KB/s", "Direct"])
-        XCTAssertEqual(rows(0.0004, 1_240_000, .relayed), ["36 ms", "Under 0.1%", "1.2 MB/s", "Relayed by Tailscale, may be slower"])
-        XCTAssertEqual(rows(0.0126, 0, nil)[1], "1.3%")
+        XCTAssertEqual(rows(nil, 900, nil), ["Speed: Idle", "Delay: 36 ms", "Loss: Measuring…"])
+        XCTAssertEqual(rows(0, 163_000, .direct), ["Route: Direct", "Speed: 163 KB/s", "Delay: 36 ms", "Loss: None"])
+        XCTAssertEqual(rows(0.0004, 1_240_000, .relayed), ["Route: Relayed by Tailscale, may be slower", "Speed: 1.2 MB/s", "Delay: 36 ms", "Loss: Under 0.1%"])
+        XCTAssertEqual(rows(0.0126, 0, nil).last, "Loss: 1.3%")
     }
 
     func testMessagesSurviveTheTrip() {
