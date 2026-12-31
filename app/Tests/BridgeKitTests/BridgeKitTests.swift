@@ -84,7 +84,9 @@ final class SummaryTests: XCTestCase {
             .init(path: "/Volumes/SSD/B.wav", name: "B"), .init(path: "/Music/C D.aiff", name: "C D"),
             .init(path: "E.mp3", name: "E"), // It'll show up as not found.
         ])
-        for text in ["", "#EXTM3U\n", "C:\\Music\\A.mp3"] { XCTAssertThrowsError(try Playlist.tracks(in: text)) }
+        XCTAssertEqual(try Playlist.tracks(in: "c:\\Music\\A.mp3\r\nfile:///C:/Music/A.mp3\nD:/Music/B.wav"),
+                       [.init(path: "/C:/Music/A.mp3", name: "A"), .init(path: "/D:/Music/B.wav", name: "B")])
+        for text in ["", "#EXTM3U\n", "relative.mp3"] { XCTAssertThrowsError(try Playlist.tracks(in: text)) }
     }
 
     func testPreparationInWords() {
@@ -103,10 +105,10 @@ final class SummaryTests: XCTestCase {
         XCTAssertEqual(half.title, "1 of 4 tracks ready")
         XCTAssertEqual(half.progress, 0.5)
         XCTAssertNil(summary(.init(total: 4, ready: 1), up: false).progress)
-        XCTAssertEqual(summary(.init(total: 4, ready: 4)).detail, "They load from this Mac now.")
+        XCTAssertEqual(summary(.init(total: 4, ready: 4)).detail, "They load from this computer now.")
         XCTAssertEqual(summary(.init(total: 4, ready: 3, missing: ["/2"])).detail, "rekordbox couldn't open the rest.")
         XCTAssertTrue(summary(.init(total: 4, ready: 3, isFull: true)).detail.hasPrefix("There isn't room"))
-        XCTAssertTrue(summary(.init(total: 4, ready: 3, hasDiskError: true)).detail.hasPrefix("This Mac couldn't save"))
+        XCTAssertTrue(summary(.init(total: 4, ready: 3, hasDiskError: true)).detail.hasPrefix("This computer couldn't save"))
     }
 
     func testDropoutInWords() {

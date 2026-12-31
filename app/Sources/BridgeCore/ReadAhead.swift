@@ -1,5 +1,15 @@
 import Foundation
 
+/// Canonical remote NFS path shared by exported playlists and database replies.
+/// Never resolve it against the filesystem of the decks computer.
+public func rekordboxPath(_ value: String) -> String {
+    let path = value.hasPrefix("/") ? String(value.dropFirst()) : value
+    let bytes = path.utf8.prefix(3)
+    guard bytes.count == 3, let drive = bytes.first, (65...90).contains(drive) || (97...122).contains(drive),
+          bytes.dropFirst().first == 58, bytes.last == 47 || bytes.last == 92 else { return value }
+    return "/" + path.prefix(1).uppercased() + String(path.dropFirst()).replacingOccurrences(of: "\\", with: "/")
+}
+
 /// Fetches tracks ahead of the decks, and answers their reads from memory.
 ///
 /// A deck reads a track 8 KB at a time over NFS and waits for each piece, so
@@ -117,9 +127,9 @@ final class ReadAhead {
         case .lookup(let parent, let name, let header) where udp.destinationPort == NFS.port:
             if told[route.pair]?.isUsed == false { // A deck starts with the first folder. Later names can repeat.
                 told[route.pair]?.isUsed = true
-                let paths = told[route.pair]?.paths.filter { $0.names.first == name } ?? []
+                let paths = told[route.pair]?.paths.filter { $0.matchesRoot(name) } ?? []
                 if roots[route.pair] == nil, !paths.isEmpty {
-                    roots[route.pair] = Root(handle: parent, header: header, route: route)
+                    roots[route.pair] = Root(handle: parent, header: header, route: route, first: name, drive: paths.first?.drive)
                     // The deck may be loading any of them, not only the latest.
                     for path in paths where now - path.since < Self.freshness { find(path, now: now) }
                 }
@@ -212,14 +222,14 @@ final class ReadAhead {
     private func find(_ location: Location, now: TimeInterval) {
         guard let root = roots[location.route.pair], searched[location.key] == nil else { return }
         searched[location.key] = now
-        look(Search(location: location, names: location.names[...], parent: root.handle, header: root.header), now: now)
+        look(Search(location: location, names: root.components(location)[...], parent: root.handle, header: root.header), now: now)
     }
 
     /// A deck found a folder or file itself. It may be a track that we couldn't find.
     private func deckFound(_ way: [String], _ id: FileID, _ pair: Pair) {
         if ways.count > 5000 { ways = [:] } // Decks start from the top for every track.
         ways[id] = way
-        for location in told[pair]?.paths ?? [] where location.names == way { remember(location, id) }
+        for location in told[pair]?.paths ?? [] where (roots[pair]?.components(location) ?? location.names) == way { remember(location, id) }
     }
 
     private func remember(_ location: Location, _ id: FileID) {
@@ -228,7 +238,7 @@ final class ReadAhead {
     }
 
     private static func canLookUp(_ path: String, _ names: [String]) -> Bool {
-        path.hasPrefix("/") && 1 ... 64 ~= names.count && names.allSatisfy { $0.utf16.count <= 255 && $0 != "." && $0 != ".." }
+        path.hasPrefix("/") && 1 ... 64 ~= names.count && names.allSatisfy { $0.utf16.count <= 255 && $0 != "." && $0 != ".." && !$0.contains("\\") && !$0.contains("\0") }
     }
 
     /// How much of a track is here, from 0 to 1, or nil if it isn't being fetched.
@@ -332,7 +342,7 @@ final class ReadAhead {
             guard let root = roots.first(where: { $0.key.server == server })?.value else { return }
             let location = Location(track: 0, path: path, route: root.route, since: now)
             guard Self.canLookUp(location.path, location.names) else { return plan.notFoundAnywhere() }
-            look(Search(location: location, names: location.names[...], parent: root.handle, header: root.header,
+            look(Search(location: location, names: root.components(location)[...], parent: root.handle, header: root.header,
                         isForPlan: true), now: now)
         case .save(let id):
             save(id)
@@ -759,6 +769,13 @@ final class ReadAhead {
     private struct Root {
         let handle: Bytes, header: Bytes
         let route: Route
+        let first: String, drive: String?
+
+        func components(_ location: Location) -> [String] {
+            guard let drive, drive == location.drive, first != drive else { return location.names }
+            let rest = Array(location.names.dropFirst())
+            return first == String(drive.prefix(1)) ? [first] + rest : rest
+        }
     }
 
     /// Where a track's file is, as rekordbox tells the decks.
@@ -772,8 +789,18 @@ final class ReadAhead {
         let route: Route
         let since: TimeInterval
         var path: String { key.path }
+        var drive: String? {
+            guard let first = names.first, first.count == 2, first.last == ":" else { return nil }
+            return first
+        }
+        func matchesRoot(_ name: String) -> Bool {
+            if names.first == name { return true }
+            guard let drive else { return false }
+            return name == String(drive.prefix(1)) || names.dropFirst().first == name
+        }
 
         init(track: UInt32, path: String, route: Route, since: TimeInterval) {
+            let path = rekordboxPath(path)
             (key, self.route, self.since) = (Key(track: .init(server: route.serverIP, number: track), path: path), route, since)
             names = path.split(separator: "/").map(String.init)
         }

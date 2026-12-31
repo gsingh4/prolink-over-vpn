@@ -55,7 +55,7 @@ quitting the app stops the bridge.
 
 ### Connect from either computer
 
-1. Use the matching builds from `feature/windows-parity` and `feature/mac-connect`. On macOS, run `swift test --package-path app` and `bash app/build.sh` with Xcode installed. Replace the old app with `app/dist/ProLink Bridge.app` and enable **Connect without a password** or update the helper. On Windows, quit the tray and use **Run as administrator** so it can start the bridge unattended.
+1. Use the matching builds from `feature/windows-prepare` and `feature/mac-prepare`. On macOS, run `swift test --package-path app` and `bash app/build.sh` with Xcode installed. Replace the old app with `app/dist/ProLink Bridge.app` and enable **Connect without a password** or update the helper. On Windows, quit the tray and use **Run as administrator** so it can start the bridge unattended.
 2. In General, choose **Is wired to the decks** on the computer with Ethernet to the decks and **Runs rekordbox** on the other. Select the other computer by name on each side. **Any computer** has no destination to invite.
 3. On each computer, set **Allow starts from** to the other computer. This is off by default. Check it again after changing roles. Leave both apps open. Tailscale must allow TCP 47801 both ways and UDP 47800 from decks to library. One-way sharing may require starting both manually.
 4. Click **Connect** on either computer. The other app checks the approved Tailscale node and its current address, uses its own settings and connects only to the requester. A busy app keeps its current session.
@@ -224,23 +224,28 @@ found before the decks opened them. Only the Swift bridge has this.
 
 ## Prepare a playlist
 
-**Experimental.** Before a set, the app can copy a playlist's tracks to the Mac wired
-to the decks. They then load from there, and can keep playing if the link drops. The
-decks still ask rekordbox for titles, artwork and waveforms, so loading a new track
-needs the link either way.
+**Experimental.** Use `feature/windows-prepare` for the Windows tray and
+`feature/mac-prepare` for the Mac app. Either computer can run rekordbox.
+The decks computer stores the audio. Browsing, artwork, waveforms and loading
+a new track still need a live connection to rekordbox.
 
-1. In rekordbox, export the playlist as an M3U8 file, and send it to the Mac wired
-   to the decks.
-2. There, turn on **Load tracks ahead** in Settings and connect.
-3. In the **Prepare** tab, choose the playlist.
-4. Load any track from rekordbox on a deck. That shows the bridge how to ask for files.
+1. Export an M3U8 playlist in rekordbox. Copy the playlist to the computer wired
+   to the decks. Keep the original paths, including any Windows drive letters.
+2. On the decks computer, enable **Load tracks ahead** in General and connect.
+3. In **Prepare**, click **Choose Playlist…** and pick the exported file.
+4. Load any track from each connected library on a deck. This shows the bridge
+   how to request files. Check progress and **Not found** before your set.
 
-Tracks on the decks go first, so it's fine to play meanwhile. Prepared tracks are kept
-for next time, up to 20 GB, and the ones unused for longest go first. A track that has
-changed on the rekordbox computer is fetched again. They're in
-`/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks`, which only root can open.
-**Remove Tracks** deletes them while you're connected with **Load tracks ahead** on. It
-only works with rekordbox on a Mac.
+Playback requests take priority. The bridge keeps up to 20 GB of prepared tracks
+across sessions, evicts older copies first and checks file metadata before reuse.
+**Close Playlist** stops preparation and keeps completed copies. **Remove Tracks…**
+deletes the cached copies while connected with **Load tracks ahead** enabled.
+The originals stay on the library computer.
+
+On Windows the cache is in `%LOCALAPPDATA%\ProLinkPreparedTracks`. On macOS
+it is in `/var/root/Library/Caches/com.gsingh4.prolink-bridge/Tracks`.
+Test with idle decks before relying on this for a set. Both library path formats
+have synthetic test coverage. Live combinations still need hardware verification.
 
 ## What the remote computer can reach
 

@@ -705,6 +705,21 @@ final class ReadAheadTests: XCTestCase {
         readAhead.toRekordbox = send
     }
 
+    func testPreparesWindowsDrivePlaylist() {
+        let songs = album(2, size: 70_003)
+        let ahead = ReadAhead()
+        ahead.store = newStore()
+        ahead.prepare(["C:\\Music\\Söng 1"])
+        let session = simulation(songs, readAhead: ahead)
+        session.folders = [NFSSample.root: ["C:": Self.folder], Self.folder: ["Music": songs[0].handle],
+                           songs[0].handle: ["Söng 1": songs[1].handle]]
+        session.tellPath("C:/Music/Söng 1", track: 1, port: 40000)
+        session.read([Step(handle: NFSSample.root, offset: 0, count: 0, pause: 1, name: "C:")], port: 40000)
+        session.run()
+        idle(session, 20)
+        XCTAssertEqual(ahead.preparation, .init(total: 1, ready: 1))
+    }
+
     func testPreparesAPlaylistForALaterConnection() {
         let songs = album(4, size: 700_003), store = newStore()
         let readAhead = ReadAhead()
